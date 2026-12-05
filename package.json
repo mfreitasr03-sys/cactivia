@@ -1,0 +1,43 @@
+{
+  "name": "retorna",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=24.23.0 <25"
+  },
+  "scripts": {
+    "lint": "eslint . --max-warnings=0",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r --parallel typecheck",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:all": "vitest run",
+    "build": "pnpm -r build",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:bootstrap": "pnpm --filter @retorna/db bootstrap",
+    "db:migrate": "pnpm --filter @retorna/db migrate",
+    "db:reset": "pnpm --filter @retorna/db reset",
+    "worker:dev": "pnpm --filter @retorna/worker dev",
+    "web:dev": "pnpm --filter @retorna/web dev"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "supabase"
+    ]
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "prettier": "^3.10.2",
+    "supabase": "^3.5.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}
