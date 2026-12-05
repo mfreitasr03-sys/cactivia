@@ -6,7 +6,7 @@
 import pg from 'pg';
 import { z } from 'zod';
 import { loadEnv } from '@retorna/core/config';
-import { ROLES } from '../src/roles.js';
+import { ROLES } from '../src/roles';
 
 const env = loadEnv(
   z.object({

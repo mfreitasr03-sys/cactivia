@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EnvValidationError, loadEnv, workerEnvSchema } from '../src/config/index.js';
+import { EnvValidationError, loadEnv, workerEnvSchema } from '../src/config/index';
 
 describe('loadEnv', () => {
   it('falha sem variável obrigatória e não usa valor padrão', () => {

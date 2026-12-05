@@ -1,6 +1,6 @@
 // Processo filho dos testes de recuperação: mesmo createWorker do main.ts, com
 // intervalos de supervisão curtos, fila de teste e simulação de processamento longo.
-import { createWorker } from '../../src/worker.js';
+import { createWorker } from '../../src/worker';
 
 const url = process.env.DATABASE_URL_WORKER;
 if (!url) throw new Error('DATABASE_URL_WORKER ausente');

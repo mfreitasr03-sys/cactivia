@@ -2,7 +2,7 @@
 import pg from 'pg';
 import { loadEnv, migratorEnvSchema } from '@retorna/core/config';
 import { PGBOSS_SCHEMA } from '@retorna/core/jobs';
-import { runMigrations } from './migrate.js';
+import { runMigrations } from './migrate';
 
 const env = loadEnv(migratorEnvSchema);
 if (env.APP_ENV !== 'local' && env.APP_ENV !== 'test') {

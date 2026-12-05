@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createDatabase } from '../src/client.js';
-import { runIdempotent } from '../src/idempotency.js';
-import { urls } from './env.js';
+import { createDatabase } from '../src/client';
+import { runIdempotent } from '../src/idempotency';
+import { urls } from './env';
 
 const db = createDatabase(urls.worker, 'test-idempotency');
 afterAll(() => db.$client.end());

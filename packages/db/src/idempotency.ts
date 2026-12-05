@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
-import type { Database } from './client.js';
-import type { Tx } from './tenant.js';
+import type { Database } from './client';
+import type { Tx } from './tenant';
 
 export type IdempotentResult<T> =
   { status: 'executed'; result: T } | { status: 'duplicate'; result: T | null };

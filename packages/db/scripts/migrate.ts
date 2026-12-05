@@ -10,8 +10,8 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { PgBoss } from 'pg-boss';
 import { loadEnv, migratorEnvSchema } from '@retorna/core/config';
 import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
-import { createDatabase } from '../src/client.js';
-import { ROLES } from '../src/roles.js';
+import { createDatabase } from '../src/client';
+import { ROLES } from '../src/roles';
 
 export async function runMigrations(connectionString: string): Promise<void> {
   const db = createDatabase(connectionString, 'retorna-migrate');

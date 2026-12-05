@@ -4,8 +4,8 @@ import type { PgBoss } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { QUEUES } from '@retorna/core/jobs';
 import { createDatabase } from '@retorna/db';
-import { createWorker } from '../src/worker.js';
-import { bossClient, effectCount, exited, spawnWorker, urls, waitFor } from './helpers.js';
+import { createWorker } from '../src/worker';
+import { bossClient, effectCount, exited, spawnWorker, urls, waitFor } from './helpers';
 
 const verify = createDatabase(urls.worker, 'test-verify');
 let migratorBoss: PgBoss;

@@ -1,7 +1,7 @@
 import { PgBoss, type ConstructorOptions } from 'pg-boss';
 import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
 import { createDatabase } from '@retorna/db';
-import { exampleHandler } from './jobs/example.js';
+import { exampleHandler } from './jobs/example';
 
 export interface WorkerOptions {
   connectionString: string;

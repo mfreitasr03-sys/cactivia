@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
-import { ROLES } from '../src/roles.js';
-import { urls } from './env.js';
+import { ROLES } from '../src/roles';
+import { urls } from './env';
 
 const clients: pg.Client[] = [];
 async function connect(url: string) {

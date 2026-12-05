@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDatabase } from '../src/client.js';
-import { TenantContextError, withTenant } from '../src/tenant.js';
-import { urls } from './env.js';
+import { createDatabase } from '../src/client';
+import { TenantContextError, withTenant } from '../src/tenant';
+import { urls } from './env';
 
 const RLS_GUARD_SQL = `
   select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace

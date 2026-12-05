@@ -1,1 +1,1 @@
-export * as config from './config/index.js';
+export * as config from './config/index';

@@ -1,5 +1,5 @@
 import { loadEnv, workerEnvSchema } from '@retorna/core/config';
-import { createWorker } from './worker.js';
+import { createWorker } from './worker';
 
 const env = loadEnv(workerEnvSchema);
 const worker = createWorker({ connectionString: env.DATABASE_URL_WORKER });
