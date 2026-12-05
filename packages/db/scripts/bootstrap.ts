@@ -31,6 +31,9 @@ try {
   const db = (await client.query<{ db: string }>('select current_database() as db')).rows[0]!.db;
   for (const [role, password] of roles) {
     const ident = client.escapeIdentifier(role);
+    // CREATE sem atributos privilegiados: os padrões do Postgres já são NOSUPERUSER,
+    // NOBYPASSRLS, NOCREATEROLE, NOCREATEDB e NOREPLICATION. Declarar esses atributos
+    // exige superusuário, que o admin do Supabase não é.
     await client.query(
       `do $$ begin
          if not exists (select from pg_roles where rolname = ${client.escapeLiteral(role)}) then
@@ -39,11 +42,25 @@ try {
        end $$`,
     );
     await client.query(
-      `alter role ${ident} with login nosuperuser nobypassrls nocreaterole nocreatedb noinherit noreplication
-       password ${client.escapeLiteral(password)}`,
+      `alter role ${ident} with login noinherit password ${client.escapeLiteral(password)}`,
     );
     await client.query(`grant connect on database ${client.escapeIdentifier(db)} to ${ident}`);
   }
+
+  // Verificação explícita: se um papel já existia com atributo privilegiado, falha
+  // em vez de seguir silenciosamente.
+  const { rows: unsafe } = await client.query<{ rolname: string }>(
+    `select rolname from pg_roles
+     where rolname = any($1)
+       and (rolsuper or rolbypassrls or rolcreaterole or rolcreatedb or rolreplication or rolinherit)`,
+    [roles.map(([r]) => r)],
+  );
+  if (unsafe.length > 0) {
+    throw new Error(
+      `Papéis com atributos inseguros: ${unsafe.map((r) => r.rolname).join(', ')}. Corrija manualmente com um superusuário.`,
+    );
+  }
+
   // Só o papel de migração cria schemas.
   await client.query(
     `grant create on database ${client.escapeIdentifier(db)} to ${client.escapeIdentifier(ROLES.migrator)}`,
