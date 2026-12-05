@@ -129,6 +129,10 @@ Regras adicionais (sobrepõem a tabela):
 - Sem modelo neutro aprovado para o canal → candidato não pode seguir na estratégia `neutral`; fica bloqueado com motivo `missing_neutral_template`.
 - A campanha pode forçar `neutral` para todos (modo conservador).
 
+### 6.1 Canais com template obrigatório (WhatsApp)
+
+A estratégia não muda por causa do canal; o que muda é a forma de aplicá-la. Fora da janela de atendimento, `messaging` escolhe um template aprovado compatível com a estratégia e preenche os parâmetros permitidos somente com fatos/inferências utilizáveis, com fallback em cascata (contextual → parcial → neutro). Detalhes em [`whatsapp.md`](whatsapp.md) §3.
+
 ## 7. Regras para uso de inferências na mensagem
 
 Uma inferência só fica `usableInMessage = true` se:

@@ -43,6 +43,12 @@ Executado imediatamente antes de criar o `outbound_message` e **de novo** imedia
 10. Contato em outra cadência ativa ou com
    mensagem recente (intervalo mínimo global)?  → BLOCK/DEFER (frequency_cap)
 11. Claim check reprovado?                      → BLOCK (claims_failed)
+11a. WhatsApp: sem opt-in do canal?             → BLOCK (no_whatsapp_opt_in)
+11b. WhatsApp: fora da janela de 24 h e mensagem
+    não é template approved/ativo?              → BLOCK (template_required)
+11c. WhatsApp: categoria do template incompatível
+    com o objetivo, ou número com restrição/
+    limite de mensagens atingido?               → BLOCK/DEFER (meta_policy)
 12. Condição de escalonamento (seção 4)?        → REQUIRE_APPROVAL
 13. Nível 1?                                    → REQUIRE_APPROVAL
 14. Caso contrário                              → ALLOW
@@ -50,7 +56,7 @@ Executado imediatamente antes de criar o `outbound_message` e **de novo** imedia
 
 Saída: `PolicyDecision { outcome: ALLOW | DEFER | BLOCK | SKIP | REQUIRE_APPROVAL; reasons: string[]; retryAt?: Date; evaluatedAt; policyVersion }`, gravada em `step_executions.policy_decision` e no `audit_log`.
 
-Regras 1–11 **não** podem ser desligadas por configuração de autonomia nem por usuário comum. Alterações de supressão e de limites exigem papel `admin` e ficam auditadas.
+Regras 1–11c **não** podem ser desligadas por configuração de autonomia nem por usuário comum. Alterações de supressão e de limites exigem papel `admin` e ficam auditadas.
 
 ## 4. Escalonamento obrigatório (todos os níveis)
 

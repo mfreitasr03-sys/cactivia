@@ -59,7 +59,12 @@ Os domínios abaixo são **lógicos**. Não implicam microsserviços (ver [ADR-0
 - **RF-46** Pausa imediata por campanha, por canal e por organização inteira (*kill switch*).
 
 ### 2.6 Execução e cadência
-- **RF-50** Envio por e-mail no MVP; WhatsApp condicionado à aprovação de conta e templates no provedor. **[PENDENTE]**
+- **RF-50** Canais do MVP: **WhatsApp Business Platform (principal)** e e-mail. Especificação do WhatsApp em [`whatsapp.md`](../architecture/whatsapp.md).
+- **RF-54** WhatsApp: início de conversa somente por template aprovado pela Meta; mensagem livre apenas dentro da janela de atendimento de 24 h aberta pelo contato.
+- **RF-55** Seleção de template e preenchimento dos parâmetros permitidos conforme a estratégia do Context Engine (contextual, parcial, neutra), com fallback em cascata.
+- **RF-56** Gestão de templates: cadastro, aprovação interna, submissão, categoria, status sincronizado com a Meta, versões imutáveis.
+- **RF-57** Controle da janela de atendimento por contato e número remetente.
+- **RF-58** Registro de custo, status de entrega/leitura, falhas e qualidade do número e dos templates.
 - **RF-51** Cadência com passos, intervalos e condições de parada (resposta, opt-out, bounce, conversão, limite de tentativas).
 - **RF-52** Rastreamento de status por mensagem (enfileirada, enviada, entregue, falhou, respondida).
 - **RF-53** Nenhuma mensagem é enviada duas vezes para o mesmo passo de cadência.

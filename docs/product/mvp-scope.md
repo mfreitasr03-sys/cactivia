@@ -30,9 +30,9 @@ Demonstrar um **fluxo real de ponta a ponta**, integrado e funcional — não um
 | Universos | Clientes da base e leads não convertidos |
 | Contexto | Context Engine v1 com três níveis de suficiência e fallback neutro |
 | Autonomia | Níveis 1 e 2 completos; Nível 3 apenas com os controles estruturais (limites, auditoria, pausa) — ver abaixo |
-| Canais | E-mail real (provedor em modo de teste/sandbox e depois produção); canal **simulado** para demonstração; WhatsApp condicionado |
+| Canais | **WhatsApp Business Platform como canal principal** (templates aprovados para iniciar, conversa livre na janela de 24 h, gestão de templates, janela por contato, custos/entregas/qualidade — ver [`whatsapp.md`](../architecture/whatsapp.md)); e-mail como segundo canal; canal **simulado** para demonstração |
 | Cadência | Cadência linear com passos, intervalos e condições de parada |
-| Respostas | Webhook de entrada de e-mail, classificação de intenção, opt-out automático |
+| Respostas | Webhooks de entrada de WhatsApp e e-mail, classificação de intenção, opt-out automático, condução da conversa pelo agente dentro da janela de 24 h |
 | Handoff | Fila de handoff interna com resumo; notificação por e-mail ao responsável |
 | Analytics | Dashboard com os indicadores do RF-70, com registro manual de venda/receita |
 | Governança | Multi-tenant com RLS, papéis, auditoria, supressão, limites, janela de contato, kill switch, idempotência |
@@ -61,4 +61,14 @@ O modo aparece na interface, nos registros de mensagem e nos indicadores. Métri
 
 ## Critério de sucesso do MVP
 
-Um operador consegue, numa organização nova, importar um CSV real anonimizado, configurar uma campanha, ver o contexto e a estratégia escolhida por registro, aprovar (N1) ou deixar o agente enviar (N2) e-mails reais para endereços de teste, responder a esses e-mails, ver a intenção classificada, receber o handoff e ver os números no dashboard — com toda ação auditada e sem nenhum envio que viole supressão, janela ou limite.
+Um operador consegue, numa organização nova:
+
+1. conectar um número WhatsApp (conta de teste ou real) e sincronizar templates aprovados;
+2. importar um CSV real anonimizado e configurar uma campanha;
+3. ver, por registro, o contexto, a estratégia escolhida e **o template e os parâmetros selecionados em consequência dela**;
+4. aprovar (N1) ou deixar o agente enviar (N2) templates para números de teste com opt-in;
+5. responder pelo WhatsApp e ver o agente conduzir a conversa livremente dentro da janela de 24 h;
+6. ver a intenção classificada, receber o handoff e ver no dashboard resultados, entregas, falhas e custo por campanha;
+7. repetir o fluxo por e-mail.
+
+Tudo com ação auditada e **nenhum** envio que viole opt-in, supressão, janela de atendimento, horário, limite ou status de template.

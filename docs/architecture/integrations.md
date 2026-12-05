@@ -10,7 +10,7 @@ Cada integração é um **adapter** que implementa uma **porta** definida pelo d
 |---|---|---|
 | `RecordSource` | `ingestion` | `CsvSource` (MVP); `HubSpotSource`, `RdStationSource`, `SalesforceSource`, `PipedriveSource` (futuro) |
 | `EmailChannel` | `messaging` | Provedor a definir **[PD-02]**; `SimulatedEmail` |
-| `WhatsAppChannel` | `messaging` | Meta Cloud API ou BSP **[PD-05]**; `SimulatedWhatsApp` |
+| `WhatsAppChannel` | `messaging` | Meta Cloud API (primário) e BSPs opcionais **[PD-05]**; `SimulatedWhatsApp` |
 | `InboundWebhookParser` | `conversations` | Um por provedor de canal |
 | `LlmProvider` | `ai` | Um por fornecedor **[PD-08]**; `FakeLlm` para testes |
 | `FileStorage` | `ingestion` | Supabase Storage |
@@ -43,16 +43,15 @@ Formatos aceitos: UTF-8 e Latin-1 (comum em exportações brasileiras), separado
 - Cabeçalho `List-Unsubscribe` e link de descadastro em toda mensagem.
 - Respostas ligadas à conversa por `Message-ID`/`In-Reply-To` ou endereço de resposta com token **[PD-04]**.
 
-## 5. WhatsApp — restrições reais
+## 5. WhatsApp Business Platform (canal principal do MVP)
 
-Antes de prometer qualquer funcionalidade, considerar as regras da plataforma WhatsApp Business:
+Especificação completa em [`whatsapp.md`](whatsapp.md) (ADR-015). Resumo:
 
-- Exige conta empresarial verificada e número dedicado; a aprovação depende da Meta e não está sob controle do RETORNA.
-- Para **iniciar** conversa (caso típico de reativação), só é possível usar **modelos (templates) pré-aprovados**. Mensagem livre — inclusive texto gerado por IA — só dentro da janela de atendimento aberta por uma mensagem do contato.
-- O contato precisa ter dado opt-in para receber mensagens da empresa nesse canal.
-- Templates de categoria marketing têm custo por mensagem e podem ser limitados pela plataforma conforme a qualidade do número.
-
-Consequência de produto **[PD-06]**: no WhatsApp, o primeiro toque será um template aprovado com variáveis; a personalização contextual completa só acontece depois que o contato responder. No MVP, WhatsApp é **condicionado** à aprovação da conta; até lá, roda em `simulated`/`sandbox`.
+- Início de conversa só por **template aprovado**; contexto atua na escolha do template e nos parâmetros permitidos.
+- Conversa livre pelo agente dentro da **janela de atendimento de 24 h**, controlada por contato.
+- Templates com categoria, status sincronizado, versões e aprovação interna.
+- Custos, entregas, falhas e qualidade do número registrados por webhook.
+- Adapter primário Meta Cloud API; BSPs como adapters adicionais **[PD-05]**.
 
 ## 6. Webhooks de entrada
 

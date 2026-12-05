@@ -91,3 +91,10 @@ A IA **propõe**; o código **decide** se a proposta pode virar ação.
 ## ADR-014 — Região de dados
 **Status:** Proposta · **[PD-09]**
 **Decisão:** Supabase em `sa-east-1` (São Paulo). LLMs podem processar fora do Brasil — tratado em PD-08/PD-15.
+
+## ADR-015 — WhatsApp Business Platform como canal de primeira classe no MVP
+**Status:** Proposta · substitui a posição anterior de "WhatsApp condicionado/fora do caminho crítico"
+**Contexto:** O WhatsApp é canal fundamental para o público do RETORNA (clientes da própria base e leads com relacionamento prévio). A plataforma exige templates aprovados para iniciar conversa e permite mensagem livre só dentro da janela de atendimento de 24 h.
+**Decisão:** WhatsApp entra no caminho crítico do MVP. A inteligência contextual atua na **seleção do template** e no **preenchimento dos parâmetros permitidos**; dentro da janela, o agente conduz a conversa livremente, sempre sob o send gate. Templates, categorias, status e versões são entidades gerenciadas. Janela de atendimento controlada por contato. Custos, entregas, falhas e qualidade registrados. Adapter primário Meta Cloud API, com porta que admite BSPs. Detalhes em [`whatsapp.md`](whatsapp.md).
+**Alternativas:** manter e-mail como único canal real do MVP (rejeitado: canal principal do público ficaria fora); depender de um BSP específico (rejeitado: custo e dependência).
+**Consequências:** aprovação de conta e templates pela Meta passa a ser **dependência externa do caminho crítico** — iniciar verificação e conta de teste desde a Etapa 0. E-mail permanece no MVP como segundo canal.

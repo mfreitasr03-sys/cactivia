@@ -16,7 +16,7 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 2. O RETORNA normaliza os dados e reconstrói a linha do tempo comercial de cada contato.
 3. O **Context Engine** separa fatos, inferências e desconhecidos e escolhe a abordagem: contextual, parcial ou neutra.
 4. O **Policy Engine** aplica, de forma determinística, permissões, opt-out, limites, janelas de contato e o nível de autonomia da campanha.
-5. Agentes executam cadências por e-mail (e WhatsApp, quando habilitado), interpretam respostas e encaminham oportunidades qualificadas ao time comercial.
+5. Agentes executam cadências pelo WhatsApp Business Platform (canal principal, com templates aprovados e conversa livre na janela de 24 h) e por e-mail, interpretam respostas e encaminham oportunidades qualificadas ao time comercial.
 6. O dashboard mede reativações, oportunidades e receita recuperada.
 
 ## Tecnologias propostas
@@ -46,6 +46,7 @@ Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architect
 | [`docs/architecture/data-model.md`](docs/architecture/data-model.md) | Modelo inicial de entidades |
 | [`docs/architecture/context-engine.md`](docs/architecture/context-engine.md) | Especificação do Context Engine |
 | [`docs/architecture/autonomy-engine.md`](docs/architecture/autonomy-engine.md) | Autonomia, send gate, escalonamento, kill switch |
+| [`docs/architecture/whatsapp.md`](docs/architecture/whatsapp.md) | Canal WhatsApp: templates, janela, contexto, custos, qualidade |
 | [`docs/architecture/integrations.md`](docs/architecture/integrations.md) | CSV, CRMs, e-mail, WhatsApp, LLM, webhooks |
 | [`docs/architecture/security.md`](docs/architecture/security.md) | Multi-tenancy, LGPD, auditoria, segurança |
 | [`docs/development/roadmap.md`](docs/development/roadmap.md) | Etapas, critérios de aceite, riscos |

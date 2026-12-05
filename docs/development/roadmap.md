@@ -16,20 +16,22 @@ flowchart LR
   E5 --> E7[7 Geração + Claim check + Aprovação]
   E6 --> E7
   E7 --> E8[8 Cadência + Envio simulado]
-  E8 --> E9[9 E-mail real + Inbound]
+  E8 --> E9[9 WhatsApp Business Platform]
   E9 --> E10[10 Conversas + Handoff]
   E10 --> E11[11 Resultados + Dashboard]
-  E8 --> E12[12 WhatsApp]
+  E9 --> E12[12 E-mail]
   E11 --> E13[13 Hardening + Demo E2E]
 ```
 
-O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 → 10 → 11 → 13. WhatsApp (12) corre em paralelo e não bloqueia o MVP.
+O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 (WhatsApp) → 10 → 11 → 13. E-mail (12) faz parte do MVP, reaproveita a infraestrutura da Etapa 9 e pode correr em paralelo à 10/11.
+
+**Ação externa imediata (Etapa 0):** criar conta Meta de teste e iniciar a verificação do negócio (PD-21), porque a aprovação da Meta está no caminho crítico.
 
 ---
 
 ### Etapa 0 — Fundação do repositório
 - **Objetivo:** base técnica para todo o resto, sem funcionalidade de produto.
-- **Entregáveis:** monorepo `pnpm` (`apps/web`, `apps/worker`, `packages/core`, `packages/db`); TypeScript estrito; ESLint com regra de fronteiras entre módulos; Prettier; Vitest; Supabase CLI local; Drizzle configurado; `pg-boss` com job de exemplo; CI (lint, typecheck, testes); `.env.example`.
+- **Entregáveis:** conta Meta de desenvolvedor com número de teste do WhatsApp (ação externa, PD-21); monorepo `pnpm` (`apps/web`, `apps/worker`, `packages/core`, `packages/db`); TypeScript estrito; ESLint com regra de fronteiras entre módulos; Prettier; Vitest; Supabase CLI local; Drizzle configurado; `pg-boss` com job de exemplo; CI (lint, typecheck, testes); `.env.example`.
 - **Dependências:** aprovação deste PR; PD-09, PD-18.
 - **Critérios de aceite:** `pnpm install && pnpm test` passa do zero; CI verde; worker processa um job de exemplo localmente; importação proibida entre módulos falha no lint.
 - **Riscos:** excesso de configuração inicial — limitar ao necessário.
@@ -71,9 +73,9 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 → 10 
 
 ### Etapa 6 — Campanhas, modelos neutros e autonomia
 - **Objetivo:** configurar a operação de recuperação.
-- **Entregáveis:** CRUD de campanhas (universo, objetivo, critérios, nível de autonomia, canais, janela, limites); modelos neutros com fluxo de aprovação; geração de `recovery_candidates` com priorização explicada.
+- **Entregáveis:** CRUD de campanhas (universo, objetivo, critérios, nível de autonomia, canais, janela, limites); modelos neutros com fluxo de aprovação; metadados de templates (estratégia compatível, universo, tipo de interrupção, tipos semânticos dos parâmetros); geração de `recovery_candidates` com priorização explicada.
 - **Dependências:** Etapas 4 e 5; PD-14.
-- **Critérios de aceite:** campanha não pode ser ativada sem modelo neutro aprovado para cada canal permitido; mudança de autonomia gera auditoria.
+- **Critérios de aceite:** campanha não pode ser ativada sem modelo neutro aprovado para cada canal permitido (no WhatsApp, template neutro `approved` na Meta); mudança de autonomia gera auditoria.
 - **Riscos:** telas de configuração complexas demais — começar com o mínimo.
 
 ### Etapa 7 — Geração de mensagem, claim check e fila de aprovação
@@ -90,17 +92,17 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 → 10 
 - **Critérios de aceite:** reprocessar o mesmo job não gera segundo envio; matar o worker no meio de um lote e reiniciar não duplica nem perde envios; pausa interrompe novos envios em < 5 s; janela de contato e limites respeitados em testes com relógio simulado.
 - **Riscos:** concorrência entre workers; fuso horário.
 
-### Etapa 9 — E-mail real e recebimento de respostas
-- **Objetivo:** primeiro canal real.
-- **Entregáveis:** adapter do provedor; webhooks de entrega/bounce/reclamação/resposta com assinatura; supressão automática; descadastro em toda mensagem; vinculação de respostas à conversa.
-- **Dependências:** Etapa 8; PD-02, PD-03, PD-04; PD-01 para envios `live` a contatos reais.
-- **Critérios de aceite:** em `sandbox`, enviar, receber webhook de entrega e resposta, ver status atualizado; webhook repetido não duplica; bounce gera supressão.
-- **Riscos:** reputação de domínio; dependência de configuração DNS do cliente.
+### Etapa 9 — WhatsApp Business Platform (canal principal)
+- **Objetivo:** primeiro canal real, com inteligência contextual aplicada a templates.
+- **Entregáveis:** adapter Meta Cloud API ([`whatsapp.md`](../architecture/whatsapp.md)); conexão do número da organização; gestão de templates (cadastro, aprovação interna, submissão, categoria, status sincronizado, versões); seleção de template e preenchimento de parâmetros pela estratégia; controle da janela de 24 h por contato; mensagem livre do agente dentro da janela; webhooks de mensagens, status, cobrança, templates e qualidade com assinatura; supressão automática; registro de custos.
+- **Dependências:** Etapa 8; PD-05, PD-19, PD-20, PD-21; PD-01 para envios `live` a contatos reais.
+- **Critérios de aceite:** os de [`whatsapp.md`](../architecture/whatsapp.md) §9 — em especial: mensagem livre fora da janela bloqueada; estratégia altera template e parâmetros; template pausado/rejeitado sai da seleção; webhook duplicado não duplica nada; custo/entrega/falha visíveis por campanha.
+- **Riscos:** prazos de aprovação da Meta; recategorização de templates para marketing; queda de qualidade do número; custo por mensagem.
 
 ### Etapa 10 — Conversation Intelligence e Human Handoff
 - **Objetivo:** transformar respostas em oportunidades para o time comercial.
 - **Entregáveis:** classificação de intenção (LLM, saída validada); tabela de ações determinísticas; opt-out automático; fila de handoff com resumo; notificação ao responsável; registro de desfecho.
-- **Dependências:** Etapa 9.
+- **Dependências:** Etapa 9 (Etapa 12 para respostas de e-mail).
 - **Critérios de aceite:** conjunto de respostas rotuladas com acerto ≥ 85% nas intenções principais; 100% dos opt-outs do conjunto geram supressão; resposta "interessado" cria handoff e para a cadência.
 - **Riscos:** respostas ambíguas; respostas automáticas confundidas com interesse.
 
@@ -111,17 +113,17 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 → 10 
 - **Critérios de aceite:** números do dashboard batem com consultas SQL de referência em base de teste; dados `simulated` não aparecem em métricas reais.
 - **Riscos:** definição de atribuição contestada pelo cliente.
 
-### Etapa 12 — WhatsApp (paralela, condicionada)
-- **Objetivo:** segundo canal.
-- **Entregáveis:** adapter (Meta Cloud API ou BSP); templates aprovados vinculados a `message_templates`; controle de janela de atendimento; webhooks.
-- **Dependências:** Etapa 8; PD-05, PD-06; aprovação de conta pela Meta.
-- **Critérios de aceite:** em `sandbox`, primeiro toque só com template aprovado; mensagem livre bloqueada fora da janela; opt-out processado.
-- **Riscos:** aprovação de conta/templates fora do nosso controle; custo por mensagem.
+### Etapa 12 — E-mail (segundo canal do MVP)
+- **Objetivo:** segundo canal real reaproveitando a infraestrutura da Etapa 9.
+- **Entregáveis:** adapter do provedor; webhooks de entrega/bounce/reclamação/resposta com assinatura; supressão automática; descadastro em toda mensagem; vinculação de respostas à conversa.
+- **Dependências:** Etapa 9; PD-02, PD-03, PD-04.
+- **Critérios de aceite:** em `sandbox`, enviar, receber webhook de entrega e resposta, ver status atualizado; webhook repetido não duplica; bounce gera supressão.
+- **Riscos:** reputação de domínio; configuração DNS do cliente.
 
 ### Etapa 13 — Endurecimento e demonstração E2E
 - **Objetivo:** MVP demonstrável com segurança.
 - **Entregáveis:** teste E2E (Playwright) do fluxo completo; revisão de segurança; retenção e expurgo; backups testados; documentação de operação; dados de demonstração.
-- **Dependências:** Etapas 1–11; PD-13.
+- **Dependências:** Etapas 1–12; PD-13.
 - **Critérios de aceite:** critério de sucesso de [`../product/mvp-scope.md`](../product/mvp-scope.md) cumprido em staging; E2E verde em CI.
 - **Riscos:** acúmulo de pendências jurídicas impedindo uso `live`.
 
@@ -130,7 +132,8 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 → 10 
 | Risco | Impacto | Mitigação |
 |---|---|---|
 | Base legal LGPD indefinida | Bloqueia envios reais | PD-01 tratado em paralelo desde já |
-| WhatsApp depende de aprovação da Meta e de templates | Canal pode atrasar; personalização limitada no 1º toque | E-mail primeiro; WhatsApp fora do caminho crítico |
+| WhatsApp no caminho crítico depende da Meta (verificação, número, templates) | Atraso do MVP | Conta de teste desde a Etapa 0; canal `simulated` permite avançar 10/11; templates submetidos cedo |
+| Templates recategorizados ou pausados por qualidade | Queda de alcance e aumento de custo | Status sincronizado, fallback em cascata, controle de volume por qualidade |
 | Alucinação do LLM sobre histórico | Dano à marca do cliente | Fatos com evidência, claim check, fallback neutro, *golden set* em CI |
 | Qualidade dos CSVs dos clientes | Contexto pobre | Fallback neutro; relatório de qualidade da base |
 | Vazamento entre tenants | Crítico | RLS + escopo na aplicação + testes de isolamento |
