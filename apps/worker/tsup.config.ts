@@ -6,6 +6,7 @@ export default defineConfig({
   platform: 'node',
   target: 'node24',
   clean: true,
-  // Pacotes do workspace exportam TypeScript; entram no bundle.
+  // Dependências externas ficam fora do bundle; pacotes do workspace (TypeScript) entram.
+  skipNodeModulesBundle: true,
   noExternal: [/^@retorna\//],
 });
