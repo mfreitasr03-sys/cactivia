@@ -19,18 +19,18 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 5. Agentes executam cadências pelo WhatsApp Business Platform (canal principal, com templates aprovados e conversa livre na janela de 24 h) e por e-mail, interpretam respostas e encaminham oportunidades qualificadas ao time comercial.
 6. O dashboard mede reativações, oportunidades e receita recuperada.
 
-## Tecnologias propostas
+## Stack
 
-| Camada | Escolha | Status |
+| Camada | Escolha | Situação |
 |---|---|---|
-| Linguagem | TypeScript | Aceita |
-| Web/API | Next.js (App Router) | Aceita |
-| UI | Tailwind CSS + shadcn/ui | Aceita |
-| Processamento assíncrono | Worker Node dedicado + fila em Postgres (pg-boss) | Aceita |
-| Banco | PostgreSQL (Supabase) + Drizzle | Aceita |
-| Autenticação | Supabase Auth | Aceita |
-| Hospedagem | Vercel (web) + container (worker) + Supabase | Aceita |
-| IA | Camada própria agnóstica de fornecedor | Aceita |
+| Runtime | Node.js 24.23.0 (LTS), pnpm 10, TypeScript 6.0 estrito | Em uso |
+| Web/API | Next.js (App Router) | Em uso: rota de saúde |
+| Processamento assíncrono | Worker Node dedicado + pg-boss (fila em Postgres) | Em uso: job técnico |
+| Banco | PostgreSQL 17 (Supabase) + Drizzle | Em uso: papéis, migrações, RLS |
+| Autenticação | Supabase Auth | Etapa 1 |
+| UI | Tailwind CSS + shadcn/ui | A partir das telas de produto |
+| IA | Camada própria agnóstica de fornecedor | Etapa 5 |
+| Hospedagem | Vercel (web) + container (worker) + Supabase | Pendente (PD-07, PD-09) |
 
 Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architecture/architecture-decisions.md).
 
@@ -56,18 +56,29 @@ Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architect
 
 ## Desenvolvimento local
 
-Requisitos: Node 24.23.0 (`.nvmrc`), pnpm 10, Docker.
+Requisitos: Node 24.23.0 (`.nvmrc`), pnpm 10, Docker. A Supabase CLI vem como dependência do projeto (3.5.0; mínimo 3.1.0, por causa do `supabase/config.jsonc`).
 
 ```bash
 pnpm install
-pnpm db:start && cp .env.example .env   # preencha as senhas
+pnpm db:start                       # Supabase local (Postgres 17 em 127.0.0.1:54322)
+cp .env.example .env                # preencha as senhas dos três papéis
 set -a; . ./.env; set +a
-pnpm db:bootstrap && pnpm db:migrate
-pnpm test && pnpm test:integration
-pnpm worker:dev   # e, em outro terminal: pnpm web:dev
+pnpm db:bootstrap                   # cria os papéis (credencial admin, uma vez)
+pnpm db:migrate                     # migrações com retorna_migrator
+pnpm test                           # unidade
+pnpm test:integration               # integração (usa só os papéis da aplicação)
+pnpm worker:dev                     # worker
+pnpm web:dev                        # web → http://localhost:3000/api/health
 ```
 
-Detalhes, papéis de banco e ambientes: [`docs/development/environments.md`](docs/development/environments.md).
+| Comando | O que faz |
+|---|---|
+| `pnpm lint` · `pnpm typecheck` · `pnpm format:check` | Qualidade (o CI exige os três) |
+| `pnpm db:reset` | Recria o banco do zero (só `APP_ENV=local` ou `test`) |
+| `pnpm db:stop` | Para o Supabase local |
+| `pnpm build` | Build da web e do worker |
+
+Detalhes de papéis, variáveis e ambientes: [`docs/development/environments.md`](docs/development/environments.md).
 
 ## Estrutura
 

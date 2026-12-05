@@ -9,6 +9,7 @@
 | Node.js | **24.23.0** (LTS) | `.nvmrc`, `engines` |
 | pnpm | 10.28.0 | `packageManager` |
 | PostgreSQL | 17 | `supabase/config.jsonc`, serviço do CI |
+| Supabase CLI | 3.5.0 (mínimo **3.1.0**) | `devDependencies`; versões anteriores ignoram `config.jsonc` e sobem com configuração padrão |
 | TypeScript | 6.0.x | Limitado pelo typescript-eslint (`<6.1`); TS 7 fica para quando houver suporte |
 
 ## Papéis de banco
@@ -27,7 +28,7 @@ Regras invariáveis, cobertas por testes de integração:
 
 ## Local
 
-Pré-requisitos: Node 24.23.0, pnpm 10, Docker (para o Supabase local).
+Pré-requisitos: Node 24.23.0, pnpm 10, Docker (para o Supabase local). Use a CLI do projeto (`pnpm db:start`), não uma instalação global antiga.
 
 ```bash
 pnpm install

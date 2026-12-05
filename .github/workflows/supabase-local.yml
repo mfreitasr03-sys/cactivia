@@ -1,0 +1,52 @@
+name: Supabase local
+
+# Valida o fluxo de desenvolvimento local documentado (pnpm db:start + db:migrate)
+# num ambiente com Docker. Não é check obrigatório da main.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'supabase/**'
+      - 'packages/db/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/supabase-local.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  supabase-local:
+    name: pnpm db:start + db:migrate (Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      APP_ENV: local
+      # Supabase local: credencial padrão da CLI, somente na máquina do desenvolvedor/CI.
+      DATABASE_URL_ADMIN: postgresql://postgres:postgres@127.0.0.1:54322/postgres
+      RETORNA_MIGRATOR_PASSWORD: ci-migrator-pass
+      RETORNA_APP_PASSWORD: ci-app-password
+      RETORNA_WORKER_PASSWORD: ci-worker-pass
+      DATABASE_URL_MIGRATOR: postgresql://retorna_migrator:ci-migrator-pass@127.0.0.1:54322/postgres
+      DATABASE_URL_APP: postgresql://retorna_app:ci-app-password@127.0.0.1:54322/postgres
+      DATABASE_URL_WORKER: postgresql://retorna_worker:ci-worker-pass@127.0.0.1:54322/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec supabase --version
+      - name: pnpm db:start
+        run: pnpm db:start
+      - name: Versão do Postgres do Supabase local
+        run: psql "$DATABASE_URL_ADMIN" -tAc "show server_version"
+      - run: pnpm db:bootstrap
+      - run: pnpm db:migrate
+      - run: pnpm db:reset
+      - name: Testes de integração do banco no Supabase local
+        run: env -u DATABASE_URL_ADMIN pnpm exec vitest run --project integration packages/db
+      - if: always()
+        run: pnpm db:stop --no-backup
