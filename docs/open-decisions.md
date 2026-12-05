@@ -13,7 +13,7 @@ Lacunas identificadas no briefing que **não** foram decididas por conta própri
 | PD-07 | **Onde roda o worker** de jobs | Railway / Render / Fly.io (container) × serviço gerenciado (Inngest/Trigger.dev). Ver ADR-005 | Tech lead | Etapa 8 |
 | PD-08 | **Provedor(es) de LLM** e região de processamento | Abstração permite trocar. Envolve transferência internacional de dados (LGPD) e custo | Tech lead + jurídico | Etapa 5 |
 | PD-09 | **Região do banco** | Supabase `sa-east-1` (São Paulo) recomendado por latência e percepção de conformidade | Tech lead | Etapa 0 |
-| PD-10 | **Papéis de usuário** | Proposta em RF-02 | Produto | Etapa 1 |
+| PD-10 | **Papéis de usuário** | Adotados provisoriamente na Etapa 1: `owner`, `admin`, `operator`, `sales`, `viewer` (CHECK no banco; mudar exige migração) | Produto | Etapa 1 |
 | PD-11 | **Modelo de atribuição de receita** | Ex.: venda até N dias após resposta a mensagem RETORNA; registro manual no MVP | Produto + comercial | Etapa 11 |
 | PD-12 | **Opt-out entre canais** | Opt-out em um canal bloqueia todos? Proposta: sim por padrão, configurável | Produto + jurídico | Etapa 4 |
 | PD-13 | **Retenção de dados** | Prazo de guarda de mensagens, históricos importados e logs de IA; exclusão ao fim do contrato | Jurídico | Antes de produção |
