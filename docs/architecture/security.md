@@ -1,0 +1,64 @@
+# Segurança, privacidade e governança
+
+> Status: **proposta para aprovação**. Este documento não é parecer jurídico; itens de LGPD dependem de validação jurídica (**[PD-01]**, **[PD-13]**).
+
+## 1. Multi-tenancy e isolamento
+
+- `organization_id` obrigatório em toda tabela de negócio (ADR-004).
+- **RLS habilitado em todas as tabelas** do schema da aplicação; política padrão nega tudo.
+- Sessão de banco recebe o tenant por transação (`set_config('app.organization_id', …, true)`), e as políticas comparam com ele; para requisições de usuário, a política também confere vínculo em `memberships`.
+- O worker usa papel de banco **sem** `BYPASSRLS`. A chave de serviço do Supabase só é usada em migrações e tarefas administrativas explícitas.
+- Storage: caminhos prefixados por `organization_id` com políticas equivalentes.
+- **Testes de isolamento em CI**: para cada tabela, usuário da org A não lê, altera nem apaga dados da org B.
+
+## 2. Autenticação e autorização
+
+- Supabase Auth; MFA disponível para `owner`/`admin` (obrigatório em produção — **[PENDENTE]**).
+- Autorização verificada no servidor por papel (`owner`, `admin`, `operator`, `sales`, `viewer` — **[PD-10]**).
+- Ações críticas exigem `admin`: alterar supressão, limites, nível de autonomia, credenciais de canal, retomar após kill switch.
+- Sessões com expiração; revogação ao remover membro.
+
+## 3. Segredos e credenciais
+
+- Nunca no repositório; `.env.example` só com nomes.
+- Credenciais de canais por organização guardadas em cofre (ex.: Supabase Vault) e referenciadas por `credentials_ref`.
+- Rotação documentada; logs nunca imprimem segredos ou tokens.
+
+## 4. Proteção de dados pessoais (LGPD)
+
+| Tema | Abordagem proposta |
+|---|---|
+| Papéis | Empresa cliente = **controladora**; RETORNA = **operadora**. Contrato (DPA) define instruções |
+| Base legal para contato | Definida pela controladora por campanha/canal **[PD-01]**; o sistema registra a base informada |
+| Minimização | Importar só colunas mapeadas; prompts com o mínimo necessário **[PD-15]** |
+| Direitos do titular | Exportar e excluir dados de um contato; exclusão mantém hash na supressão para não recontatar |
+| Opt-out | Link/palavra-chave em toda mensagem; processamento imediato e auditado |
+| Retenção | Prazos configuráveis **[PD-13]**; expurgo por job |
+| Transferência internacional | Uso de LLMs fora do Brasil documentado e informado à controladora **[PD-08]** |
+| Registro de operações | `audit_log` + `ai_invocations` |
+| Incidentes | Procedimento de resposta e notificação a definir antes de produção |
+
+## 5. Governança de comunicação
+
+Aplicada pelo send gate (`autonomy-engine.md` §3): supressão, opt-out, permissões de canal, limites por canal e por organização, janelas de contato, deduplicação, idempotência e pausa imediata. Nenhum nível de autonomia contorna essas regras.
+
+## 6. Auditoria
+
+- `audit_log` somente inserção; registra ator (`user`/`agent`/`system`), ação, entidade, antes/depois.
+- Toda mensagem enviada é rastreável: `outbound_message → draft → context_snapshot → ai_invocations → policy_decision`.
+- Telas de auditoria filtráveis por campanha, contato e ator.
+
+## 7. Segurança de aplicação
+
+- Validação de entrada com Zod em toda fronteira (API, webhooks, CSV, saída de LLM).
+- Webhooks com verificação de assinatura e proteção contra *replay* (timestamp + id único).
+- Upload: limite de tamanho, tipo verificado, processamento fora do request.
+- Proteção contra *prompt injection* vinda do CRM/respostas: conteúdo externo vai sempre como dado delimitado, nunca como instrução; saídas validadas por schema; LLM não tem ferramentas que executem ações — ações só via regras.
+- Cabeçalhos de segurança (CSP, HSTS), *rate limiting* em rotas públicas.
+- Dependências verificadas em CI (auditoria de pacotes).
+
+## 8. Confiabilidade
+
+- Retentativas com *backoff* exponencial e limite; falhas definitivas vão para estado `failed` visível.
+- Idempotência em importação, envio e webhooks.
+- Backups diários do Postgres (Supabase) e teste de restauração antes de produção.
