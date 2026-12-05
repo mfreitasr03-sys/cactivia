@@ -1,0 +1,120 @@
+# Modelo inicial de entidades
+
+> Status: **proposta para aprovação**. Nomes em inglês no banco (`snake_case`), documentação em português.
+
+## Convenções
+
+- Toda tabela de negócio tem: `id uuid`, `organization_id uuid NOT NULL`, `created_at`, `updated_at`.
+- Índices compostos começam por `organization_id`.
+- Enumerações como `text` + `CHECK` (mais fácil de evoluir que `enum` do Postgres).
+- Dados vindos de fora preservam o original em `raw jsonb`.
+- Exclusão lógica (`deleted_at`) apenas onde há necessidade de auditoria; exclusão por LGPD é física + registro em `audit_log`.
+
+## Visão geral
+
+```mermaid
+erDiagram
+  organizations ||--o{ memberships : has
+  organizations ||--o{ contacts : owns
+  contacts }o--o| companies : works_at
+  contacts ||--o{ contact_channels : reachable_by
+  contacts ||--o{ deals : involved_in
+  contacts ||--o{ timeline_events : history
+  deals ||--o{ timeline_events : history
+  contacts ||--o{ external_refs : mapped
+  import_jobs ||--o{ import_rows : contains
+  campaigns ||--o{ recovery_candidates : targets
+  contacts ||--o{ recovery_candidates : evaluated
+  recovery_candidates ||--o{ context_snapshots : analyzed
+  recovery_candidates ||--o| cadence_enrollments : enrolled
+  cadence_enrollments ||--o{ step_executions : runs
+  step_executions ||--o| message_drafts : produces
+  message_drafts ||--o| approvals : reviewed
+  message_drafts ||--o| outbound_messages : sent_as
+  conversations ||--o{ outbound_messages : contains
+  conversations ||--o{ inbound_messages : contains
+  inbound_messages ||--o| message_classifications : classified
+  conversations ||--o| handoffs : escalates
+  handoffs ||--o{ outcomes : results
+```
+
+## 1. Tenancy e acesso
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `organizations` | `name`, `status`, `timezone`, `default_autonomy_level`, `paused_at` | `paused_at` = kill switch global |
+| `memberships` | `user_id` (Supabase Auth), `role` | Único (`organization_id`, `user_id`) |
+| `audit_log` | `actor_type` (`user`/`agent`/`system`), `actor_id`, `action`, `entity_type`, `entity_id`, `before`, `after`, `metadata` | Somente inserção (sem `UPDATE`/`DELETE` via RLS) |
+
+## 2. Entrada de dados
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `data_sources` | `type` (`csv`, `hubspot`, `rd_station`…), `name`, `config`, `mode` | CSV no MVP |
+| `mapping_profiles` | `data_source_id`, `entity_type`, `column_map jsonb` | Mapeamento reutilizável |
+| `import_jobs` | `data_source_id`, `file_path`, `file_sha256`, `status`, `stats jsonb` | `file_sha256` ajuda a detectar reimportação |
+| `import_rows` | `import_job_id`, `row_number`, `raw jsonb`, `status`, `errors jsonb`, `entity_id` | Staging; erros por linha |
+| `external_refs` | `source`, `external_id`, `entity_type`, `entity_id` | Único (`organization_id`, `source`, `entity_type`, `external_id`) → idempotência |
+
+## 3. Registros canônicos
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `companies` | `name`, `document` (CNPJ, opcional), `segment`, `raw` | |
+| `contacts` | `full_name`, `first_name`, `company_id`, `universe` (`customer`/`lead`), `lifecycle_stage`, `owner_name`, `last_interaction_at`, `raw` | `universe` pode ser derivado |
+| `contact_channels` | `contact_id`, `channel` (`email`/`whatsapp`/`phone`), `value_normalized`, `is_valid` | Único (`organization_id`, `channel`, `value_normalized`). Permissões ficam em `communication_permissions` |
+| `products` | `name`, `external_code` | |
+| `deals` | `contact_id`, `company_id`, `title`, `stage`, `status` (`open`/`won`/`lost`), `amount`, `currency`, `loss_reason_raw`, `loss_reason_code`, `opened_at`, `closed_at`, `raw` | Oportunidades históricas |
+| `deal_products` | `deal_id`, `product_id` | Produtos de interesse |
+| `timeline_events` | `contact_id`, `deal_id`, `type` (`call`, `email`, `message`, `meeting`, `proposal`, `note`, `stage_change`, `purchase`…), `direction`, `occurred_at`, `author`, `summary`, `body`, `source`, `source_ref`, `raw` | **Fatos**. Imutáveis após importação (correções geram novo evento) |
+
+## 4. Recuperação e contexto
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `campaigns` | `name`, `universe`, `objective`, `eligibility_rules jsonb`, `autonomy_level` (1–3), `allowed_channels`, `cadence_id`, `contact_window jsonb`, `limits jsonb`, `neutral_template_ids`, `status`, `paused_at` | Autonomia por campanha |
+| `recovery_candidates` | `campaign_id`, `contact_id`, `eligibility_status`, `eligibility_reasons jsonb`, `priority_score`, `priority_factors jsonb`, `interruption_type`, `status` | Único (`campaign_id`, `contact_id`) |
+| `context_snapshots` | `candidate_id`, `engine_version`, `sufficiency` (`sufficient`/`partial`/`insufficient`), `sufficiency_score`, `stage`, `facts jsonb`, `inferences jsonb`, `unknowns jsonb`, `strategy` (`contextual`/`partial_contextual`/`neutral`), `ai_invocation_ids` | Imutável; novo snapshot a cada reanálise |
+
+## 5. Políticas
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `communication_permissions` | `contact_channel_id`, `channel`, `purpose`, `legal_basis`, `status`, `source`, `evidence jsonb`, `captured_at`, `recorded_by`, `expires_at`, `revoked_at`, `revocation_source` | Somente inserção; detalhes em `security.md` §4.1 |
+| `permission_attestations` | `import_job_id`, `file_sha256`, `row_scope`, `purpose`, `legal_basis`, `source_description`, `evidence_refs jsonb`, `evidence_file_paths`, `declaration_text_version`, `attested_by`, `attester_role`, `reauthenticated_at`, `attested_at` | Declaração auditável da controladora; sem evidência → recusado |
+| `schedules` | `kind` (`campaign_start`, `automated_service`, `team_availability`), `owner_type` (org/campanha/equipe), `owner_id`, `timezone`, `rules jsonb` (dias/horas, `always_on`), `holidays` | Três horários distintos (`whatsapp.md` §5.1) |
+| `suppression_entries` | `channel` (ou `all`), `value_hash`, `reason` (`opt_out`, `bounce`, `complaint`, `manual`, `legal`), `source`, `created_by` | Hash do valor normalizado: permite bloquear mesmo após exclusão do contato |
+| `channel_configs` | `channel`, `provider`, `mode` (`live`/`sandbox`/`simulated`), `onboarding_method` (`meta_test_number`/`assisted`/`embedded_signup`/`bsp`), `meta_access_level`, `credentials_ref`, `daily_limit`, `hourly_limit`, `paused_at` | Credenciais em cofre por organização; nunca compartilhadas |
+| `message_templates` | `channel`, `name`, `version`, `language`, `body`, `strategy` (`contextual`/`partial_contextual`/`neutral`), `universe`, `interruption_types`, `internal_approval_status`, `approved_by` | Versões imutáveis; neutras exigem aprovação da empresa |
+| `template_parameters` | `template_id`, `position`, `semantic_type` (`first_name`, `product_of_interest`…), `max_length`, `required` | Base para preenchimento contextual |
+| `whatsapp_template_states` | `template_id`, `phone_number_id`, `provider_template_id`, `category` (definida pela Meta), `status` (`pending`/`approved`/`rejected`/`paused`/`disabled`), `quality`, `rejection_reason`, `synced_at` | Status espelhado da Meta |
+| `whatsapp_numbers` | `channel_config_id`, `phone_number_id` (único global), `display_number`, `quality_rating`, `messaging_limit`, `status`, `synced_at` | Saúde do número |
+| `service_windows` | `contact_channel_id`, `phone_number_id`, `last_inbound_at`, `expires_at` | Janela de 24 h por contato; atualizada pelo webhook |
+
+## 6. Cadência e mensagens
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `cadences` | `name`, `steps jsonb` (canal, atraso, tipo de conteúdo), `max_attempts`, `stop_conditions` | Definição |
+| `cadence_enrollments` | `candidate_id`, `cadence_id`, `state` (`active`, `paused`, `waiting_approval`, `replied`, `handed_off`, `completed`, `stopped`), `current_step`, `next_run_at`, `stop_reason` | Máquina de estados |
+| `step_executions` | `enrollment_id`, `step_index`, `scheduled_for`, `state`, `policy_decision jsonb` | Único (`enrollment_id`, `step_index`) |
+| `message_drafts` | `step_execution_id`, `context_snapshot_id`, `channel`, `strategy`, `subject`, `body`, `claims_check jsonb`, `ai_invocation_id`, `state` | |
+| `approvals` | `draft_id`, `decision`, `edited_body`, `decided_by`, `decided_at` | Nível 1 e escalonamentos |
+| `conversations` | `contact_id`, `channel`, `campaign_id`, `status` | Agrupa troca de mensagens |
+| `outbound_messages` | `conversation_id`, `draft_id`, `idempotency_key` (único), `mode`, `provider`, `kind` (`template`/`freeform`), `initiated_by` (`business`/`reply`), `in_reply_to_inbound_id` (obrigatório se `freeform`), `template_id`, `template_params jsonb`, `provider_message_id`, `status` (`queued`/`sent`/`delivered`/`read`/`failed`), `error_code`, `pricing_category`, `billable`, `cost`, `currency`, `sent_at`, `delivered_at`, `read_at` | Custos e status por mensagem |
+| `inbound_messages` | `conversation_id`, `provider_message_id` (único), `is_auto_reply`, `body`, `received_at`, `raw` | Webhook idempotente |
+| `message_classifications` | `inbound_message_id`, `intent`, `confidence`, `entities jsonb`, `ai_invocation_id`, `overridden_by` | |
+
+## 7. Handoff, resultados e IA
+
+| Tabela | Campos principais | Observações |
+|---|---|---|
+| `handoffs` | `conversation_id`, `candidate_id`, `assigned_to`, `summary`, `status` (`open`, `accepted`, `in_negotiation`, `won`, `lost`, `rejected`) | |
+| `outcomes` | `handoff_id`/`candidate_id`, `type` (`reactivated`, `qualified`, `deal_resumed`, `sale`), `amount`, `currency`, `occurred_at`, `attribution_rule` | Base da receita atribuída |
+| `ai_invocations` | `task`, `provider`, `model`, `prompt_version`, `input_hash`, `input_redacted jsonb`, `output jsonb`, `valid`, `tokens_in`, `tokens_out`, `cost`, `latency_ms` | Custo por organização |
+
+## 8. Preparação para integrações futuras
+
+- `external_refs` + `data_sources.type` permitem múltiplas fontes por organização.
+- `timeline_events.source/source_ref` mantêm a origem de cada fato.
+- Sincronização incremental futura: `data_sources.config.cursor` e webhooks gravam em `import_rows` (ou tabela equivalente de *inbox*) antes de normalizar — mesmo pipeline do CSV.
