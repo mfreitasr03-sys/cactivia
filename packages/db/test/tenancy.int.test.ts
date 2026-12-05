@@ -1,0 +1,341 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { sql, type SQL } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDatabase } from '../src/client';
+import {
+  MembershipError,
+  TenantContextError,
+  withMember,
+  withTenant,
+  withUser,
+  type Tx,
+} from '../src/tenant';
+import { expectDbError } from './db-error';
+import { urls } from './env';
+
+const app = createDatabase(urls.app, 'test-tenancy-app');
+const worker = createDatabase(urls.worker, 'test-tenancy-worker');
+const migrator = new pg.Client({ connectionString: urls.migrator });
+
+const orgA = randomUUID();
+const orgB = randomUUID();
+const userA = randomUUID(); // owner de A
+const userB = randomUUID(); // owner de B
+const userC = randomUUID(); // viewer de A, sem acesso a B
+const userS = randomUUID(); // membro suspenso de A
+
+async function createOrg(orgId: string, ownerId: string) {
+  await withTenant(
+    app,
+    orgId,
+    async (tx) => {
+      await tx.execute(sql`insert into app.organizations (id, name, timezone, created_by)
+                           values (${orgId}, ${'Org ' + orgId.slice(0, 4)}, 'America/Sao_Paulo', ${ownerId})`);
+      await tx.execute(sql`insert into app.memberships (organization_id, user_id, email, role)
+                           values (${orgId}, ${ownerId}, ${ownerId + '@x.test'}, 'owner')`);
+    },
+    { userId: ownerId },
+  );
+}
+
+/** Uma linha "de B" por tabela, para popular B e para tentativas a partir de A. */
+const rowFor: Record<string, (org: string, actor: string) => SQL> = {
+  organizations: (org, actor) =>
+    sql`insert into app.organizations (id, name, timezone, created_by) values (${org}, 'x', 'UTC', ${actor})`,
+  memberships: (org) =>
+    sql`insert into app.memberships (organization_id, user_id, email, role)
+        values (${org}, ${randomUUID()}, ${randomUUID() + '@x.test'}, 'viewer')`,
+  invitations: (org, actor) =>
+    sql`insert into app.invitations (organization_id, email, role, token_hash, expires_at, invited_by)
+        values (${org}, ${randomUUID() + '@x.test'}, 'viewer', ${randomUUID()}, now() + interval '1 day', ${actor})`,
+  audit_log: (org, actor) =>
+    sql`insert into app.audit_log (organization_id, actor_type, actor_id, action)
+        values (${org}, 'user', ${actor}, 'test.seed')`,
+};
+const orgColumn = (table: string) => (table === 'organizations' ? 'id' : 'organization_id');
+
+beforeAll(async () => {
+  await migrator.connect();
+  await createOrg(orgA, userA);
+  await createOrg(orgB, userB);
+  await withTenant(
+    app,
+    orgA,
+    async (tx) => {
+      await tx.execute(sql`insert into app.memberships (organization_id, user_id, email, role, status) values
+        (${orgA}, ${userC}, 'c@x.test', 'viewer', 'active'),
+        (${orgA}, ${userS}, 's@x.test', 'operator', 'suspended')`);
+    },
+    { userId: userA },
+  );
+  // Popula B em todas as tabelas (exceto organizations, já criada).
+  await withTenant(
+    app,
+    orgB,
+    async (tx) => {
+      for (const t of ['memberships', 'invitations', 'audit_log']) {
+        await tx.execute(rowFor[t]!(orgB, userB));
+      }
+    },
+    { userId: userB },
+  );
+});
+
+afterAll(async () => {
+  await migrator.end();
+  await app.$client.end();
+  await worker.$client.end();
+});
+
+describe('matriz de isolamento entre organizações (todas as tabelas de app)', () => {
+  it('toda tabela do schema app está coberta pela matriz', async () => {
+    const { rows } = await migrator.query<{ relname: string }>(
+      `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname = 'app' and c.relkind in ('r','p') and c.relname not like '%probe%'
+       order by 1`,
+    );
+    const missing = rows.map((r) => r.relname).filter((t) => !rowFor[t]);
+    expect(missing, 'tabela nova sem caso na matriz de isolamento').toEqual([]);
+  });
+
+  for (const table of Object.keys(rowFor)) {
+    describe(`app.${table}`, () => {
+      const inA = (fn: (tx: Tx) => Promise<unknown>) =>
+        withTenant(app, orgA, fn, { userId: userA });
+      const col = sql.raw(orgColumn(table));
+      const tbl = sql.raw(`app.${table}`);
+
+      it('controle: B enxerga as próprias linhas', async () => {
+        const r = await withTenant(
+          app,
+          orgB,
+          (tx) => tx.execute(sql`select count(*)::int as n from ${tbl} where ${col} = ${orgB}`),
+          { userId: userB },
+        );
+        expect((r.rows[0] as { n: number }).n).toBeGreaterThan(0);
+      });
+
+      it('A não lê linhas de B', async () => {
+        const r = await inA((tx) =>
+          tx.execute(sql`select count(*)::int as n from ${tbl} where ${col} = ${orgB}`),
+        );
+        expect(((r as { rows: { n: number }[] }).rows[0] as { n: number }).n).toBe(0);
+      });
+
+      it('A não grava linhas em B', async () => {
+        const target = table === 'organizations' ? randomUUID() : orgB;
+        await expectDbError(
+          inA((tx) => tx.execute(rowFor[table]!(target, userA))),
+          /row-level security|permission denied/,
+        );
+      });
+
+      it('A não altera nem exclui linhas de B', async () => {
+        for (const stmt of [
+          sql`update ${tbl} set ${col} = ${col} where ${col} = ${orgB}`,
+          sql`delete from ${tbl} where ${col} = ${orgB}`,
+        ]) {
+          const result = await inA((tx) => tx.execute(stmt)).then(
+            (r) => ({ rowCount: (r as { rowCount: number }).rowCount }),
+            (e: Error & { cause?: Error }) => ({ error: e.cause?.message ?? e.message }),
+          );
+          if ('error' in result) expect(result.error).toMatch(/permission denied/);
+          else expect(result.rowCount).toBe(0);
+        }
+      });
+    });
+  }
+});
+
+describe('withMember', () => {
+  it('membro ativo recebe o papel e o usuário fica no contexto da transação', async () => {
+    const out = await withMember(app, { organizationId: orgA, userId: userA }, async (tx, m) => {
+      const r = await tx.execute<{ u: string }>(sql`select app.current_user_id()::text as u`);
+      return { role: m.role, u: r.rows[0]!.u };
+    });
+    expect(out).toEqual({ role: 'owner', u: userA });
+  });
+
+  it('não membro é recusado antes de executar a função', async () => {
+    let ran = false;
+    await expect(
+      withMember(app, { organizationId: orgA, userId: userB }, async () => {
+        ran = true;
+      }),
+    ).rejects.toBeInstanceOf(MembershipError);
+    expect(ran).toBe(false);
+  });
+
+  it('membro suspenso é recusado', async () => {
+    await expect(
+      withMember(app, { organizationId: orgA, userId: userS }, async () => 1),
+    ).rejects.toBeInstanceOf(MembershipError);
+  });
+
+  it('membro de A não acessa B mesmo informando o id de B', async () => {
+    await expect(
+      withMember(app, { organizationId: orgB, userId: userC }, async () => 1),
+    ).rejects.toBeInstanceOf(MembershipError);
+  });
+
+  it('ids ausentes ou inválidos são rejeitados', async () => {
+    for (const ids of [
+      { organizationId: '', userId: userA },
+      { organizationId: orgA, userId: 'abc' },
+    ]) {
+      await expect(withMember(app, ids, async () => 1)).rejects.toBeInstanceOf(TenantContextError);
+    }
+  });
+});
+
+describe('contexto só de usuário (withUser)', () => {
+  it('lista apenas as próprias memberships e organizações', async () => {
+    const out = await withUser(app, userC, async (tx) => {
+      const m = await tx.execute<{ o: string }>(
+        sql`select organization_id::text as o from app.memberships`,
+      );
+      const o = await tx.execute<{ id: string }>(sql`select id::text from app.organizations`);
+      return { m: m.rows.map((r) => r.o), o: o.rows.map((r) => r.id) };
+    });
+    expect(out).toEqual({ m: [orgA], o: [orgA] });
+  });
+
+  it('tabelas sem leitura por usuário exigem organização', async () => {
+    for (const t of ['invitations', 'audit_log']) {
+      await expectDbError(
+        withUser(app, userC, (tx) => tx.execute(sql`select * from ${sql.raw('app.' + t)}`)),
+        /RETORNA_TENANT_CONTEXT_MISSING/,
+      );
+    }
+  });
+
+  it('sem nenhum contexto, memberships e organizations falham', async () => {
+    for (const t of ['memberships', 'organizations']) {
+      await expectDbError(
+        app.execute(sql`select * from ${sql.raw('app.' + t)}`),
+        /RETORNA_TENANT_CONTEXT_MISSING/,
+      );
+    }
+  });
+});
+
+describe('criação de organização', () => {
+  it('exige created_by igual ao usuário do contexto', async () => {
+    const org = randomUUID();
+    await expectDbError(
+      withTenant(
+        app,
+        org,
+        (tx) =>
+          tx.execute(sql`insert into app.organizations (id, name, timezone, created_by)
+                         values (${org}, 'x', 'UTC', ${userB})`),
+        { userId: userA },
+      ),
+      /row-level security/,
+    );
+  });
+});
+
+describe('auditoria', () => {
+  it('papéis de execução não alteram nem excluem registros', async () => {
+    for (const db of [app, worker]) {
+      for (const stmt of [
+        sql`update app.audit_log set action = 'x'`,
+        sql`delete from app.audit_log`,
+      ]) {
+        await expectDbError(
+          withTenant(db, orgA, (tx) => tx.execute(stmt), { userId: userA }),
+          /permission denied/,
+        );
+      }
+    }
+  });
+
+  it('o ator não pode ser forjado', async () => {
+    await expectDbError(
+      withTenant(
+        app,
+        orgA,
+        (tx) =>
+          tx.execute(sql`insert into app.audit_log (organization_id, actor_type, actor_id, action)
+                         values (${orgA}, 'user', ${userB}, 'forjado')`),
+        { userId: userA },
+      ),
+      /row-level security/,
+    );
+    await expectDbError(
+      withTenant(
+        app,
+        orgA,
+        (tx) =>
+          tx.execute(sql`insert into app.audit_log (organization_id, actor_type, action)
+                         values (${orgA}, 'system', 'forjado')`),
+        { userId: userA },
+      ),
+      /row-level security/,
+    );
+  });
+
+  it('o worker registra eventos de sistema', async () => {
+    await withTenant(worker, orgA, (tx) =>
+      tx.execute(sql`insert into app.audit_log (organization_id, actor_type, action)
+                     values (${orgA}, 'system', 'test.system')`),
+    );
+  });
+
+  it('o registro participa da transação: rollback não deixa auditoria', async () => {
+    const action = `test.rollback.${randomUUID()}`;
+    await expect(
+      withTenant(
+        app,
+        orgA,
+        async (tx) => {
+          await tx.execute(sql`insert into app.audit_log (organization_id, actor_type, actor_id, action)
+                               values (${orgA}, 'user', ${userA}, ${action})`);
+          throw new Error('falha depois da auditoria');
+        },
+        { userId: userA },
+      ),
+    ).rejects.toThrow('falha depois da auditoria');
+    const r = await withTenant(
+      app,
+      orgA,
+      (tx) =>
+        tx.execute(sql`select count(*)::int as n from app.audit_log where action = ${action}`),
+      { userId: userA },
+    );
+    expect((r.rows[0] as { n: number }).n).toBe(0);
+  });
+});
+
+describe('privilégios mínimos do worker', () => {
+  it('não grava memberships nem convites; lê a organização do contexto', async () => {
+    for (const stmt of [rowFor.memberships!(orgA, userA), rowFor.invitations!(orgA, userA)]) {
+      await expectDbError(
+        withTenant(worker, orgA, (tx) => tx.execute(stmt)),
+        /permission denied/,
+      );
+    }
+    const r = await withTenant(worker, orgA, (tx) =>
+      tx.execute<{ id: string }>(sql`select id::text from app.organizations`),
+    );
+    expect(r.rows.map((x) => x.id)).toEqual([orgA]);
+  });
+});
+
+describe('API pública do Supabase (só quando os papéis existem)', () => {
+  it('anon e authenticated não têm privilégios em app, ops e pgboss', async () => {
+    const { rows: roles } = await migrator.query<{ rolname: string }>(
+      `select rolname from pg_roles where rolname in ('anon', 'authenticated')`,
+    );
+    for (const { rolname } of roles) {
+      const { rows } = await migrator.query(
+        `select n.nspname from pg_namespace n
+         where n.nspname in ('app','ops','pgboss') and has_schema_privilege($1, n.oid, 'USAGE')`,
+        [rolname],
+      );
+      expect(rows, `${rolname} com USAGE em schema interno`).toEqual([]);
+    }
+  });
+});
