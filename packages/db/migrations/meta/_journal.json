@@ -15,6 +15,13 @@
       "when": 1796510548906,
       "tag": "0001_roles_grants_tenant_context",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796511360557,
+      "tag": "0002_idempotency_scope_key",
+      "breakpoints": true
     }
   ]
 }
