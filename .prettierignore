@@ -1,0 +1,7 @@
+pnpm-lock.yaml
+**/migrations/meta/
+.next/
+dist/
+docs/
+README.md
+supabase/

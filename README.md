@@ -8,7 +8,7 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 
 ## Status
 
-🟡 **Fase de arquitetura.** Ainda não há código de aplicação. A documentação abaixo é uma **proposta aguardando aprovação**; a implementação começa pela Etapa 0 do [roadmap](docs/development/roadmap.md) após aprovação.
+🟡 **Etapa 0 — fundação técnica.** Arquitetura aprovada; monorepo, banco com papéis separados e RLS, worker com fila e CI. Ainda sem funcionalidades de produto. Ver [roadmap](docs/development/roadmap.md).
 
 ## Como funciona (visão curta)
 
@@ -19,18 +19,18 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 5. Agentes executam cadências pelo WhatsApp Business Platform (canal principal, com templates aprovados e conversa livre na janela de 24 h) e por e-mail, interpretam respostas e encaminham oportunidades qualificadas ao time comercial.
 6. O dashboard mede reativações, oportunidades e receita recuperada.
 
-## Tecnologias propostas
+## Stack
 
-| Camada | Escolha | Status |
+| Camada | Escolha | Situação |
 |---|---|---|
-| Linguagem | TypeScript | Proposta |
-| Web/API | Next.js (App Router) | Proposta |
-| UI | Tailwind CSS + shadcn/ui | Proposta |
-| Processamento assíncrono | Worker Node dedicado + fila em Postgres (pg-boss) | Proposta |
-| Banco | PostgreSQL (Supabase) + Drizzle | Proposta |
-| Autenticação | Supabase Auth | Proposta |
-| Hospedagem | Vercel (web) + container (worker) + Supabase | Proposta |
-| IA | Camada própria agnóstica de fornecedor | Proposta |
+| Runtime | Node.js 24.23.0 (LTS), pnpm 10, TypeScript 6.0 estrito | Em uso |
+| Web/API | Next.js (App Router) | Em uso: rota de saúde |
+| Processamento assíncrono | Worker Node dedicado + pg-boss (fila em Postgres) | Em uso: job técnico |
+| Banco | PostgreSQL 17 (Supabase) + Drizzle | Em uso: papéis, migrações, RLS |
+| Autenticação | Supabase Auth | Etapa 1 |
+| UI | Tailwind CSS + shadcn/ui | A partir das telas de produto |
+| IA | Camada própria agnóstica de fornecedor | Etapa 5 |
+| Hospedagem | Vercel (web) + container (worker) + Supabase | Pendente (PD-07, PD-09) |
 
 Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architecture/architecture-decisions.md).
 
@@ -50,15 +50,45 @@ Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architect
 | [`docs/architecture/integrations.md`](docs/architecture/integrations.md) | CSV, CRMs, e-mail, WhatsApp, LLM, webhooks |
 | [`docs/architecture/security.md`](docs/architecture/security.md) | Multi-tenancy, LGPD, auditoria, segurança |
 | [`docs/development/roadmap.md`](docs/development/roadmap.md) | Etapas, critérios de aceite, riscos |
+| [`docs/development/environments.md`](docs/development/environments.md) | Ambientes local, teste e produção; papéis de banco; versões |
 | [`docs/development/development-guidelines.md`](docs/development/development-guidelines.md) | Regras de código, testes, banco, PRs |
 | [`docs/open-decisions.md`](docs/open-decisions.md) | Decisões pendentes de aprovação |
 
-## Primeiros passos
+## Desenvolvimento local
 
-Ainda não há aplicação para executar. Para contribuir com esta fase:
+Requisitos: Node 24.23.0 (`.nvmrc`), pnpm 10, Docker. A Supabase CLI vem como dependência do projeto (3.5.0; mínimo 3.1.0, por causa do `supabase/config.jsonc`).
 
-1. Leia `docs/product/vision.md` e `docs/architecture/overview.md`.
-2. Revise as decisões em `docs/open-decisions.md`.
-3. Proponha mudanças via Pull Request; não faça commits direto na `main`.
+```bash
+pnpm install
+pnpm db:start                       # Supabase local (Postgres 17 em 127.0.0.1:54322)
+cp .env.example .env                # preencha as senhas dos três papéis
+set -a; . ./.env; set +a
+pnpm db:bootstrap                   # cria os papéis (credencial admin, uma vez)
+pnpm db:migrate                     # migrações com retorna_migrator
+pnpm test                           # unidade
+pnpm test:integration               # integração (usa só os papéis da aplicação)
+pnpm worker:dev                     # worker
+pnpm web:dev                        # web → http://localhost:3000/api/health
+```
 
-As instruções de instalação e execução local serão adicionadas na Etapa 0.
+| Comando | O que faz |
+|---|---|
+| `pnpm lint` · `pnpm typecheck` · `pnpm format:check` | Qualidade (o CI exige os três) |
+| `pnpm db:reset` | Recria o banco do zero (só `APP_ENV=local` ou `test`) |
+| `pnpm db:stop` | Para o Supabase local |
+| `pnpm build` | Build da web e do worker |
+
+Detalhes de papéis, variáveis e ambientes: [`docs/development/environments.md`](docs/development/environments.md).
+
+## Estrutura
+
+```
+apps/web        Next.js (UI, API, webhooks)
+apps/worker     Processador de jobs (pg-boss)
+packages/core   Módulos de domínio (sem framework)
+packages/db     Schema, migrações, papéis, contexto de organização, idempotência
+supabase/       Configuração do Supabase local
+docs/           Produto, arquitetura e desenvolvimento
+```
+
+Contribuições somente via Pull Request; a `main` exige CI verde.
