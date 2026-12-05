@@ -277,6 +277,20 @@ describe('auditoria', () => {
     );
   });
 
+  it('o worker não registra evento como usuário, mesmo com usuário no contexto', async () => {
+    await expectDbError(
+      withTenant(
+        worker,
+        orgA,
+        (tx) =>
+          tx.execute(sql`insert into app.audit_log (organization_id, actor_type, actor_id, action)
+                         values (${orgA}, 'user', ${userA}, 'forjado.pelo.worker')`),
+        { userId: userA },
+      ),
+      /row-level security/,
+    );
+  });
+
   it('o worker registra eventos de sistema', async () => {
     await withTenant(worker, orgA, (tx) =>
       tx.execute(sql`insert into app.audit_log (organization_id, actor_type, action)
@@ -336,6 +350,78 @@ describe('API pública do Supabase (só quando os papéis existem)', () => {
         [rolname],
       );
       expect(rows, `${rolname} com USAGE em schema interno`).toEqual([]);
+    }
+  });
+});
+
+describe('withMember sob concorrência (FOR SHARE OF m, o)', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  async function newOrgWithOperator() {
+    const org = randomUUID();
+    const owner = randomUUID();
+    const member = randomUUID();
+    await createOrg(org, owner);
+    await withTenant(
+      app,
+      org,
+      (tx) =>
+        tx.execute(sql`insert into app.memberships (organization_id, user_id, email, role)
+                       values (${org}, ${member}, ${member + '@x.test'}, 'operator')`),
+      { userId: owner },
+    );
+    return { org, member };
+  }
+
+  it.each([
+    [
+      'suspensão da membership',
+      `update app.memberships set status = 'suspended' where organization_id = $1 and user_id = $2`,
+    ],
+    [
+      'remoção da membership',
+      `delete from app.memberships where organization_id = $1 and user_id = $2`,
+    ],
+    [
+      'suspensão da organização',
+      `update app.organizations set status = 'suspended' where id = $1 and $2::uuid is not null`,
+    ],
+  ])('%s aguarda a operação em andamento; operações seguintes são recusadas', async (_, change) => {
+    const { org, member } = await newOrgWithOperator();
+    const other = new pg.Client({ connectionString: urls.app });
+    await other.connect();
+    const order: string[] = [];
+    let pending: Promise<unknown> = Promise.resolve();
+    try {
+      await withMember(app, { organizationId: org, userId: member }, async (tx) => {
+        order.push('membership verificada');
+        await other.query('begin');
+        await other.query(`select set_config('app.organization_id', $1, true)`, [org]);
+        pending = other
+          .query(change, [org, member])
+          .then(() => other.query('commit'))
+          .then(() => order.push('alteração confirmada'));
+        const blocked = await Promise.race([
+          pending.then(() => false),
+          sleep(500).then(() => true),
+        ]);
+        order.push(blocked ? 'alteração aguardando' : 'alteração NÃO aguardou');
+        await tx.execute(sql`insert into app.audit_log (organization_id, actor_type, actor_id, action)
+                             values (${org}, 'user', ${member}, 'operacao.concorrente')`);
+        order.push('operação gravada');
+      });
+      await pending;
+      expect(order).toEqual([
+        'membership verificada',
+        'alteração aguardando',
+        'operação gravada',
+        'alteração confirmada',
+      ]);
+      await expect(
+        withMember(app, { organizationId: org, userId: member }, async () => 1),
+      ).rejects.toBeInstanceOf(MembershipError);
+    } finally {
+      await other.end();
     }
   });
 });

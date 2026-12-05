@@ -32,6 +32,9 @@ async function setContext(tx: Tx, key: 'organization_id' | 'user_id', value: str
 }
 
 /**
+ * FRONTEIRA: uso restrito por regra de lint (`no-restricted-imports`) ao worker e
+ * aos fluxos de sistema listados em eslint.config.mjs. Não verifica membership.
+ *
  * Executa `fn` numa transação com a organização ativa definida apenas para ela
  * (`set_config(..., true)`). Não existe organização padrão nem fallback:
  * sem um UUID válido, nada é executado. No banco, `app.current_organization_id()`
@@ -82,6 +85,13 @@ export interface MemberContext {
  * Contexto de uma requisição de usuário: organização + usuário na transação e
  * verificação de membership ativa ANTES de executar `fn`. A organização vinda do
  * cliente nunca é confiada: é revalidada em toda transação.
+ *
+ * `FOR SHARE OF m, o`: a membership e a organização ficam travadas até o fim da
+ * transação. Suspensão, remoção ou mudança de papel concorrentes aguardam a
+ * operação terminar; operações iniciadas depois já as enxergam.
+ *
+ * `userId` deve vir de uma sessão verificada (PR 3 da Etapa 1). Esta função não
+ * autentica ninguém.
  */
 export async function withMember<T>(
   db: Database,
@@ -98,7 +108,8 @@ export async function withMember<T>(
             where m.organization_id = ${ids.organizationId}
               and m.user_id = ${ids.userId}
               and m.status = 'active'
-              and o.status = 'active'`,
+              and o.status = 'active'
+            for share of m, o`,
       );
       const role = rows[0]?.role;
       if (!role) throw new MembershipError();

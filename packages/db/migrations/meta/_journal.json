@@ -36,6 +36,13 @@
       "when": 1796513937443,
       "tag": "0004_tenancy_rls_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796514629207,
+      "tag": "0005_audit_user_actor_app_only",
+      "breakpoints": true
     }
   ]
 }
