@@ -43,8 +43,9 @@ erDiagram
 | Tabela | Campos principais | Observações |
 |---|---|---|
 | `organizations` | `name`, `status`, `timezone`, `default_autonomy_level`, `paused_at` | `paused_at` = kill switch global |
-| `memberships` | `user_id` (Supabase Auth), `role` | Único (`organization_id`, `user_id`) |
-| `audit_log` | `actor_type` (`user`/`agent`/`system`), `actor_id`, `action`, `entity_type`, `entity_id`, `before`, `after`, `metadata` | Somente inserção (sem `UPDATE`/`DELETE` via RLS) |
+| `memberships` | `user_id` (Supabase Auth, sem FK), `email`, `role` (`owner`/`admin`/`operator`/`sales`/`viewer`), `status` | Único (`organization_id`, `user_id`). Leitura: organização do contexto ou memberships do próprio usuário |
+| `invitations` | `email`, `role`, `token_hash`, `expires_at`, `accepted_at`, `revoked_at`, `invited_by` | Só o hash do token é guardado |
+| `audit_log` | `actor_type` (`user`/`system`; `agent` quando houver agentes), `actor_id`, `action`, `entity_type`, `entity_id`, `metadata`, `request_id` | Somente inserção (sem grant de `UPDATE`/`DELETE`); ator `user` precisa ser o usuário da transação; `system` só pelo worker |
 
 ## 2. Entrada de dados
 

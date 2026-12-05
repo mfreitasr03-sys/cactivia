@@ -11,6 +11,19 @@
 - Storage: caminhos prefixados por `organization_id` com políticas equivalentes.
 - **Testes de isolamento em CI**: para cada tabela, usuário da org A não lê, altera nem apaga dados da org B.
 
+### 1.1 Fronteira de contexto (Etapa 1)
+
+| Função | Define | Verifica | Quem pode usar |
+|---|---|---|---|
+| `withMember(db, { organizationId, userId }, fn)` | Organização + usuário | Membership e organização **ativas**, com trava `FOR SHARE` até o fim da transação | Requisições de usuário |
+| `withUser(db, userId, fn)` | Só usuário | — (lê apenas as próprias memberships e organizações) | Seletor de organização |
+| `withTenant(db, organizationId, fn)` | Só organização (usuário opcional) | **Nada** | Worker e fluxos de sistema listados em `WITH_TENANT_ALLOWED` (`eslint.config.mjs`) |
+
+- O banco confia na organização e no usuário que o código coloca na transação; ele não autentica ninguém. A identidade vem da **sessão verificada** na web (PR 3 da Etapa 1), e só então é passada a `withMember`.
+- A regra de lint `no-restricted-imports` impede usar `withTenant` fora dos locais aprovados. Ela organiza o código e evita erros; **não substitui** autenticação nem a verificação de membership.
+- Novo uso legítimo de `withTenant` (ex.: aceite de convite antes de existir membership) entra na lista com justificativa, arquivo a arquivo.
+- Auditoria: ator `user` só pelo papel `retorna_app`, e precisa ser o usuário da transação; ator `system` só pelo papel `retorna_worker`.
+
 ## 2. Autenticação e autorização
 
 - Supabase Auth; MFA disponível para `owner`/`admin` (obrigatório em produção — **[PENDENTE]**).
