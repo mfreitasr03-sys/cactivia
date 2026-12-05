@@ -3,6 +3,14 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 import retorna from './tools/eslint/module-boundaries.js';
 
+/** Arquivos autorizados a importar withTenant. */
+export const WITH_TENANT_ALLOWED = [
+  'packages/db/src/**', // definição de withTenant e base de withMember/withUser
+  'packages/db/test/**', // testes de isolamento e RLS
+  'apps/worker/src/**', // worker: processos de sistema, sem usuário
+  'apps/worker/test/**', // testes do worker
+];
+
 export default tseslint.config(
   {
     ignores: ['**/node_modules/**', '**/dist/**', '**/.next/**', '**/next-env.d.ts', 'supabase/**'],
@@ -16,6 +24,28 @@ export default tseslint.config(
       'retorna/module-boundaries': 'error',
       '@typescript-eslint/consistent-type-imports': 'error',
       'no-console': ['error', { allow: ['warn', 'error', 'info'] }],
+      // Fronteira de contexto (docs/architecture/security.md §1.1): withTenant não
+      // verifica membership. Requisições de usuário usam withMember/withUser.
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@retorna/db',
+              importNames: ['withTenant'],
+              message:
+                'withTenant é restrito ao worker e a fluxos de sistema aprovados. Em requisições de usuário use withMember (ou withUser). Novo uso de sistema: adicione o arquivo a WITH_TENANT_ALLOWED com justificativa.',
+            },
+          ],
+        },
+      ],
     },
+  },
+  {
+    // Usos aprovados de withTenant. Cada entrada precisa de justificativa; não use
+    // padrões amplos (ex.: packages/**). Esta regra organiza o código, mas não
+    // substitui autenticação nem a verificação de membership.
+    files: WITH_TENANT_ALLOWED,
+    rules: { 'no-restricted-imports': 'off' },
   },
 );

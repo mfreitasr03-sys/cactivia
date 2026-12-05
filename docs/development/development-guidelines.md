@@ -17,6 +17,7 @@
 - Regras de negócio determinísticas são funções puras com relógio (`now`) e dependências injetadas.
 - Toda fronteira (API, webhook, CSV, saída de LLM) valida dados com Zod.
 - Toda consulta ao banco recebe `TenantContext`; não existe consulta "sem tenant" fora de migrações/admin.
+- Requisições de usuário usam `withMember` (ou `withUser`); `withTenant` só no worker e em fluxos de sistema aprovados (lint). Ver `docs/architecture/security.md` §1.1.
 - Nenhum segredo no código, em logs ou em mensagens de erro.
 - Datas armazenadas em UTC; fuso aplicado só na borda (janelas de contato, exibição).
 
