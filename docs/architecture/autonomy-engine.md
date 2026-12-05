@@ -48,8 +48,10 @@ Executado imediatamente antes de criar o `outbound_message` e **de novo** imedia
    mensagem recente (intervalo mínimo global)?  → BLOCK/DEFER (frequency_cap)
 11. Claim check reprovado?                      → BLOCK (claims_failed)
 11a. WhatsApp: sem opt-in do canal?             → BLOCK (no_whatsapp_opt_in)
-11b. WhatsApp: fora da janela de 24 h e mensagem
-    não é template approved/ativo?              → BLOCK (template_required)
+11b. WhatsApp: mensagem iniciada pela empresa
+    (cadência/campanha), ou fora da janela, e não
+    é template approved/ativo? Mensagem livre sem
+    `in_reply_to_inbound_id` válido?             → BLOCK (template_required)
 11c. WhatsApp: categoria do template incompatível
     com o objetivo, ou número com restrição/
     limite de mensagens atingido?               → BLOCK/DEFER (meta_policy)

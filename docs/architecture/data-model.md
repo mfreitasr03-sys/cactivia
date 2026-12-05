@@ -81,10 +81,10 @@ erDiagram
 | Tabela | Campos principais | Observações |
 |---|---|---|
 | `communication_permissions` | `contact_channel_id`, `channel`, `purpose`, `legal_basis`, `status`, `source`, `evidence jsonb`, `captured_at`, `recorded_by`, `expires_at`, `revoked_at`, `revocation_source` | Somente inserção; detalhes em `security.md` §4.1 |
-| `permission_attestations` | `import_job_id`, `purpose`, `legal_basis`, `source_description`, `attested_by` | Atestado de admin por importação |
+| `permission_attestations` | `import_job_id`, `file_sha256`, `row_scope`, `purpose`, `legal_basis`, `source_description`, `evidence_refs jsonb`, `evidence_file_paths`, `declaration_text_version`, `attested_by`, `attester_role`, `reauthenticated_at`, `attested_at` | Declaração auditável da controladora; sem evidência → recusado |
 | `schedules` | `kind` (`campaign_start`, `automated_service`, `team_availability`), `owner_type` (org/campanha/equipe), `owner_id`, `timezone`, `rules jsonb` (dias/horas, `always_on`), `holidays` | Três horários distintos (`whatsapp.md` §5.1) |
 | `suppression_entries` | `channel` (ou `all`), `value_hash`, `reason` (`opt_out`, `bounce`, `complaint`, `manual`, `legal`), `source`, `created_by` | Hash do valor normalizado: permite bloquear mesmo após exclusão do contato |
-| `channel_configs` | `channel`, `provider`, `mode` (`live`/`sandbox`/`simulated`), `onboarding_method` (`assisted`/`embedded_signup`), `credentials_ref`, `daily_limit`, `hourly_limit`, `paused_at` | Credenciais em cofre por organização; nunca compartilhadas |
+| `channel_configs` | `channel`, `provider`, `mode` (`live`/`sandbox`/`simulated`), `onboarding_method` (`meta_test_number`/`assisted`/`embedded_signup`/`bsp`), `meta_access_level`, `credentials_ref`, `daily_limit`, `hourly_limit`, `paused_at` | Credenciais em cofre por organização; nunca compartilhadas |
 | `message_templates` | `channel`, `name`, `version`, `language`, `body`, `strategy` (`contextual`/`partial_contextual`/`neutral`), `universe`, `interruption_types`, `internal_approval_status`, `approved_by` | Versões imutáveis; neutras exigem aprovação da empresa |
 | `template_parameters` | `template_id`, `position`, `semantic_type` (`first_name`, `product_of_interest`…), `max_length`, `required` | Base para preenchimento contextual |
 | `whatsapp_template_states` | `template_id`, `phone_number_id`, `provider_template_id`, `category` (definida pela Meta), `status` (`pending`/`approved`/`rejected`/`paused`/`disabled`), `quality`, `rejection_reason`, `synced_at` | Status espelhado da Meta |
@@ -101,8 +101,8 @@ erDiagram
 | `message_drafts` | `step_execution_id`, `context_snapshot_id`, `channel`, `strategy`, `subject`, `body`, `claims_check jsonb`, `ai_invocation_id`, `state` | |
 | `approvals` | `draft_id`, `decision`, `edited_body`, `decided_by`, `decided_at` | Nível 1 e escalonamentos |
 | `conversations` | `contact_id`, `channel`, `campaign_id`, `status` | Agrupa troca de mensagens |
-| `outbound_messages` | `conversation_id`, `draft_id`, `idempotency_key` (único), `mode`, `provider`, `kind` (`template`/`freeform`), `template_id`, `template_params jsonb`, `provider_message_id`, `status` (`queued`/`sent`/`delivered`/`read`/`failed`), `error_code`, `pricing_category`, `billable`, `cost`, `currency`, `sent_at`, `delivered_at`, `read_at` | Custos e status por mensagem |
-| `inbound_messages` | `conversation_id`, `provider_message_id` (único), `body`, `received_at`, `raw` | Webhook idempotente |
+| `outbound_messages` | `conversation_id`, `draft_id`, `idempotency_key` (único), `mode`, `provider`, `kind` (`template`/`freeform`), `initiated_by` (`business`/`reply`), `in_reply_to_inbound_id` (obrigatório se `freeform`), `template_id`, `template_params jsonb`, `provider_message_id`, `status` (`queued`/`sent`/`delivered`/`read`/`failed`), `error_code`, `pricing_category`, `billable`, `cost`, `currency`, `sent_at`, `delivered_at`, `read_at` | Custos e status por mensagem |
+| `inbound_messages` | `conversation_id`, `provider_message_id` (único), `is_auto_reply`, `body`, `received_at`, `raw` | Webhook idempotente |
 | `message_classifications` | `inbound_message_id`, `intent`, `confidence`, `entities jsonb`, `ai_invocation_id`, `overridden_by` | |
 
 ## 7. Handoff, resultados e IA

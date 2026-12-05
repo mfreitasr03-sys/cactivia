@@ -17,6 +17,7 @@ Dois tipos de mensagem, com regras distintas:
 | Quem compõe | Agente escolhe template + parâmetros | Agente conduz a conversa |
 | Horário aplicável | **Horário de início de campanhas** | **Horário de atendimento automatizado** (pode ser 24/7) |
 | Permissão | Autorização registrada para o canal e a finalidade (§5 e `security.md` §4.1) | O contato iniciou a interação; opt-out e supressão continuam valendo |
+| Vínculo | Passo de cadência ou campanha | **Obrigatório** referenciar a mensagem recebida que está sendo respondida |
 | Custo | Cobrado conforme a categoria do template | Mensagens livres na janela não são cobradas como template; ver tabela de preços versionada |
 
 
@@ -78,6 +79,16 @@ Exemplo (ilustrativo):
 8. Opt-out por palavra-chave/resposta ou botão de descadastro → supressão imediata (já previsto em `autonomy-engine.md` §5).
 9. Horários aplicados conforme o tipo de mensagem (§2 e seção 5.1).
 
+### 5.0 A janela de 24 h não inicia campanhas
+
+A janela de atendimento serve para **responder** ao contato, não para iniciar campanhas comerciais disfarçadas de resposta. Regras determinísticas:
+
+- Passos de cadência e lançamentos de campanha são **sempre** mensagens iniciadas pela empresa: usam template aprovado, horário de início de campanhas e permissão de canal + finalidade — **mesmo que a janela esteja aberta**.
+- Mensagem livre só é permitida quando gerada pelo agente de conversa, vinculada a uma mensagem recebida (`in_reply_to_inbound_id`) da mesma conversa, e dentro do assunto dela.
+- Mensagens recebidas que são respostas automáticas, opt-out ou reação sem conteúdo não abrem uso comercial da janela.
+- Uma interação recebida não inscreve o contato em nova campanha nem cria permissão de reativação.
+- O *claim check* e a classificação marcam mensagem livre que introduz oferta não relacionada ao que o contato perguntou → revisão humana.
+
 ### 5.1 Três horários distintos (decisão PD-19)
 
 | Horário | Aplica-se a | Padrão | Configuração |
@@ -120,19 +131,42 @@ interface WhatsAppChannel {
 - `SimulatedWhatsApp` e número de teste da Meta para `sandbox`.
 - Eventos normalizados (`NormalizedEvent`) isolam o domínio do formato de cada provedor.
 
-## 8. Conexão de contas (decisão PD-20)
+## 8. Conexão de contas e requisitos da Meta (PD-20 / PD-22)
 
-**Piloto: conexão assistida.** A equipe RETORNA conecta, junto com o cliente, **uma** conta WhatsApp Business da própria empresa cliente: o cliente é dono da conta na Meta, do número e do método de pagamento; o RETORNA recebe acesso por usuário de sistema/token com permissões mínimas, armazenado no cofre da organização.
+Validado na documentação oficial da Meta para desenvolvedores (WhatsApp Business Platform — *Get started*, *Permissions*, *App Review*, *Become a Tech Provider*, *Access verification*), consultada em dez/2026.
 
-**Preparado para escala: Embedded Signup.** A porta `WhatsAppChannel` e a tabela `channel_configs` já separam "como a credencial foi obtida" (`onboarding_method`: `assisted` | `embedded_signup`) do uso da credencial. Migrar para Embedded Signup exige o RETORNA habilitado como parceiro/Tech Provider da Meta — sem mudança no domínio.
+### 8.1 Cenários
 
-**Regras invariáveis:**
+| | 1. Número de teste da Meta | 2. Número próprio do RETORNA | 3. Número da empresa cliente |
+|---|---|---|---|
+| Dono da WABA | Conta de teste criada pela Meta no app do RETORNA | Portfólio empresarial do RETORNA | Portfólio empresarial do **cliente** |
+| Papel do RETORNA perante a Meta | Desenvolvedor | Desenvolvedor direto (dados próprios) | **Provedor (Tech Provider)** — app usado por outra empresa |
+| Business Verification do RETORNA | Não | Não para começar; necessária de qualquer forma para o cenário 3 | **Sim** — pré-requisito do App Review |
+| App Review | Não | Não (dados da própria empresa) | **Sim** |
+| Advanced Access | Não | Não | **Sim**: `whatsapp_business_management` e `whatsapp_business_messaging` |
+| Access verification (Tech Provider) | Não | Não | **Sim** (`whatsapp_business_management` está entre as permissões sujeitas a ela) |
+| Limitações | Até 5 destinatários verificados; só para desenvolvimento | Mensagens saem **em nome do RETORNA**, não do cliente | Nenhuma além das regras normais do canal |
+| Uso no RETORNA | Desenvolvimento, CI manual, vídeos do App Review | Demonstrações comerciais e testes internos; **nunca** para falar com clientes de terceiros | Piloto e produção |
+
+Sem Advanced Access, chamadas do app do RETORNA sobre WABAs que não pertencem ao RETORNA são rejeitadas (erro 200). Por isso:
+
+- **A conexão assistida/manual não elimina esses requisitos.** Compartilhar um token ou adicionar o RETORNA como parceiro na WABA do cliente não substitui App Review e Advanced Access quando a chamada parte do app do RETORNA.
+- Usuários com papel de desenvolvedor/admin no app conseguem testar sem Advanced Access; isso serve **apenas para testes** e não será usado com conta real de cliente.
+- Usar o número próprio do RETORNA (cenário 2) para falar com os clientes de um cliente fere o isolamento definido e confunde o remetente — **descartado**.
+
+### 8.2 Decisão
+
+- **PD-20 (revisada):** o piloto usa **conexão assistida** de uma WABA do próprio cliente (cliente dono da conta, do número e do pagamento), **condicionada à conclusão da PD-22**. O fluxo assistido é operacional (a equipe RETORNA conduz a conexão junto com o cliente), não um atalho de permissões.
+- **PD-22 (revisada, bloqueante):** o RETORNA precisa concluir, nesta ordem: Business Verification → App Review com Advanced Access para `whatsapp_business_messaging` e `whatsapp_business_management` (exige vídeos de envio de mensagem e de criação de template, que serão gravados com o número de teste) → access verification como Tech Provider. Só então conecta WABA de cliente.
+- **Contingência (se a PD-22 atrasar):** conectar o cliente por um **BSP/Technology Partner** que já tenha as aprovações, através de um adapter adicional da porta `WhatsAppChannel` (PD-05). Não muda o domínio; muda custo e contrato.
+- **Não adotado sem validação:** o cliente criar o próprio app Meta e entregar o token ao RETORNA ("desenvolvedor direto" operado por terceiro). A documentação não trata esse arranjo; fica fora até validação com a Meta e o jurídico.
+- Embedded Signup vem com a mesma aprovação de Tech Provider e passa a ser o fluxo padrão após o piloto.
+
+### 8.3 Regras invariáveis
 - Um número pertence a **uma única organização**; `phone_number_id` é único globalmente no RETORNA (restrição no banco).
-- Credenciais nunca são compartilhadas entre organizações nem reaproveitadas da conta do RETORNA.
-- Webhooks são roteados para a organização pelo `phone_number_id`/conta; evento sem dono conhecido é descartado e alertado.
+- Credenciais nunca são compartilhadas entre organizações; tokens com escopo mínimo, guardados no cofre da organização.
+- Webhooks roteados pelo `phone_number_id`/WABA; evento sem dono conhecido é descartado e alertado.
 - Desconectar a conta revoga o token e pausa o canal.
-
-Dependências externas: verificação do negócio, número dedicado e pagamento na conta Meta do cliente — iniciar com conta de teste desde a Etapa 0.
 
 ## 9. Critérios de aceite do canal (MVP)
 

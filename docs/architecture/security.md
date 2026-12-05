@@ -60,7 +60,11 @@ Tabela `communication_permissions` (somente inserção — mudanças geram novo 
 
 Regras:
 - O send gate exige permissão `granted`, vigente, para o **canal e a finalidade** da campanha (regras 5 e 11a). Sem registro → `BLOCK (no_permission)`.
-- **Importação:** permissão só é criada se o CSV/CRM trouxer coluna de autorização mapeada **ou** se um `admin` da organização atestar, por importação, origem, finalidade e base legal — atestado auditado e vinculado ao `import_job`. Sem isso, os contatos entram sem permissão.
+- **Importação:** permissão só é criada se houver **evidência verificável**:
+  - **por linha** — colunas mapeadas com origem e data da autorização (ex.: id do formulário, data do opt-in, id do registro no CRM); ou
+  - **por atestado da empresa cliente**, que é uma **declaração auditável da controladora**, não uma caixa de seleção. Contém: texto de declaração versionado; origem dos contatos; finalidade; base legal; **referência ou anexo de evidência** (ex.: exportação de registros de consentimento, cláusula contratual, política de captação, id do formulário); escopo (arquivo por hash SHA-256 e linhas abrangidas); identidade e papel `admin` do declarante, com reautenticação; data e hora. Sem evidência anexada ou referenciada, o atestado é recusado.
+  - Atestado sem evidência, colunas ausentes ou evidência inconsistente → contatos importados **sem** permissão (podem ser analisados, não contatados).
+  - O RETORNA, como operador, registra e preserva a declaração; a responsabilidade pela veracidade é da controladora, e o atestado é exportável para auditoria.
 - **Mensagem recebida** do contato abre janela de atendimento, mas **não** cria permissão para campanhas futuras de reativação.
 - **Revogação** prevalece sobre qualquer permissão anterior e gera também entrada em `suppression_entries`.
 - Evidências exportáveis por contato para atender o titular ou a controladora.

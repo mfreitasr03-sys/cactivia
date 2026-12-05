@@ -31,7 +31,7 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 (WhatsA
 
 ### Etapa 0 — Fundação do repositório
 - **Objetivo:** base técnica para todo o resto, sem funcionalidade de produto.
-- **Entregáveis:** conta Meta de desenvolvedor com número de teste do WhatsApp (ação externa, PD-21); monorepo `pnpm` (`apps/web`, `apps/worker`, `packages/core`, `packages/db`); TypeScript estrito; ESLint com regra de fronteiras entre módulos; Prettier; Vitest; Supabase CLI local; Drizzle configurado; `pg-boss` com job de exemplo; CI (lint, typecheck, testes); `.env.example`.
+- **Entregáveis:** conta Meta de desenvolvedor e app do RETORNA com número de teste (PD-21); **início da Business Verification do RETORNA na Meta** (PD-22); monorepo `pnpm` (`apps/web`, `apps/worker`, `packages/core`, `packages/db`); TypeScript estrito; ESLint com regra de fronteiras entre módulos; Prettier; Vitest; Supabase CLI local; Drizzle configurado; `pg-boss` com job de exemplo; CI (lint, typecheck, testes); `.env.example`.
 - **Dependências:** aprovação deste PR; PD-09, PD-18.
 - **Critérios de aceite:** `pnpm install && pnpm test` passa do zero; CI verde; worker processa um job de exemplo localmente; importação proibida entre módulos falha no lint.
 - **Riscos:** excesso de configuração inicial — limitar ao necessário.
@@ -93,11 +93,18 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 (WhatsA
 - **Riscos:** concorrência entre workers; fuso horário.
 
 ### Etapa 9 — WhatsApp Business Platform (canal principal)
+
+Dividida em três marcos por causa da dependência da Meta:
+- **9a — Sandbox:** tudo abaixo funcionando com o número de teste (até 5 destinatários). Sem aprovações externas.
+- **9b — App Review:** submissão com vídeos gravados na 9a; Advanced Access para `whatsapp_business_messaging` e `whatsapp_business_management`; access verification como Tech Provider. Requer Business Verification concluída.
+- **9c — Conta do cliente:** conexão assistida da WABA do cliente piloto. Só após 9b (ou contingência via BSP).
+
 - **Objetivo:** primeiro canal real, com inteligência contextual aplicada a templates.
 - **Entregáveis:** adapter Meta Cloud API ([`whatsapp.md`](../architecture/whatsapp.md)); conexão assistida da conta do cliente (PD-20); horários de campanha, atendimento automatizado e equipe (PD-19); verificação de permissões por canal e finalidade; gestão de templates (cadastro, aprovação interna, submissão, categoria, status sincronizado, versões); seleção de template e preenchimento de parâmetros pela estratégia; controle da janela de 24 h por contato; mensagem livre do agente dentro da janela; webhooks de mensagens, status, cobrança, templates e qualidade com assinatura; supressão automática; registro de custos.
-- **Dependências:** Etapa 8; PD-05, PD-21; PD-01 para envios `live` a contatos reais.
+- **Dependências:** Etapa 8; PD-05, PD-21 (9a); PD-22 (9b, 9c); PD-01 para envios `live` a contatos reais.
 - **Critérios de aceite:** os de [`whatsapp.md`](../architecture/whatsapp.md) §9 — em especial: mensagem livre fora da janela bloqueada; estratégia altera template e parâmetros; template pausado/rejeitado sai da seleção; webhook duplicado não duplica nada; custo/entrega/falha visíveis por campanha.
-- **Riscos:** prazos de aprovação da Meta; recategorização de templates para marketing; queda de qualidade do número; custo por mensagem.
+- **Critério adicional (9c):** nenhuma chamada a WABA de cliente sem Advanced Access aprovado (verificado na configuração do canal).
+- **Riscos:** prazos de Business Verification e App Review, possível reprovação (mitigação: contingência BSP); recategorização de templates para marketing; queda de qualidade do número; custo por mensagem.
 
 ### Etapa 10 — Conversation Intelligence e Human Handoff
 - **Objetivo:** transformar respostas em oportunidades para o time comercial.
@@ -132,7 +139,7 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 (WhatsA
 | Risco | Impacto | Mitigação |
 |---|---|---|
 | Base legal LGPD indefinida | Bloqueia envios reais | PD-01 tratado em paralelo desde já |
-| WhatsApp no caminho crítico depende da Meta (verificação, número, templates) | Atraso do MVP | Conta de teste desde a Etapa 0; canal `simulated` permite avançar 10/11; templates submetidos cedo |
+| WhatsApp no caminho crítico depende da Meta (Business Verification, App Review, Advanced Access, access verification, templates) | Atraso do piloto com cliente real | Business Verification na Etapa 0; 9a com número de teste não depende de aprovação; App Review logo após 9a; contingência via BSP |
 | Templates recategorizados ou pausados por qualidade | Queda de alcance e aumento de custo | Status sincronizado, fallback em cascata, controle de volume por qualidade |
 | Alucinação do LLM sobre histórico | Dano à marca do cliente | Fatos com evidência, claim check, fallback neutro, *golden set* em CI |
 | Qualidade dos CSVs dos clientes | Contexto pobre | Fallback neutro; relatório de qualidade da base |
