@@ -24,7 +24,7 @@ Dois tipos de mensagem, com regras distintas:
 | Situação | O que pode ser enviado | Quem compõe |
 |---|---|---|
 | Sem janela aberta (caso típico de reativação) | **Somente template aprovado** pela Meta | Agente escolhe o template e preenche os parâmetros permitidos |
-| Janela de atendimento aberta (até 24 h após a última mensagem **do contato**) | Mensagem livre | Agente conduz a conversa, sob o send gate e o *claim check* |
+| Janela de atendimento aberta (até 24 h após a última mensagem **do contato**) | Mensagem livre **somente como resposta** vinculada a mensagem recebida da mesma conversa (§5.0); nunca para iniciar campanha | Agente conduz a conversa, sob o send gate e o *claim check* |
 | Janela expirou sem conclusão | Somente template novamente | Cadência decide se e quando |
 
 A janela é controlada **por contato e por número remetente**, a partir do `timestamp` da última mensagem recebida (webhook), nunca do relógio de envio.
@@ -72,7 +72,7 @@ Exemplo (ilustrativo):
 1. Número remetente conectado, ativo e sem restrição.
 2. Destino com **opt-in de WhatsApp** registrado (origem e data) e base legal da campanha informada.
 3. Destino fora da supressão (canal `whatsapp` ou `all`).
-4. Fora da janela → exige template `approved`; dentro da janela → mensagem livre permitida.
+4. Mensagem iniciada pela empresa (cadência/campanha) → sempre template `approved`, com ou sem janela aberta; mensagem livre → só dentro da janela e vinculada a mensagem recebida da mesma conversa (§5.0).
 5. Template com categoria compatível com o objetivo (ex.: não usar utility para conteúdo promocional).
 6. Limite de mensagens iniciadas pelo negócio (*messaging limit* do número) e limites próprios da organização/campanha.
 7. Qualidade do número: em qualidade baixa, o RETORNA **reduz** automaticamente o volume de templates de marketing e alerta; política configurável para pausar.
@@ -158,7 +158,7 @@ Sem Advanced Access, chamadas do app do RETORNA sobre WABAs que não pertencem a
 
 - **PD-20 (revisada):** o piloto usa **conexão assistida** de uma WABA do próprio cliente (cliente dono da conta, do número e do pagamento), **condicionada à conclusão da PD-22**. O fluxo assistido é operacional (a equipe RETORNA conduz a conexão junto com o cliente), não um atalho de permissões.
 - **PD-22 (revisada, bloqueante):** o RETORNA precisa concluir, nesta ordem: Business Verification → App Review com Advanced Access para `whatsapp_business_messaging` e `whatsapp_business_management` (exige vídeos de envio de mensagem e de criação de template, que serão gravados com o número de teste) → access verification como Tech Provider. Só então conecta WABA de cliente.
-- **Contingência (se a PD-22 atrasar):** conectar o cliente por um **BSP/Technology Partner** que já tenha as aprovações, através de um adapter adicional da porta `WhatsAppChannel` (PD-05). Não muda o domínio; muda custo e contrato.
+- **Contingência (se a PD-22 atrasar):** conectar o cliente por um **BSP/Technology Partner oficial da Meta** que já tenha as aprovações, através de um adapter adicional da porta `WhatsAppChannel` (PD-05). **Condicionada à validação do adapter:** BSP listado como parceiro oficial da Meta; contrato e papéis LGPD definidos; testes de contrato do adapter cobrindo templates, janela, webhooks de status/cobrança/qualidade e opt-out; mesmas regras do send gate. Não muda o domínio; muda custo e contrato.
 - **Não adotado sem validação:** o cliente criar o próprio app Meta e entregar o token ao RETORNA ("desenvolvedor direto" operado por terceiro). A documentação não trata esse arranjo; fica fora até validação com a Meta e o jurídico.
 - Embedded Signup vem com a mesma aprovação de Tech Provider e passa a ser o fluxo padrão após o piloto.
 
@@ -171,6 +171,7 @@ Sem Advanced Access, chamadas do app do RETORNA sobre WABAs que não pertencem a
 ## 9. Critérios de aceite do canal (MVP)
 
 - Primeiro contato só sai com template `approved`; tentativa de mensagem livre fora da janela é bloqueada pelo send gate (teste automatizado).
+- Passo de cadência ou campanha com janela aberta continua usando template; mensagem livre sem `in_reply_to_inbound_id` da mesma conversa é bloqueada (teste automatizado).
 - Para o mesmo contato, a estratégia do Context Engine altera o template escolhido e os parâmetros; casos do *golden set* cobrem contextual, parcial e neutro.
 - Parâmetro sem fato de suporte → fallback para template de estratégia inferior (teste).
 - Contato responde → janela aberta registrada → agente responde livremente; após 24 h sem mensagem do contato, só template.

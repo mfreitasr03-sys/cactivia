@@ -52,6 +52,7 @@ Especificação completa em [`whatsapp.md`](whatsapp.md) (ADR-015). Resumo:
 - Templates com categoria, status sincronizado, versões e aprovação interna.
 - Custos, entregas, falhas e qualidade do número registrados por webhook.
 - Adapter primário Meta Cloud API; BSPs como adapters adicionais **[PD-05]**.
+- Conectar WABA de cliente exige RETORNA aprovado como Tech Provider **[PD-22, bloqueante]**; contingência via BSP oficial, condicionada à validação do adapter.
 
 ## 6. Webhooks de entrada
 
