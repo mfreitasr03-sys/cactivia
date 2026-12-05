@@ -8,7 +8,7 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 
 ## Status
 
-🟡 **Fase de arquitetura.** Ainda não há código de aplicação. A documentação abaixo é uma **proposta aguardando aprovação**; a implementação começa pela Etapa 0 do [roadmap](docs/development/roadmap.md) após aprovação.
+🟡 **Etapa 0 — fundação técnica.** Arquitetura aprovada; monorepo, banco com papéis separados e RLS, worker com fila e CI. Ainda sem funcionalidades de produto. Ver [roadmap](docs/development/roadmap.md).
 
 ## Como funciona (visão curta)
 
@@ -23,14 +23,14 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 
 | Camada | Escolha | Status |
 |---|---|---|
-| Linguagem | TypeScript | Proposta |
-| Web/API | Next.js (App Router) | Proposta |
-| UI | Tailwind CSS + shadcn/ui | Proposta |
-| Processamento assíncrono | Worker Node dedicado + fila em Postgres (pg-boss) | Proposta |
-| Banco | PostgreSQL (Supabase) + Drizzle | Proposta |
-| Autenticação | Supabase Auth | Proposta |
-| Hospedagem | Vercel (web) + container (worker) + Supabase | Proposta |
-| IA | Camada própria agnóstica de fornecedor | Proposta |
+| Linguagem | TypeScript | Aceita |
+| Web/API | Next.js (App Router) | Aceita |
+| UI | Tailwind CSS + shadcn/ui | Aceita |
+| Processamento assíncrono | Worker Node dedicado + fila em Postgres (pg-boss) | Aceita |
+| Banco | PostgreSQL (Supabase) + Drizzle | Aceita |
+| Autenticação | Supabase Auth | Aceita |
+| Hospedagem | Vercel (web) + container (worker) + Supabase | Aceita |
+| IA | Camada própria agnóstica de fornecedor | Aceita |
 
 Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architecture/architecture-decisions.md).
 
@@ -50,15 +50,34 @@ Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architect
 | [`docs/architecture/integrations.md`](docs/architecture/integrations.md) | CSV, CRMs, e-mail, WhatsApp, LLM, webhooks |
 | [`docs/architecture/security.md`](docs/architecture/security.md) | Multi-tenancy, LGPD, auditoria, segurança |
 | [`docs/development/roadmap.md`](docs/development/roadmap.md) | Etapas, critérios de aceite, riscos |
+| [`docs/development/environments.md`](docs/development/environments.md) | Ambientes local, teste e produção; papéis de banco; versões |
 | [`docs/development/development-guidelines.md`](docs/development/development-guidelines.md) | Regras de código, testes, banco, PRs |
 | [`docs/open-decisions.md`](docs/open-decisions.md) | Decisões pendentes de aprovação |
 
-## Primeiros passos
+## Desenvolvimento local
 
-Ainda não há aplicação para executar. Para contribuir com esta fase:
+Requisitos: Node 24.23.0 (`.nvmrc`), pnpm 10, Docker.
 
-1. Leia `docs/product/vision.md` e `docs/architecture/overview.md`.
-2. Revise as decisões em `docs/open-decisions.md`.
-3. Proponha mudanças via Pull Request; não faça commits direto na `main`.
+```bash
+pnpm install
+pnpm db:start && cp .env.example .env   # preencha as senhas
+set -a; . ./.env; set +a
+pnpm db:bootstrap && pnpm db:migrate
+pnpm test && pnpm test:integration
+pnpm worker:dev   # e, em outro terminal: pnpm web:dev
+```
 
-As instruções de instalação e execução local serão adicionadas na Etapa 0.
+Detalhes, papéis de banco e ambientes: [`docs/development/environments.md`](docs/development/environments.md).
+
+## Estrutura
+
+```
+apps/web        Next.js (UI, API, webhooks)
+apps/worker     Processador de jobs (pg-boss)
+packages/core   Módulos de domínio (sem framework)
+packages/db     Schema, migrações, papéis, contexto de organização, idempotência
+supabase/       Configuração do Supabase local
+docs/           Produto, arquitetura e desenvolvimento
+```
+
+Contribuições somente via Pull Request; a `main` exige CI verde.
