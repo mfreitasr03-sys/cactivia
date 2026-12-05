@@ -33,10 +33,14 @@ Executado imediatamente antes de criar o `outbound_message` e **de novo** imedia
 2. Campanha pausada?                            → BLOCK (campaign_paused)
 3. Canal pausado ou sem configuração?           → BLOCK (channel_unavailable)
 4. Destino em supressão (canal ou "all")?       → BLOCK (suppressed)
-5. Consentimento/base legal do canal ausente?   → BLOCK (no_permission)
+5. Sem permissão vigente para canal + finalidade
+   (`communication_permissions`; não se aplica a
+   resposta na janela de 24 h)?                 → BLOCK (no_permission)
 6. Valor de destino inválido?                   → BLOCK (invalid_destination)
-7. Fora da janela de contato (fuso do contato
-   ou da organização)?                          → DEFER (próxima janela)
+7. Fora do horário aplicável? (iniciada pela
+   empresa → início de campanhas; resposta na
+   janela de 24 h → atendimento automatizado,
+   que pode ser 24/7)                           → DEFER (próximo horário)
 8. Limite horário/diário (org, canal, campanha)
    atingido?                                    → DEFER
 9. Já existe mensagem para esta idempotency_key?→ SKIP (duplicate)
@@ -79,6 +83,8 @@ Regras 1–11c **não** podem ser desligadas por configuração de autonomia nem
 | `unknown` / baixa confiança | Pausar inscrição; revisão humana |
 
 A classificação vem do LLM; a ação vem desta tabela.
+
+Handoffs respeitam a **disponibilidade da equipe** (`whatsapp.md` §5.1): fora dela, ficam em fila e o contato recebe a mensagem de expectativa configurada pela empresa.
 
 ## 6. Kill switch
 

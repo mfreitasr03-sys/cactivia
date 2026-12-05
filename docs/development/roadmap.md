@@ -59,9 +59,9 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 (WhatsA
 
 ### Etapa 4 — Elegibilidade, supressão e base do Policy Engine
 - **Objetivo:** decidir, de forma determinística, quem pode ser abordado.
-- **Entregáveis:** `suppression_entries`, consentimento em `contact_channels`; avaliador de elegibilidade; send gate (regras 1–10) com `now` injetável; kill switch por organização.
+- **Entregáveis:** `suppression_entries`, `communication_permissions` com evidências e atestado por importação; avaliador de elegibilidade; send gate (regras 1–10) com `now` injetável; kill switch por organização.
 - **Dependências:** Etapa 1 (e 3 para regras sobre histórico); PD-12.
-- **Critérios de aceite:** cobertura ≥ 95% no módulo `policy`; cada regra do send gate tem teste de caso positivo e negativo; contato suprimido nunca aparece como elegível.
+- **Critérios de aceite:** cobertura ≥ 95% no módulo `policy`; cada regra do send gate tem teste de caso positivo e negativo; contato suprimido nunca aparece como elegível; contato sem permissão vigente para canal + finalidade é bloqueado mesmo com histórico comercial.
 - **Riscos:** regras de consentimento dependem de PD-01.
 
 ### Etapa 5 — Camada de IA e Context Engine v1
@@ -94,8 +94,8 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 5 → 7 → 8 → 9 (WhatsA
 
 ### Etapa 9 — WhatsApp Business Platform (canal principal)
 - **Objetivo:** primeiro canal real, com inteligência contextual aplicada a templates.
-- **Entregáveis:** adapter Meta Cloud API ([`whatsapp.md`](../architecture/whatsapp.md)); conexão do número da organização; gestão de templates (cadastro, aprovação interna, submissão, categoria, status sincronizado, versões); seleção de template e preenchimento de parâmetros pela estratégia; controle da janela de 24 h por contato; mensagem livre do agente dentro da janela; webhooks de mensagens, status, cobrança, templates e qualidade com assinatura; supressão automática; registro de custos.
-- **Dependências:** Etapa 8; PD-05, PD-19, PD-20, PD-21; PD-01 para envios `live` a contatos reais.
+- **Entregáveis:** adapter Meta Cloud API ([`whatsapp.md`](../architecture/whatsapp.md)); conexão assistida da conta do cliente (PD-20); horários de campanha, atendimento automatizado e equipe (PD-19); verificação de permissões por canal e finalidade; gestão de templates (cadastro, aprovação interna, submissão, categoria, status sincronizado, versões); seleção de template e preenchimento de parâmetros pela estratégia; controle da janela de 24 h por contato; mensagem livre do agente dentro da janela; webhooks de mensagens, status, cobrança, templates e qualidade com assinatura; supressão automática; registro de custos.
+- **Dependências:** Etapa 8; PD-05, PD-21; PD-01 para envios `live` a contatos reais.
 - **Critérios de aceite:** os de [`whatsapp.md`](../architecture/whatsapp.md) §9 — em especial: mensagem livre fora da janela bloqueada; estratégia altera template e parâmetros; template pausado/rejeitado sai da seleção; webhook duplicado não duplica nada; custo/entrega/falha visíveis por campanha.
 - **Riscos:** prazos de aprovação da Meta; recategorização de templates para marketing; queda de qualidade do número; custo por mensagem.
 

@@ -22,6 +22,7 @@ Lacunas identificadas no briefing que **não** foram decididas por conta própri
 | PD-16 | **Licença e visibilidade do repositório** | Repositório privado? Licença proprietária? | Dono do produto | — |
 | PD-17 | **Formato de CSV de referência** | Um CSV por entidade × CSV único "achatado". Proposta: aceitar ambos via mapeamento, começando por contatos + oportunidades + atividades | Produto | Etapa 2 |
 | PD-18 | **ORM** | Proposta: Drizzle (ver ADR-003) | Tech lead | Etapa 0 |
-| PD-19 | **Horário de contato dentro da janela de 24 h** | Respostas do agente a mensagens do contato podem sair fora do horário configurado? Proposta: sim, configurável por campanha | Produto | Etapa 9 |
-| PD-20 | **Onboarding WhatsApp do cliente** | Embedded Signup (exige RETORNA como parceiro/Tech Provider da Meta) × configuração manual de token no MVP | Produto + tech lead | Etapa 9 |
+| PD-19 | ~~Horários~~ | **Resolvida:** três horários — início de campanhas, atendimento automatizado (pode ser 24/7, limitado à janela de 24 h) e disponibilidade da equipe para handoff (`whatsapp.md` §5.1) | — | — |
+| PD-20 | ~~Conexão de contas~~ | **Resolvida:** piloto com conexão assistida de uma conta do próprio cliente; arquitetura pronta para Embedded Signup; sem compartilhar números ou credenciais (`whatsapp.md` §8) | — | — |
+| PD-22 | **Habilitação como Tech Provider da Meta** | Necessária para Embedded Signup em escala; não bloqueia o piloto | Dono do produto | Pós-piloto |
 | PD-21 | **Conta Meta de teste e verificação do negócio** | Iniciar já na Etapa 0 por estar no caminho crítico | Dono do produto | Etapa 9 |

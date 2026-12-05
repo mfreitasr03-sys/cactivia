@@ -38,6 +38,33 @@
 | Registro de operações | `audit_log` + `ai_invocations` |
 | Incidentes | Procedimento de resposta e notificação a definir antes de produção |
 
+### 4.1 Evidências de autorização para comunicação
+
+**Princípio:** relacionamento comercial anterior **não** autoriza automaticamente qualquer envio. Ele é contexto; a permissão é um registro próprio, por destino, canal e finalidade.
+
+Tabela `communication_permissions` (somente inserção — mudanças geram novo registro):
+
+| Campo | Conteúdo |
+|---|---|
+| `contact_channel_id` | Destino (número/e-mail normalizado) |
+| `channel` | `whatsapp`, `email` |
+| `purpose` | `commercial_reactivation`, `service_followup`… (finalidade declarada) |
+| `legal_basis` | `consent`, `legitimate_interest`, `contract` — **informada pela controladora** (PD-01) |
+| `status` | `granted`, `revoked` |
+| `source` | Origem: `csv_import`, `crm_sync`, `whatsapp_inbound`, `web_form`, `manual` |
+| `evidence` | Referência verificável: coluna/arquivo de importação, id do registro no CRM, texto do consentimento, id da mensagem recebida, documento anexado |
+| `captured_at` | Data em que a autorização foi obtida na origem |
+| `recorded_at`, `recorded_by` | Quando e quem registrou no RETORNA |
+| `expires_at` | Validade, se houver |
+| `revoked_at`, `revocation_source` | Data e origem da revogação (resposta de opt-out, botão, pedido do titular, admin) |
+
+Regras:
+- O send gate exige permissão `granted`, vigente, para o **canal e a finalidade** da campanha (regras 5 e 11a). Sem registro → `BLOCK (no_permission)`.
+- **Importação:** permissão só é criada se o CSV/CRM trouxer coluna de autorização mapeada **ou** se um `admin` da organização atestar, por importação, origem, finalidade e base legal — atestado auditado e vinculado ao `import_job`. Sem isso, os contatos entram sem permissão.
+- **Mensagem recebida** do contato abre janela de atendimento, mas **não** cria permissão para campanhas futuras de reativação.
+- **Revogação** prevalece sobre qualquer permissão anterior e gera também entrada em `suppression_entries`.
+- Evidências exportáveis por contato para atender o titular ou a controladora.
+
 ## 5. Governança de comunicação
 
 Aplicada pelo send gate (`autonomy-engine.md` §3): supressão, opt-out, permissões de canal, limites por canal e por organização, janelas de contato, deduplicação, idempotência e pausa imediata. Nenhum nível de autonomia contorna essas regras.

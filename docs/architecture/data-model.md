@@ -62,7 +62,7 @@ erDiagram
 |---|---|---|
 | `companies` | `name`, `document` (CNPJ, opcional), `segment`, `raw` | |
 | `contacts` | `full_name`, `first_name`, `company_id`, `universe` (`customer`/`lead`), `lifecycle_stage`, `owner_name`, `last_interaction_at`, `raw` | `universe` pode ser derivado |
-| `contact_channels` | `contact_id`, `channel` (`email`/`whatsapp`/`phone`), `value_normalized`, `is_valid`, `consent_status`, `consent_source`, `consent_at` | Único (`organization_id`, `channel`, `value_normalized`) |
+| `contact_channels` | `contact_id`, `channel` (`email`/`whatsapp`/`phone`), `value_normalized`, `is_valid` | Único (`organization_id`, `channel`, `value_normalized`). Permissões ficam em `communication_permissions` |
 | `products` | `name`, `external_code` | |
 | `deals` | `contact_id`, `company_id`, `title`, `stage`, `status` (`open`/`won`/`lost`), `amount`, `currency`, `loss_reason_raw`, `loss_reason_code`, `opened_at`, `closed_at`, `raw` | Oportunidades históricas |
 | `deal_products` | `deal_id`, `product_id` | Produtos de interesse |
@@ -80,12 +80,15 @@ erDiagram
 
 | Tabela | Campos principais | Observações |
 |---|---|---|
+| `communication_permissions` | `contact_channel_id`, `channel`, `purpose`, `legal_basis`, `status`, `source`, `evidence jsonb`, `captured_at`, `recorded_by`, `expires_at`, `revoked_at`, `revocation_source` | Somente inserção; detalhes em `security.md` §4.1 |
+| `permission_attestations` | `import_job_id`, `purpose`, `legal_basis`, `source_description`, `attested_by` | Atestado de admin por importação |
+| `schedules` | `kind` (`campaign_start`, `automated_service`, `team_availability`), `owner_type` (org/campanha/equipe), `owner_id`, `timezone`, `rules jsonb` (dias/horas, `always_on`), `holidays` | Três horários distintos (`whatsapp.md` §5.1) |
 | `suppression_entries` | `channel` (ou `all`), `value_hash`, `reason` (`opt_out`, `bounce`, `complaint`, `manual`, `legal`), `source`, `created_by` | Hash do valor normalizado: permite bloquear mesmo após exclusão do contato |
-| `channel_configs` | `channel`, `provider`, `mode` (`live`/`sandbox`/`simulated`), `credentials_ref`, `daily_limit`, `hourly_limit`, `paused_at` | Credenciais ficam em cofre; aqui só a referência |
+| `channel_configs` | `channel`, `provider`, `mode` (`live`/`sandbox`/`simulated`), `onboarding_method` (`assisted`/`embedded_signup`), `credentials_ref`, `daily_limit`, `hourly_limit`, `paused_at` | Credenciais em cofre por organização; nunca compartilhadas |
 | `message_templates` | `channel`, `name`, `version`, `language`, `body`, `strategy` (`contextual`/`partial_contextual`/`neutral`), `universe`, `interruption_types`, `internal_approval_status`, `approved_by` | Versões imutáveis; neutras exigem aprovação da empresa |
 | `template_parameters` | `template_id`, `position`, `semantic_type` (`first_name`, `product_of_interest`…), `max_length`, `required` | Base para preenchimento contextual |
 | `whatsapp_template_states` | `template_id`, `phone_number_id`, `provider_template_id`, `category` (definida pela Meta), `status` (`pending`/`approved`/`rejected`/`paused`/`disabled`), `quality`, `rejection_reason`, `synced_at` | Status espelhado da Meta |
-| `whatsapp_numbers` | `channel_config_id`, `phone_number_id`, `display_number`, `quality_rating`, `messaging_limit`, `status`, `synced_at` | Saúde do número |
+| `whatsapp_numbers` | `channel_config_id`, `phone_number_id` (único global), `display_number`, `quality_rating`, `messaging_limit`, `status`, `synced_at` | Saúde do número |
 | `service_windows` | `contact_channel_id`, `phone_number_id`, `last_inbound_at`, `expires_at` | Janela de 24 h por contato; atualizada pelo webhook |
 
 ## 6. Cadência e mensagens
