@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Lint, formato, tipos e testes de unidade
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  integration:
+    name: Testes de integração (Postgres 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      APP_ENV: test
+      # Banco efêmero do CI: valores de teste, não são segredos.
+      DATABASE_URL_ADMIN: postgres://postgres:postgres@localhost:5432/postgres
+      RETORNA_MIGRATOR_PASSWORD: ci-migrator-pass
+      RETORNA_APP_PASSWORD: ci-app-password
+      RETORNA_WORKER_PASSWORD: ci-worker-pass
+      DATABASE_URL_MIGRATOR: postgres://retorna_migrator:ci-migrator-pass@localhost:5432/postgres
+      DATABASE_URL_APP: postgres://retorna_app:ci-app-password@localhost:5432/postgres
+      DATABASE_URL_WORKER: postgres://retorna_worker:ci-worker-pass@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Papéis de banco (único passo com credencial administrativa)
+        run: pnpm db:bootstrap
+      - name: Migrações (papel retorna_migrator)
+        run: pnpm db:migrate
+      - name: Migrações são reaplicáveis
+        run: pnpm db:migrate
+      - name: Reset do zero
+        run: pnpm db:reset
+      - name: Testes de integração (sem credencial administrativa)
+        run: env -u DATABASE_URL_ADMIN pnpm test:integration
+
+  build:
+    name: Build web e worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
