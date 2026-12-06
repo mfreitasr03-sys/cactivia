@@ -222,3 +222,13 @@ Decisões P1–P9 e R1–R5, com os refinamentos A–C. Somente esquema, RLS, pr
 14. `db:reset`, migração duas vezes, `drizzle-kit check` e `generate` sem mudanças, FKs manuais no catálogo, quatro checks obrigatórios verdes.
 15. Sem serviços, rotas, worker, telas, segredo ou cálculo de HMAC.
 
+
+### 10.8 Notas de implementação (PR 2.3)
+
+Detalhes técnicos da implementação, sem mudança de decisão:
+
+- **Validação de FKs nas migrações:** criar FK que referencia tabela com RLS forçada faz o Postgres avaliar as políticas, que exigem contexto de organização. As migrações 0008 e 0009 definem um contexto neutro apenas na própria transação (`set_config(..., true)`); o papel de migração continua sem `BYPASSRLS`. As tabelas que recebem as FKs são novas e vazias.
+- **Ordem na 0008:** os `UNIQUE` aditivos (I7) vêm antes das FKs que os referenciam (o Drizzle os gerava depois).
+- **NULL em CHECK:** em `CHECK`, resultado `NULL` aceita a linha. As regras de `whatsapp_inbound` e `row_scope` usam `coalesce`, para que campo ausente seja recusado.
+- **Coerência estrutural adicional:** `suppression_entries.channel` diferente de `all` precisa ser compatível com `value_kind` (`email` ↔ e-mail; `whatsapp`/`phone` ↔ telefone); `key_version` no formato `vN`; `reviewed_at` não posterior ao registro; `legal_basis` obrigatória na concessão (opcional na revogação).
+- **Horário do banco:** as políticas de inserção exigem `recorded_at = now()` (permissões) e `created_at = now()` (supressões), além de `attested_at = now()` (atestados), para impedir datas forjadas.
