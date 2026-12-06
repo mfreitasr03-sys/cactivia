@@ -44,6 +44,45 @@ export default tseslint.config(
     },
   },
   {
+    // Web: autenticação só no servidor. Proíbe getSession() (lê o cookie sem
+    // revalidar), cliente Supabase de navegador e cliente genérico (que poderia
+    // receber a chave de serviço). Mantém a restrição de withTenant.
+    files: ['apps/web/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[property.name='getSession']",
+          message:
+            'getSession() não verifica o token. No servidor use requireUser() (getClaims/getUser).',
+        },
+      ],
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@retorna/db',
+              importNames: ['withTenant'],
+              message:
+                'withTenant é restrito ao worker e a fluxos de sistema aprovados. Em requisições de usuário use withMember (ou withUser).',
+            },
+            {
+              name: '@supabase/ssr',
+              importNames: ['createBrowserClient'],
+              message: 'Autenticação só no servidor: não há cliente Supabase no navegador.',
+            },
+            {
+              name: '@supabase/supabase-js',
+              importNames: ['createClient'],
+              message: 'Use createAuthClient (lib/supabase/server.ts) com a chave publicável.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Usos aprovados de withTenant. Cada entrada precisa de justificativa; não use
     // padrões amplos (ex.: packages/**). Esta regra organiza o código, mas não
     // substitui autenticação nem a verificação de membership.
