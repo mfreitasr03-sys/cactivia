@@ -45,7 +45,7 @@ export function CreateOrganizationForm() {
           maxLength={200}
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Ex.: Distribuidora Paraty"
+          placeholder="Ex.: Comercial Silva Ltda."
         />
       </Field>
       <Field label="Fuso horário" hint="Define os horários de contato das campanhas.">
