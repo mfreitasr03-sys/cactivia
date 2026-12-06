@@ -109,7 +109,12 @@ Worker (withTenant, ator sistema)
 
 ## 8. Dados sensíveis (lista provisória, D13)
 
-Reclamação formal, disputa ou litígio, cobrança e inadimplência, cancelamento por insatisfação, dados de saúde, e qualquer coluna marcada como sensível no mapeamento. A lista é configuração versionada e precisa de validação jurídica antes de produção. Dados das categorias especiais da LGPD (art. 5º, II) **não** devem ser mapeados; se detectados, a coluna é rejeitada no mapeamento.
+Dois níveis, distintos (A9, PR 2.4):
+
+- **Dado pessoal sensível** — categorias especiais da LGPD (art. 5º, II): origem racial ou étnica, convicção religiosa, opinião política, filiação a sindicato ou organização de caráter religioso, filosófico ou político, **saúde**, vida sexual, dado genético ou biométrico. **Não** são mapeados: coluna mapeada ou marcada é recusada no mapeamento; coluna não mapeada é descartada e listada no diagnóstico. "Dados de saúde", antes citados na lista abaixo, pertencem a este nível.
+- **Informação comercial restrita (D13)** — reclamação formal, disputa ou litígio, cobrança e inadimplência, cancelamento por insatisfação, e qualquer coluna marcada como restrita no mapeamento. Só entram marcadas como restritas, ficam separadas dos dados do contato e **não** alimentam inferência, priorização nem prompts; o contato recebe `has_sensitive_data` e exige revisão humana.
+
+O mecanismo principal é a classificação explícita no mapeamento. As listas de termos de cabeçalho são proteção adicional (palavra inteira, sem acentos): termo de categoria especial bloqueia; termo restrito exige a marcação. As listas são configuração versionada e precisam de validação jurídica antes de produção.
 
 ## 9. Limites e dependências provisórias
 
@@ -232,3 +237,56 @@ Detalhes técnicos da implementação, sem mudança de decisão:
 - **NULL em CHECK:** em `CHECK`, resultado `NULL` aceita a linha. As regras de `whatsapp_inbound` e `row_scope` usam `coalesce`, para que campo ausente seja recusado.
 - **Coerência estrutural adicional:** `suppression_entries.channel` diferente de `all` precisa ser compatível com `value_kind` (`email` ↔ e-mail; `whatsapp`/`phone` ↔ telefone); `key_version` no formato `vN`; `reviewed_at` não posterior ao registro; `legal_basis` obrigatória na concessão (opcional na revogação).
 - **Horário do banco:** as políticas de inserção exigem `recorded_at = now()` (permissões) e `created_at = now()` (supressões), além de `attested_at = now()` (atestados), para impedir datas forjadas.
+
+## 11. PR 2.4 — leitura, validação e normalização do CSV (especificação)
+
+Lógica pura no módulo `ingestion`: sem banco, filas, rotas, telas, migrações ou deploy.
+
+### 11.1 Arquitetura independente da origem
+
+```
+[1] adaptador de origem → SourceRecord → [2] mapeamento + normalização + validação
+    → CanonicalCandidate → [3] persistência (PR 2.5) → [4] Context Engine (PR 2.8)
+```
+
+- `SourceRecord`: tipo de arquivo, origem (`{ dataSourceId, ref }`, com `ref` de arquivo ou de API), campos brutos por nome, problemas estruturais da linha.
+- `CanonicalCandidate`: dados normalizados (contato, canais, empresa, negócio, evidência de permissão; ou atividade), valores originais, problemas, suposições, data de referência (D5), valores restritos separados (D13) e situação no arquivo (D4).
+- O CSV é o primeiro adaptador. Um conector de CRM futuro produz `SourceRecord` e reaproveita o restante; não há interface genérica de conector nem registro de adaptadores.
+- Para conectores, faltam apenas acréscimos (fora desta etapa): tipos em `data_sources.type`, credenciais cifradas por organização, tabela de execuções e cursores de sincronização, coluna de origem da sincronização ao lado de `import_job_id`.
+
+### 11.2 Decisões (A1–A14, com os ajustes da revisão)
+
+| # | Decisão |
+|---|---|
+| A1 | Dependências `csv-parse` e `libphonenumber-js` (MIT) no `core`; datas e fusos com `Intl` |
+| A2 | UTF-8 com ou sem BOM, Windows-1252, UTF-16 com BOM. Sem BOM: UTF-8 estrito validado no arquivo inteiro; se falhar, releitura completa em Windows-1252 (nunca troca no meio) |
+| A3 | Separadores `;`, `,`, tab, `|`. Detecção pelo cabeçalho (> 1 campo) e consistência das linhas amostradas. **Mais de uma interpretação ou nenhuma → erro estrutural**; o mapeamento pode declarar o separador |
+| A4 | Datas `dd/mm/aaaa` (com ou sem hora) e ISO; `mdy`/`ymd` só declarados. Ano com 2 dígitos, número serial e formato fora do declarado → erro. Sem fuso: fuso da organização, registrado (D7) |
+| A5 | Separador decimal pt-BR por padrão, alterável no mapeamento; milhar só em grupos de 3; até 2 casas; ambiguidade → erro |
+| A6 | Contatos: pelo menos uma chave de identidade válida (id externo, e-mail ou telefone). Atividades: chave do contato e data |
+| A7 | Tipo de atividade sem correspondência → `other`, com o valor original |
+| A8 | Sugestão de mapeamento por sinônimos (pt/en); não sugere colunas restritas nem de categoria especial |
+| A9 | Dois níveis (§8): categoria especial recusada; restrita só marcada, separada e fora de inferência, priorização e prompts. Lista de termos é proteção adicional |
+| A10 | Diagnóstico do material como função pura (exibição no PR 2.6): preenchimento por campo, campos ausentes, colunas descartadas, problemas, suposições, período das datas e limitações (ex.: sem evidência de permissão → contatos sem permissão) |
+| A11 | Nome de empresa: sem acentos, minúsculas, pontuação e espaços colapsados; sufixos mantidos |
+| A12 | E-mail inválido com outra chave válida: linha válida, e-mail descartado com erro de campo |
+| A13 | Sem aborto por percentual de linhas inválidas; só erros estruturais interrompem |
+| A14 | 200 colunas; 10 mil caracteres por campo; **64 KB por registro CSV lógico** (campos + separadores, incluindo quebras de linha entre aspas), como erro da linha; teto de memória de 1 MiB por registro, acima do qual a leitura é interrompida |
+
+### 11.3 Regras
+
+- **Minimização:** o original guardado (`raw`) contém só colunas mapeadas ou marcadas como restritas, com o valor exatamente como veio (só decodificado).
+- **Erros:** estruturais (`IngestionError`) interrompem a importação — arquivo vazio, cabeçalho vazio ou duplicado, colunas acima do limite, separador ambíguo ou não detectado, aspas não fechadas, registro acima do teto, mais de 100 mil linhas, mapeamento inválido, coluna inexistente, coluna em dois campos, chave de identidade ou data não mapeada, universo sem coluna nem regra explícita, categoria especial mapeada, coluna restrita não classificada, fuso inválido. Erros de linha invalidam só a linha; erros de campo descartam só o valor.
+- **Moeda (C3):** coluna de moeda, símbolo no valor (`R$`, `US$`, `€`) ou regra explícita do mapeamento, registrada como suposição. Sem moeda, o valor é descartado com erro de campo.
+- **Dicionários:** universo, status do negócio, tipo e direção da atividade, finalidade e base legal têm valores padrão (pt/en) ampliáveis no mapeamento. Status sem correspondência fica nulo (nunca `open`); direção só quando informada.
+- **Evidência de permissão:** só normalizada; nada no PR 2.4 concede permissão. Incompleta → descartada com aviso.
+- **D4 no arquivo:** chaves exatas na ordem id externo → e-mail → telefone. Chaves que levam a identidades diferentes, ou mesma identidade com id externo diferente → `conflict`, sem mescla, com as linhas envolvidas. Registro idêntico a um anterior → `duplicate_in_file`. A mesma identidade em outra linha (ex.: outro negócio do mesmo contato) é permitida. A comparação com registros persistidos é do PR 2.5.
+- **`dedup_key` de evento:** função pura — (fonte, referência de origem) quando houver; senão hash de (contato resolvido, tipo, data, conteúdo). O contato é resolvido no PR 2.5, que chama a função.
+- **Determinismo:** mesmos bytes e mapeamento → saída idêntica.
+- **Relatório:** células iniciadas por `=`, `+`, `-`, `@`, tab ou CR são neutralizadas.
+- **Numeração:** `rowNumber` é o índice do registro de dados (1 = primeiro após o cabeçalho); linha vazia vira `skipped`.
+
+### 11.4 Fora do PR 2.4
+
+Upload e limite de 20 MB do arquivo, filas, gravação em `import_rows` e no modelo canônico, deduplicação contra o banco, aplicação do D5, permissões e atestado, privilégios de gravação dos dados do job (pendência do PR 2.2) — PR 2.5. Telas de mapeamento, prévia e diagnóstico — PR 2.6. Detecção de conteúdo restrito pelo valor (ex.: motivo de perda "insatisfação") não é feita: a classificação é por coluna.
+

@@ -152,7 +152,7 @@ Regras:
 
 ### 4.3 Dados sensíveis (Etapa 2, D13)
 
-- Lista provisória em [`etapa-2.md`](../development/etapa-2.md) §8 (configuração versionada, validação jurídica pendente). Categorias especiais da LGPD não são mapeadas; coluna detectada é rejeitada.
+- Dois níveis em [`etapa-2.md`](../development/etapa-2.md) §8 (configuração versionada, validação jurídica pendente): **dado pessoal sensível** (categorias especiais da LGPD, inclusive saúde) nunca é mapeado — coluna mapeada ou marcada é recusada, não mapeada é descartada; **informação comercial restrita** só entra marcada como restrita. A classificação explícita no mapeamento é o mecanismo principal; as listas de termos de cabeçalho são proteção adicional.
 - Minimização: só entram se a coluna for mapeada e marcada. Eventos ficam com `sensitivity = sensitive`; o contato com `has_sensitive_data`.
 - Uso restrito: **não** alimentam inferências nem prioridade; estratégia máxima `partial_contextual`; revisão humana obrigatória antes de qualquer abordagem; exibidos com aviso.
 - Não vão a prompts de LLM (quando houver, PR 2.10).
