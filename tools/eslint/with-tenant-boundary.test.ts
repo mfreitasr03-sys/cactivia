@@ -26,6 +26,12 @@ describe('fronteira de withTenant (lint)', () => {
     expect(await restricted(file, "export { withTenant } from '@retorna/db';\n")).toBe(true);
   });
 
+  it('serviços de tenancy: só os dois arquivos aprovados', async () => {
+    expect(await restricted('packages/core/src/tenancy/organizations.ts', named)).toBe(false);
+    expect(await restricted('packages/core/src/tenancy/invitations.ts', named)).toBe(false);
+    expect(await restricted('packages/core/src/tenancy/members.ts', named)).toBe(true);
+  });
+
   it.each(['apps/worker/src/jobs/x.ts', 'packages/db/src/x.ts', 'packages/db/test/x.ts'])(
     'permite nos usos aprovados: %s',
     async (file) => {

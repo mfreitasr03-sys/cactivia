@@ -8,8 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { PgBoss } from 'pg-boss';
-import { loadEnv, migratorEnvSchema } from '@retorna/core/config';
-import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
+import { loadEnv, migratorEnvSchema, PGBOSS_SCHEMA, QUEUES } from '@retorna/config';
 import { createDatabase } from '../src/client';
 import { ROLES } from '../src/roles';
 

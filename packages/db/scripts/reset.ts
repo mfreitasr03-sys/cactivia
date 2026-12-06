@@ -1,7 +1,6 @@
 /** Recria o banco do zero. Permitido apenas em APP_ENV=local|test. */
 import pg from 'pg';
-import { loadEnv, migratorEnvSchema } from '@retorna/core/config';
-import { PGBOSS_SCHEMA } from '@retorna/core/jobs';
+import { loadEnv, migratorEnvSchema, PGBOSS_SCHEMA } from '@retorna/config';
 import { runMigrations } from './migrate';
 
 const env = loadEnv(migratorEnvSchema);

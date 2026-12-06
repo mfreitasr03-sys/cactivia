@@ -8,6 +8,8 @@ on:
     paths:
       - 'supabase/**'
       - 'packages/db/**'
+      - 'packages/core/**'
+      - 'packages/config/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - '.github/workflows/supabase-local.yml'
@@ -46,7 +48,7 @@ jobs:
       - run: pnpm db:bootstrap
       - run: pnpm db:migrate
       - run: pnpm db:reset
-      - name: Testes de integração do banco no Supabase local
-        run: env -u DATABASE_URL_ADMIN pnpm exec vitest run --project integration packages/db
+      - name: Testes de integração no Supabase local
+        run: env -u DATABASE_URL_ADMIN pnpm test:integration
       - if: always()
         run: pnpm db:stop --no-backup
