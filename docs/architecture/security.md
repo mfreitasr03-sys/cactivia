@@ -54,11 +54,11 @@
 
 Matriz central em `packages/core/src/tenancy/permissions.ts` (`can`, `canAssignRole`, `canManageMember`), aplicada nos serviços, nunca só na interface.
 
-| Papel | Convidar | Alterar papel | Remover | Pode atribuir | Pode gerenciar membro com papel |
-|---|---|---|---|---|---|
-| `owner` | ✅ | ✅ | ✅ | todos | todos |
-| `admin` | ✅ | ✅ | ✅ | todos exceto `owner` | todos exceto `owner` |
-| `operator`, `sales`, `viewer` | — | — | — | — | — |
+| Papel | Ver membros | Convidar | Alterar papel | Remover | Pode atribuir | Pode gerenciar membro com papel |
+|---|---|---|---|---|---|---|
+| `owner` | ✅ | ✅ | ✅ | ✅ | todos | todos |
+| `admin` | ✅ | ✅ | ✅ | ✅ | todos exceto `owner` | todos exceto `owner` |
+| `operator`, `sales`, `viewer` | ✅ | — | — | — | — | — |
 
 Regras dos serviços (`packages/core/src/tenancy`):
 - **Identidade:** os serviços recebem o usuário já verificado (sessão no servidor, PR 3). Organização, papel e usuário-alvo vindos do cliente são validados (formato, membership via `withMember`, papel na lista).
@@ -66,6 +66,21 @@ Regras dos serviços (`packages/core/src/tenancy`):
 - **Convites:** token aleatório de 256 bits, devolvido uma única vez; o banco guarda só o SHA-256; validade de 7 dias; novo convite para o mesmo e-mail revoga o pendente. Aceite exige o e-mail da sessão igual ao do convite, trava a linha (`FOR UPDATE`) e é de uso único; repetir pelo mesmo usuário não tem efeito.
 - **Último owner:** alterações de papel e remoções travam (`FOR UPDATE`) as memberships `owner` ativas antes de decidir; a organização nunca fica sem owner ativo. Bloqueio mútuo entre operações concorrentes é cancelado pelo Postgres e vira `concurrent_modification` (a operação pode ser repetida).
 - **Auditoria:** cada operação bem-sucedida grava exatamente um evento (`organization.created`, `invitation.created`, `invitation.accepted`, `member.role_changed`, `member.removed`) na mesma transação; falha desfaz tudo. Metadados só com ids e papéis, nunca tokens.
+
+### 2.2 Telas de autenticação e organização (Etapa 1)
+
+Rotas: `/entrar`, `/cadastro`, `/convite`, `/organizacoes`, `/o/[orgId]`, `/o/[orgId]/membros`, `/conta`; `/` só resolve o destino.
+
+| Tema | Regra |
+|---|---|
+| Validação por página | Cada página privada valida no servidor (`requireSessionPage`/`requireMemberPage`, `getClaims` + `withMember`); sem acesso à organização → 404. A interface esconde controles, mas quem decide é o serviço |
+| Cache | Páginas privadas e `/` com `Cache-Control: no-store` (proxy); páginas dinâmicas; nada de dados de organização em cache compartilhado |
+| Raiz `/` | Resolvida no navegador: convite pendente na aba → `/convite`; sem sessão → `/entrar`; exatamente uma organização ativa → `/o/[id]`; senão `/organizacoes`; erro → nova tentativa |
+| Token do convite | Só no fragmento (`/convite#o=…&t=…`), que não vai ao servidor nem ao `Referer`; removido da barra ao abrir. Guardado em `sessionStorage` (`retorna.convite`, 30 min), nunca em `localStorage` ou cookie |
+| Limpeza do convite | Removido no aceite, em erro definitivo (inválido, expirado, usado, revogado), ao descartar, ao expirar e no logout. Mantido em e-mail diferente (com "Trocar de conta") e e-mail não confirmado |
+| Link de convite | Exibido uma única vez para cópia; sem envio por e-mail nesta etapa |
+| Cabeçalhos | `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff` |
+| Navegador | Sem cliente Supabase no navegador; só chamadas às rotas da própria aplicação; 401 leva a `/entrar?next=` |
 
 ## 3. Segredos e credenciais
 

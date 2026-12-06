@@ -22,7 +22,8 @@
     "db:reset": "pnpm --filter @retorna/db reset",
     "worker:dev": "pnpm --filter @retorna/worker dev",
     "web:dev": "pnpm --filter @retorna/web dev",
-    "test:e2e": "vitest run --project e2e"
+    "test:e2e": "vitest run --project e2e",
+    "test:browser": "pnpm --filter @retorna/web exec playwright test"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

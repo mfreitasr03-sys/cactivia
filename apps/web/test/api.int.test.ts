@@ -93,6 +93,7 @@ const routes = {
   invites: () => import('../app/api/organizations/[orgId]/invitations/route'),
   accept: () => import('../app/api/invitations/accept/route'),
   member: () => import('../app/api/organizations/[orgId]/members/[userId]/route'),
+  members: () => import('../app/api/organizations/[orgId]/members/route'),
 };
 
 async function createOrg(owner: User) {
@@ -148,6 +149,12 @@ describe('sem sessão válida', () => {
         ),
         await call((await routes.accept()).POST(req('POST', '/api/invitations/accept', who, {}))),
         await call(
+          (await routes.members()).GET(
+            req('GET', `/api/organizations/${org}/members`, who),
+            params({ orgId: org }),
+          ),
+        ),
+        await call(
           (await routes.member()).PATCH(
             req('PATCH', `/api/organizations/${org}/members/${target}`, who, { role: 'viewer' }),
             params({ orgId: org, userId: target }),
@@ -160,7 +167,7 @@ describe('sem sessão válida', () => {
           ),
         ),
       ];
-      expect(r.map((x) => x.status)).toEqual([401, 401, 401, 401, 401, 401]);
+      expect(r.map((x) => x.status)).toEqual([401, 401, 401, 401, 401, 401, 401]);
     }
   });
 
@@ -293,5 +300,28 @@ describe('membros pela API', () => {
     expect(await patch(owner)).toEqual({ status: 403, body: { error: 'mfa_required' } });
     owner.session.aal = 'aal2';
     expect((await patch(owner)).status).toBe(200);
+  });
+});
+
+describe('listagem de membros e criação permitida', () => {
+  it('membro lista; não membro → 404; lista permitida não vai ao cliente', async () => {
+    const { owner, org } = await ownerWithOrg();
+    const viewer = await addMember(org, owner, 'viewer');
+    const { GET } = await routes.members();
+    const list = (who: User) =>
+      call(GET(req('GET', `/api/organizations/${org}/members`, who), params({ orgId: org })));
+    const r = await list(viewer);
+    expect(r.status).toBe(200);
+    expect(r.body.viewerRole).toBe('viewer');
+    expect(r.body.members.map((m: { userId: string }) => m.userId)).toEqual(
+      expect.arrayContaining([owner.id, viewer.id]),
+    );
+    expect((await list(login())).status).toBe(404);
+
+    const meOwner = await call((await routes.me()).GET(req('GET', '/api/me', owner)));
+    expect(meOwner.body.canCreateOrganization).toBe(true);
+    const meViewer = await call((await routes.me()).GET(req('GET', '/api/me', viewer)));
+    expect(meViewer.body.canCreateOrganization).toBe(false);
+    expect(JSON.stringify(meViewer.body)).not.toContain(allowed);
   });
 });

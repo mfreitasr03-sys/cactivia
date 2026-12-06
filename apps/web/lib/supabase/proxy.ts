@@ -3,6 +3,17 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getEnv } from '../env';
 import { hardenCookieOptions, NO_STORE, type PendingCookie } from './cookies';
 
+/** Páginas com conteúdo por usuário/organização: nunca em cache compartilhado. */
+export function isPrivatePage(pathname: string): boolean {
+  return (
+    pathname === '/' ||
+    pathname === '/organizacoes' ||
+    pathname === '/conta' ||
+    pathname === '/convite' ||
+    pathname.startsWith('/o/')
+  );
+}
+
 /**
  * Renova a sessão na entrada de cada requisição (Next.js 16 `proxy.ts`).
  * getClaims() verifica o token e, se expirado, renova com o refresh token; os
@@ -25,10 +36,10 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
   await supabase.auth.getClaims();
 
   const response = NextResponse.next({ request });
-  if (pending.length > 0) {
-    for (const c of pending) {
-      response.cookies.set(c.name, c.value, hardenCookieOptions(c.options, env.APP_BASE_URL));
-    }
+  for (const c of pending) {
+    response.cookies.set(c.name, c.value, hardenCookieOptions(c.options, env.APP_BASE_URL));
+  }
+  if (pending.length > 0 || isPrivatePage(request.nextUrl.pathname)) {
     response.headers.set('Cache-Control', NO_STORE);
   }
   return response;
