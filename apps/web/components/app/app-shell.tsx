@@ -39,7 +39,7 @@ export function AppShell({
             <Brand />
           </a>
           {org ? (
-            <div className="flex min-w-0 items-center gap-2 border-l border-linha pl-4">
+            <div className="flex min-w-0 flex-1 items-center gap-2 border-l border-linha pl-4 sm:flex-none">
               <span className="truncate font-semibold">{org.name}</span>
               <a href="/organizacoes" className="shrink-0 text-sm text-petroleo hover:underline">
                 Trocar
@@ -48,7 +48,7 @@ export function AppShell({
           ) : null}
           <a
             href="/conta"
-            className="ml-auto truncate text-sm text-tinta-suave hover:text-tinta"
+            className="ml-auto hidden truncate text-sm text-tinta-suave hover:text-tinta sm:block"
             title="Sua conta"
           >
             {email}

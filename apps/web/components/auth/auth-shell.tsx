@@ -26,7 +26,10 @@ export function AuthShell({
             parou.
           </p>
         </div>
-        <BrandMark className="pointer-events-none absolute -right-24 -bottom-24 hidden h-[26rem] w-[26rem] text-white/[0.07] lg:block" />
+        <BrandMark
+          accent={false}
+          className="pointer-events-none absolute -top-16 -right-28 hidden h-[30rem] w-[30rem] text-white/[0.06] lg:block"
+        />
       </aside>
       <main className="flex items-start justify-center px-5 py-10 sm:items-center lg:px-16">
         <div className="w-full max-w-[26rem]">

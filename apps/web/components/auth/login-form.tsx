@@ -95,7 +95,7 @@ export function LoginForm({
           onClick={sendLink}
           className="sm:flex-1"
         >
-          {busy === 'link' ? 'Enviando…' : 'Receber link por e-mail'}
+          {busy === 'link' ? 'Enviando…' : 'Entrar com link'}
         </Button>
       </div>
     </form>

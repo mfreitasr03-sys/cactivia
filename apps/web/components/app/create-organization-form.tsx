@@ -8,10 +8,10 @@ import { Button } from '../ui/button';
 import { Field, Input, Select } from '../ui/field';
 
 const TIMEZONES = [
-  ['America/Sao_Paulo', 'Brasília (São Paulo, Rio, Sul, Nordeste)'],
-  ['America/Manaus', 'Amazonas (Manaus)'],
-  ['America/Cuiaba', 'Mato Grosso (Cuiabá)'],
-  ['America/Rio_Branco', 'Acre (Rio Branco)'],
+  ['America/Sao_Paulo', 'Horário de Brasília'],
+  ['America/Manaus', 'Amazonas'],
+  ['America/Cuiaba', 'Mato Grosso'],
+  ['America/Rio_Branco', 'Acre'],
   ['America/Noronha', 'Fernando de Noronha'],
 ] as const;
 

@@ -1,5 +1,11 @@
 /** Marca: um arco que volta ao ponto de partida; o ponto âmbar é o cliente que retorna. */
-export function BrandMark({ className = 'h-7 w-7' }: { className?: string }) {
+export function BrandMark({
+  className = 'h-7 w-7',
+  accent = true,
+}: {
+  className?: string;
+  accent?: boolean;
+}) {
   return (
     <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
       <path
@@ -17,7 +23,7 @@ export function BrandMark({ className = 'h-7 w-7' }: { className?: string }) {
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="16" cy="16" r="3.2" fill="var(--color-ambar)" />
+      {accent ? <circle cx="16" cy="16" r="3.2" fill="var(--color-ambar)" /> : null}
     </svg>
   );
 }

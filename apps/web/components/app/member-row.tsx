@@ -53,14 +53,11 @@ export function MemberRow({
     <li className="px-5 py-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="min-w-0 flex-1">
-          <p className="truncate font-semibold">
+          <p className="truncate font-semibold" title={member.email}>
             {member.email}
-            {isSelf ? (
-              <span className="ml-2 text-sm font-normal text-tinta-suave">você</span>
-            ) : null}
           </p>
           <p className="text-sm text-tinta-suave">
-            Desde {joined}
+            {isSelf ? 'Você · ' : ''}Desde {joined}
             {member.status === 'suspended' ? ' · suspenso' : ''}
           </p>
         </div>
