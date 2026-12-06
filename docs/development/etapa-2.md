@@ -72,7 +72,7 @@ Worker (withTenant, ator sistema)
 | **D3** | Arquivo guardado em partes no Postgres (`import_files`), privado à organização. Limites provisórios: 20 MB e 100 mil linhas por arquivo. Arquivo bruto expurgado 30 dias após a conclusão (provisório até PD-13); staging segue o mesmo prazo |
 | **D4** | Deduplicação só por chave exata, nesta ordem: id externo da fonte → e-mail normalizado → telefone E.164. Chaves que apontam para registros diferentes = **conflito**: nada é mesclado, a linha vai ao relatório. Empresas: CNPJ ou nome normalizado idêntico. Sem correspondência aproximada |
 | **D5** | **Reimportação não sobrescreve dado comprovadamente mais recente.** Cada valor recebido vira uma observação com origem e data de referência (`field_observations`, só inserção). O valor canônico só muda se a nova observação tiver data de referência igual ou posterior à do valor atual; observação sem data não substitui valor com data. Divergências ficam no histórico e no relatório. Eventos da linha do tempo nunca mudam |
-| **D6** | Importar: `owner`, `admin`, `operator`. Atestar: `owner`, `admin`, com reautenticação de no máximo 10 minutos. Evidência do atestado: referência obrigatória; anexo opcional |
+| **D6** | Importar: `owner`, `admin`, `operator`. Atestar: `owner`, `admin`, com reautenticação de no máximo 10 minutos. Evidência do atestado: referência obrigatória; anexo opcional adiado para etapa posterior (P7, PR 2.3) |
 | **D7** | Data sem fuso: fuso da organização. Telefone sem DDI: Brasil (+55). Ambos registrados como suposição na observação |
 | **D8** | **Opt-out respeita o alcance pedido**: canal e finalidade registrados na solicitação. Bloqueio universal (todos os canais e finalidades) só com justificativa registrada: pedido explícito do titular para cessar todo contato, reclamação, determinação legal ou decisão da controladora. Pedido ambíguo é tratado como universal até revisão humana (resolve PD-12) |
 | **D9** | Context Engine v1 sem LLM real: porta `LlmProvider` + `FakeLlm`. Extração por IA no PR 2.10, após PD-08 e PD-15 |
@@ -121,6 +121,104 @@ Reclamação formal, disputa ou litígio, cobrança e inadimplência, cancelamen
 | Reautenticação para atestado | ≤ 10 minutos | — |
 | Lista de dados sensíveis | §8 | Jurídico |
 | Bibliotecas | `csv-parse`, `libphonenumber-js` (introduzidas no PR 2.4) | Aprovação do PR |
-| Segredo novo | `SUPPRESSION_HMAC_KEYS` (versionado) | PR 2.3 |
+| Segredo novo | `SUPPRESSION_HMAC_KEYS` (versionado), cálculo da HMAC e rotação de chaves | **PR 2.7** (o PR 2.3 só cria o esquema) |
 | Base legal | Registrada como informada pela controladora | PD-01 (bloqueia só envio) |
 | LLM | Nenhum nesta etapa até o PR 2.10 | PD-08, PD-15 |
+
+## 10. PR 2.3 — esquema de política (especificação consolidada)
+
+Decisões P1–P9 e R1–R5, com os refinamentos A–C. Somente esquema, RLS, privilégios e testes de banco; sem serviços, rotas, worker, telas, segredo ou cálculo de HMAC.
+
+### 10.1 Regras comuns
+
+- Três tabelas em `app`: `permission_attestations`, `communication_permissions`, `suppression_entries`. RLS habilitada e forçada; isolamento por organização.
+- **Imutáveis:** somente `SELECT` e `INSERT`, por privilégio **e** por política. Nenhum `UPDATE` ou `DELETE`. Mudança de estado = novo registro.
+- FK composta em toda relação entre registros da organização (padrão do PR 2.2).
+- Quem grava: web → atestados; worker → permissões e supressões.
+
+| Tabela | Web (`retorna_app`) | Worker (`retorna_worker`) |
+|---|---|---|
+| `permission_attestations` | SELECT, INSERT | SELECT |
+| `communication_permissions` | SELECT | SELECT, INSERT |
+| `suppression_entries` | SELECT | SELECT, INSERT |
+
+### 10.2 `permission_attestations`
+
+- Vínculo ao arquivo: FK composta `(organization_id, import_job_id, file_sha256) → import_jobs (organization_id, id, file_sha256)`; `file_sha256` obrigatório (em FK composta, nulo desligaria a verificação). Hash divergente do job é recusado pelo banco.
+- `row_scope`: `{"type":"all"}` ou `{"type":"rows","from":n,"to":m}` (P6). `channels`: não vazio, em `email`/`whatsapp`/`phone`. `purpose`: `commercial_reactivation` ou `service_followup` (P9). `legal_basis`: `consent`, `legitimate_interest`, `contract`.
+- `source_description` e `evidence_refs` (array com ≥ 1 item) obrigatórios; anexo de evidência adiado (P7). `declaration_text_version` e `declaration_text_sha256` obrigatórios.
+- **Política de inserção** — todas as condições:
+  1. `attested_by = app.current_user_id()` (usuário autenticado da transação) e papel de banco `retorna_app`;
+  2. `organization_id = app.current_organization_id()`;
+  3. membership **ativo** desse usuário nessa organização com papel efetivo `owner` ou `admin`;
+  4. `attester_role` igual ao papel efetivo;
+  5. `now() - 10 min ≤ reauthenticated_at ≤ now()` (timestamp futuro recusado);
+  6. `attested_at` é o horário do banco.
+
+### 10.3 `communication_permissions` (refinamento A)
+
+- Destino e canal coerentes: FK composta `(organization_id, contact_channel_id, channel) → contact_channels (organization_id, id, channel)`, `ON DELETE CASCADE` (P8).
+- `purpose` (P9), `legal_basis`, `status` (`granted`/`revoked`), `source` (`csv_import`, `crm_sync`, `whatsapp_inbound`, `web_form`, `manual`).
+- `granted` exige `evidence` não vazia e `captured_at` não futuro; `revoked` exige `revocation_source`. Sem `revoked_at` (R1).
+- **`whatsapp_inbound`:** só gera concessão com evidência explícita de autorização para a mesma finalidade (`evidence.kind = 'explicit_opt_in'`, id da mensagem no provedor, `evidence.purpose = purpose`), verificado por `CHECK`. Mensagem recebida ou interação genérica não autoriza campanha; revogação por essa origem é aceita.
+- Origem: `attestation_id` (FK composta, opcional), `import_job_id` + `source_row_number` permanentes, `import_row_id` com `ON DELETE SET NULL (import_row_id)`.
+- **Cadeia por destino e finalidade:**
+  - `supersedes_id` com FK composta `(organization_id, contact_channel_id, purpose, supersedes_id) → (organization_id, contact_channel_id, purpose, id)`: o substituto pertence à mesma organização, ao mesmo destino e à mesma finalidade;
+  - um único registro raiz por destino e finalidade (índice único parcial onde `supersedes_id` é nulo);
+  - no máximo um sucessor por registro (índice único parcial em `supersedes_id`);
+  - sem autorreferência (`CHECK supersedes_id <> id`);
+  - estado vigente = o único registro não substituído; `seq` (identidade) ordena o histórico para auditoria (R2). Gravações concorrentes sobre o mesmo registro: a segunda falha e é refeita sobre o estado novo.
+
+### 10.4 `suppression_entries` (refinamentos B e C)
+
+- Alcance: `channel` (canal ou `all`) e `purpose` (finalidade ou `all`); qualquer `all` exige `scope_justification` (D8).
+- Identificador: `value_kind` (`email`/`phone`), `value_hmac` (32 bytes), `key_version`. A HMAC usa o **tipo de identificador**, não o canal (P1): WhatsApp e telefone do mesmo número geram o mesmo identificador.
+- `effect` (`block`/`release`), `reason` (`opt_out`, `bounce`, `complaint`, `manual`, `legal`, `erasure`), `source`, `created_by`, `retain_until` (opcional até PD-13).
+- Revisão: `pending_review` (pedido ambíguo tratado como universal), `reviewed_by`, `reviewed_at`, `review_justification`.
+- **Cadeia (C):**
+  - `supersedes_id` com FK composta `(organization_id, supersedes_id, value_kind, value_hmac, key_version, supersedes_pending_review) → (organization_id, id, value_kind, value_hmac, key_version, pending_review)`: mesma organização, **mesma identidade do valor** e cópia verificada da condição de revisão do original;
+  - `supersedes_pending_review` preenchido se e somente se `supersedes_id` for preenchido (`CHECK`), para a FK nunca ser ignorada; registra, verificada pelo banco, se o original estava pendente de revisão;
+  - **toda substituição exige revisão registrada:** qualquer registro com `supersedes_id` preenchido, seja `block` ou `release`, e esteja o original pendente de revisão ou não, exige `reviewed_by`, `reviewed_at` e `review_justification` (`CHECK`). Isso inclui um `block` que substitui outro `block` para revisar o alcance;
+  - no máximo um sucessor por registro; sem autorreferência; cadeia imutável e auditável (quem, quando, por quê).
+- **`release` (B):**
+  - exige `supersedes_id` (`CHECK`) e, como toda substituição, `reviewed_by`, `reviewed_at` e `review_justification`;
+  - encerra **somente** o bloqueio identificado em `supersedes_id`, que precisa ser `block`;
+  - **igualdade exata de alcance:** `channel` e `purpose` do `release` são exatamente iguais aos do `block` referenciado (`all` só libera um bloqueio `all` no mesmo campo). Mecanismo previsto: colunas geradas que só têm valor quando `effect = 'release'` (`release_target_id` = `supersedes_id`, `release_target_effect` = `'block'`) e FK composta `(organization_id, release_target_id, channel, purpose, release_target_effect) → (organization_id, id, channel, purpose, effect)`;
+  - **não existe `release` parcial.** Qualquer mudança de alcance é um novo `block` com o escopo revisado substituindo o anterior (com revisão registrada, como toda substituição);
+  - o histórico anterior permanece.
+  - **Ponto técnico a verificar na implementação:** a aceitação, pelo PostgreSQL, de colunas geradas como colunas de referência dessa FK composta ainda não foi validada. O PR 2.3 deve comprová-la com teste específico; se não for aceita, a garantia de igualdade exata terá de ser reproposta antes de seguir, sem enfraquecer a regra.
+- **Prevalência:** `block` vigente (não substituído) cujo alcance cubra canal e finalidade bloqueia, mesmo com concessão vigente, até substituição explícita e autorizada.
+
+### 10.5 Migrações previstas
+
+- **0008** (Drizzle): três tabelas, CHECKs, colunas geradas, índices (estado vigente por organização, destino e finalidade; busca por organização, HMAC e versão), unicidades-alvo das FKs compostas e os `UNIQUE` aditivos em tabelas do PR 2.2: `import_jobs (organization_id, id, file_sha256)` e `contact_channels (organization_id, id, channel)`.
+- **0009** (manual): RLS, políticas (incl. a de atestado), privilégios e FKs com `SET NULL (import_row_id)`.
+
+### 10.6 Limitações e responsabilidades dos PRs seguintes
+
+| # | Limitação no banco | Responsável |
+|---|---|---|
+| I4 | **Rotação de chave** muda `value_hmac`/`key_version`, o que a FK de identidade (C) não permite substituir; a rotação terá mecanismo, evidências e testes próprios, **sem exceção que dispense auditoria** | PR 2.7 |
+| I5 | "Evidência nova e posterior à revogação" compara com o registro anterior; uma política não pode consultar a própria tabela (recursão) | Serviço que grava permissões (PRs 2.5 e 2.7) |
+| I6 | `reviewed_by` é exigido, mas o worker grava: a autenticidade do revisor vem da ação autenticada e auditada na web | PR 2.7 |
+| I7 | Os `UNIQUE` novos em `import_jobs` e `contact_channels` são aditivos, sem mudança de dados | PR 2.3 (registro) |
+| I8 | Permissão com `attestation_id` deve usar canal presente em `permission_attestations.channels`. **Nenhuma FK garante isso** (lista de canais) | Serviço que grava permissões (PR 2.5) |
+
+### 10.7 Critérios de aceite
+
+1. Três tabelas com RLS forçada, na matriz de isolamento; guarda de RLS e cobertura da matriz passam.
+2. FKs compostas recusam referências entre organizações (destino, atestado, linha, job, `supersedes_id`).
+3. Atestado com hash divergente do job ou hash nulo é recusado.
+4. Política de atestado recusa: usuário diferente do autenticado; membership suspenso ou ausente; papel `operator`/`sales`/`viewer`; papel registrado divergente; reautenticação > 10 min ou futura; gravação pelo worker. Aceita `owner` e `admin` na janela.
+5. Canal da permissão diverge do destino → recusado.
+6. `whatsapp_inbound` concedido sem evidência explícita da mesma finalidade → recusado; revogação aceita.
+7. Permissões: substituto com outro destino ou outra finalidade recusado; segunda raiz recusada; segundo sucessor recusado; autorreferência recusada; estado vigente único e determinístico.
+8. Supressões: substituto com outro `value_kind`/HMAC/versão recusado; segundo sucessor e autorreferência recusados; `all` sem justificativa recusado; HMAC ≠ 32 bytes recusada.
+9. Revisão em toda substituição — validação **estrutural** pelo banco: sem `reviewed_by`, `reviewed_at` ou `review_justification`, a substituição é recusada nos quatro casos — `block` substituindo `block` pendente, `block` substituindo `block` **não pendente**, `release` sobre `block` pendente e `release` sobre `block` não pendente; com os três campos, aceita. `supersedes_pending_review` divergente do original recusado. O banco valida apenas a presença e a consistência estrutural desses campos: **a presença dos três campos não comprova a autenticidade nem a autorização do revisor**. A identidade e a autorização do revisor serão verificadas pela aplicação, nos serviços futuros, por fluxo autenticado e auditado (I6, PR 2.7); o PR 2.3 não testa nem afirma essa autenticidade.
+10. `release`: sem `supersedes_id` recusado; alvo `release` recusado; `channel` ou `purpose` diferente do alvo recusado (inclusive `release` específico sobre `block` `all` e vice-versa); alcance idêntico aceito. `block` com escopo revisado substituindo o anterior (com revisão) aceito.
+11. Teste específico confirma que o PostgreSQL aceita a FK composta com colunas geradas do `release`; se falhar, o PR para e a garantia é reproposta.
+12. `UPDATE` e `DELETE` recusados nas três tabelas para os dois papéis, por privilégio e por política; matriz exata de privilégios.
+13. Expurgo do staging preserva a origem permanente; exclusão do destino remove permissões em cascata e a supressão permanece.
+14. `db:reset`, migração duas vezes, `drizzle-kit check` e `generate` sem mudanças, FKs manuais no catálogo, quatro checks obrigatórios verdes.
+15. Sem serviços, rotas, worker, telas, segredo ou cálculo de HMAC.
+
