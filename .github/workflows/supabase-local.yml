@@ -37,7 +37,8 @@ jobs:
       APP_BASE_URL: http://127.0.0.1:3000
       E2E_BASE_URL: http://127.0.0.1:3000
       E2E_OWNER_EMAIL: owner-${{ github.run_id }}-${{ github.run_attempt }}@retorna.test
-      ORG_CREATION_ALLOWED_EMAILS: owner-${{ github.run_id }}-${{ github.run_attempt }}@retorna.test
+      E2E_UI_OWNER_EMAIL: ui-owner-${{ github.run_id }}-${{ github.run_attempt }}@retorna.test
+      ORG_CREATION_ALLOWED_EMAILS: owner-${{ github.run_id }}-${{ github.run_attempt }}@retorna.test,ui-owner-${{ github.run_id }}-${{ github.run_attempt }}@retorna.test
       AUTH_REQUIRE_MFA_FOR_ADMINS: 'false'
     steps:
       - uses: actions/checkout@v7
@@ -72,6 +73,18 @@ jobs:
           cat /tmp/web.log; exit 1
       - name: Autenticação de ponta a ponta (cadastro, e-mail, login, renovação, logout)
         run: env -u DATABASE_URL_ADMIN pnpm test:e2e
+      - name: Chromium do Playwright
+        run: pnpm --filter @retorna/web exec playwright install --with-deps chromium
+      - name: Telas de ponta a ponta (Playwright)
+        run: env -u DATABASE_URL_ADMIN pnpm test:browser
+      - name: Rastros do Playwright (falha)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: apps/web/test-results
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Log da web (falha)
         if: failure()
         run: cat /tmp/web.log || true

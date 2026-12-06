@@ -65,9 +65,11 @@ GitHub Actions (`.github/workflows/ci.yml`), em todo PR e push na `main`:
 | Lint, formato, tipos e testes de unidade | ESLint (inclui regra de fronteiras), Prettier, `tsc`, Vitest |
 | Testes de integração (Postgres 17) | Serviço `postgres:17` efêmero → bootstrap → migração (duas vezes) → reset → testes **sem** a credencial administrativa |
 | Build web e worker | `next build` e bundle do worker |
-| Supabase local (Docker) | Supabase real: bootstrap, migração, reset, toda a integração e autenticação de ponta a ponta contra `next start` (cadastro, e-mail, login, renovação, logout, magic link). Roda em todo PR |
+| Supabase local (Docker) | Supabase real: bootstrap, migração, reset, toda a integração e autenticação de ponta a ponta contra `next start` (cadastro, e-mail, login, renovação, logout, magic link) e as telas no Chromium com Playwright (seis cenários: cadastro e organização, convites em outra aba e na mesma aba, papéis, troca de conta, logout). Roda em todo PR |
 
 As senhas no workflow são de um banco descartável do CI, não segredos.
+
+Variáveis dos testes de ponta a ponta (definidas no workflow): `E2E_BASE_URL` (web em `next start`), `E2E_MAIL_URL` (Mailpit do Supabase local, exportado por `tools/supabase-status-env.mjs`), `E2E_OWNER_EMAIL` (testes HTTP) e `E2E_UI_OWNER_EMAIL` (telas); os dois e-mails de dono entram em `ORG_CREATION_ALLOWED_EMAILS`. Nenhum teste usa chave de serviço.
 
 ## Staging e produção
 

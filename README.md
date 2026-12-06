@@ -78,6 +78,7 @@ pnpm web:dev                        # web → http://localhost:3000/api/health
 | `pnpm db:stop` | Para o Supabase local |
 | `pnpm build` | Build da web e do worker |
 | `pnpm test:e2e` | Autenticação de ponta a ponta (requer Supabase local e `next start`; ver workflow) |
+| `pnpm test:browser` | Telas no Chromium com Playwright (mesmos requisitos; `playwright install chromium` antes) |
 
 Detalhes de papéis, variáveis e ambientes: [`docs/development/environments.md`](docs/development/environments.md).
 
