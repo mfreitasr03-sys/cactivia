@@ -92,17 +92,32 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
+  packages/config:
+    dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
   packages/core:
     dependencies:
+      '@retorna/config':
+        specifier: workspace:*
+        version: link:../config
+      '@retorna/db':
+        specifier: workspace:*
+        version: link:../db
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
 
   packages/db:
     dependencies:
-      '@retorna/core':
+      '@retorna/config':
         specifier: workspace:*
-        version: link:../core
+        version: link:../config
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)

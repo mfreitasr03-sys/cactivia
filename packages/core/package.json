@@ -12,6 +12,9 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@retorna/config": "workspace:*",
+    "@retorna/db": "workspace:*",
+    "drizzle-orm": "^0.45.4",
     "zod": "^4.6.7"
   }
 }

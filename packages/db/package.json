@@ -14,7 +14,7 @@
     "generate": "drizzle-kit generate"
   },
   "dependencies": {
-    "@retorna/core": "workspace:*",
+    "@retorna/config": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "pg": "^8.23.1",
     "pg-boss": "^12.41.0",

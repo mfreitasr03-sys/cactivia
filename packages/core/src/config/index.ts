@@ -1,8 +1,9 @@
+// Reexporta @retorna/config (mantém o caminho @retorna/core/config).
 export {
   appEnvSchema,
   loadEnv,
   migratorEnvSchema,
   workerEnvSchema,
   EnvValidationError,
-} from './env';
-export type { AppEnv, MigratorEnv, WorkerEnv } from './env';
+} from '@retorna/config';
+export type { AppEnv, MigratorEnv, WorkerEnv } from '@retorna/config';
