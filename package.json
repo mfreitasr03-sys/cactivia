@@ -21,7 +21,8 @@
     "db:migrate": "pnpm --filter @retorna/db migrate",
     "db:reset": "pnpm --filter @retorna/db reset",
     "worker:dev": "pnpm --filter @retorna/worker dev",
-    "web:dev": "pnpm --filter @retorna/web dev"
+    "web:dev": "pnpm --filter @retorna/web dev",
+    "test:e2e": "vitest run --project e2e"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

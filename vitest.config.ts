@@ -11,7 +11,7 @@ export default defineConfig({
             'apps/*/test/**/*.test.ts',
             'tools/**/*.test.ts',
           ],
-          exclude: ['**/*.int.test.ts', '**/node_modules/**'],
+          exclude: ['**/*.int.test.ts', '**/*.e2e.test.ts', '**/node_modules/**'],
         },
       },
       {
@@ -21,6 +21,16 @@ export default defineConfig({
           fileParallelism: false,
           testTimeout: 60_000,
           hookTimeout: 60_000,
+        },
+      },
+      {
+        // Fluxo real: servidor Next + Supabase local (workflow "Supabase local").
+        test: {
+          name: 'e2e',
+          include: ['apps/*/test/e2e/**/*.e2e.test.ts'],
+          fileParallelism: false,
+          sequence: { concurrent: false },
+          testTimeout: 60_000,
         },
       },
     ],
