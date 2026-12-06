@@ -280,6 +280,8 @@ export const importJobs = appSchema.table(
   },
   (t) => [
     unique('import_jobs_org_id').on(t.organizationId, t.id),
+    // PR 2.3 (I7): alvo da FK do atestado, que amarra o atestado ao hash do arquivo.
+    unique('import_jobs_org_id_sha').on(t.organizationId, t.id, t.fileSha256),
     foreignKey({
       name: 'import_jobs_source_fk',
       columns: [t.organizationId, t.dataSourceId],
@@ -392,6 +394,8 @@ export const contactChannels = appSchema.table(
   },
   (t) => [
     unique('contact_channels_org_value').on(t.organizationId, t.channel, t.valueNormalized),
+    // PR 2.3 (I7): alvo da FK que garante o canal da permissão igual ao do destino.
+    unique('contact_channels_org_id_channel').on(t.organizationId, t.id, t.channel),
     index('contact_channels_contact_idx').on(t.organizationId, t.contactId),
     foreignKey({
       name: 'contact_channels_contact_fk',
@@ -653,6 +657,334 @@ export const fieldObservations = appSchema.table(
     check(
       'field_observations_row_origin',
       sql`${t.sourceRowNumber} is null or (${t.sourceRowNumber} >= 1 and ${t.importJobId} is not null)`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Etapa 2 — esquema de política (PR 2.3). Especificação: docs/development/etapa-2.md §10.
+//
+// - Três tabelas imutáveis: só SELECT e INSERT (privilégios e políticas na 0009).
+// - Web grava atestados; worker grava permissões e supressões.
+// - FK manual na 0009: communication_permissions_row_fk → import_rows,
+//   ON DELETE SET NULL (import_row_id).
+// - Segredo, cálculo e rotação da HMAC: PR 2.7. O banco só guarda o identificador.
+// - O banco valida a presença e a consistência estrutural da revisão; a autenticidade e a
+//   autorização do revisor são da aplicação (I6).
+// ---------------------------------------------------------------------------
+
+export const PURPOSES = ['commercial_reactivation', 'service_followup'] as const;
+export const LEGAL_BASES = ['consent', 'legitimate_interest', 'contract'] as const;
+export const PERMISSION_SOURCES = [
+  'csv_import',
+  'crm_sync',
+  'whatsapp_inbound',
+  'web_form',
+  'manual',
+] as const;
+export const SUPPRESSION_REASONS = [
+  'opt_out',
+  'bounce',
+  'complaint',
+  'manual',
+  'legal',
+  'erasure',
+] as const;
+/** Janela máxima entre a reautenticação e o atestado (D6). */
+export const ATTESTATION_REAUTH_MAX_MINUTES = 10;
+
+const hasText = (c: unknown) => sql`coalesce(btrim(${c}), '') <> ''`;
+
+export const permissionAttestations = appSchema.table(
+  'permission_attestations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    importJobId: uuid('import_job_id').notNull(),
+    fileSha256: text('file_sha256').notNull(),
+    rowScope: jsonb('row_scope').notNull(),
+    channels: text('channels').array().notNull(),
+    purpose: text('purpose').notNull(),
+    legalBasis: text('legal_basis').notNull(),
+    sourceDescription: text('source_description').notNull(),
+    evidenceRefs: jsonb('evidence_refs').notNull(),
+    declarationTextVersion: text('declaration_text_version').notNull(),
+    declarationTextSha256: text('declaration_text_sha256').notNull(),
+    attestedBy: uuid('attested_by').notNull(),
+    attesterRole: text('attester_role').notNull(),
+    reauthenticatedAt: timestamp('reauthenticated_at', { withTimezone: true }).notNull(),
+    attestedAt: timestamp('attested_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('permission_attestations_org_id').on(t.organizationId, t.id),
+    // Hash divergente do job é recusado pelo banco (R3).
+    foreignKey({
+      name: 'permission_attestations_job_sha_fk',
+      columns: [t.organizationId, t.importJobId, t.fileSha256],
+      foreignColumns: [importJobs.organizationId, importJobs.id, importJobs.fileSha256],
+    }),
+    check('permission_attestations_sha256', sql`${t.fileSha256} ~ '^[0-9a-f]{64}$'`),
+    check(
+      'permission_attestations_row_scope',
+      sql`(${t.rowScope} = '{"type":"all"}'::jsonb)
+          or coalesce(
+               ${t.rowScope} ->> 'type' = 'rows'
+               and jsonb_typeof(${t.rowScope} -> 'from') = 'number'
+               and jsonb_typeof(${t.rowScope} -> 'to') = 'number'
+               and (${t.rowScope} ->> 'from')::numeric >= 1
+               and (${t.rowScope} ->> 'to')::numeric >= (${t.rowScope} ->> 'from')::numeric
+               and (${t.rowScope} - 'type' - 'from' - 'to') = '{}'::jsonb,
+             false)`,
+    ),
+    check(
+      'permission_attestations_channels',
+      sql`cardinality(${t.channels}) >= 1 and ${t.channels} <@ array[${list(CHANNELS)}]::text[]`,
+    ),
+    check('permission_attestations_purpose', sql`${t.purpose} in (${list(PURPOSES)})`),
+    check('permission_attestations_legal_basis', sql`${t.legalBasis} in (${list(LEGAL_BASES)})`),
+    check('permission_attestations_source_description', hasText(t.sourceDescription)),
+    check(
+      'permission_attestations_evidence',
+      sql`jsonb_typeof(${t.evidenceRefs}) = 'array' and jsonb_array_length(${t.evidenceRefs}) >= 1`,
+    ),
+    check('permission_attestations_declaration_version', hasText(t.declarationTextVersion)),
+    check(
+      'permission_attestations_declaration_sha256',
+      sql`${t.declarationTextSha256} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check('permission_attestations_role', sql`${t.attesterRole} in ('owner', 'admin')`),
+    check(
+      'permission_attestations_reauth_window',
+      sql`${t.reauthenticatedAt} <= ${t.attestedAt}
+          and ${t.reauthenticatedAt} >= ${t.attestedAt} - interval '${sql.raw(String(ATTESTATION_REAUTH_MAX_MINUTES))} minutes'`,
+    ),
+  ],
+);
+
+/** Histórico de permissões por destino e finalidade (cadeia; vigente = não substituído). */
+export const communicationPermissions = appSchema.table(
+  'communication_permissions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    seq: bigint('seq', { mode: 'number' }).notNull().generatedAlwaysAsIdentity(),
+    contactChannelId: uuid('contact_channel_id').notNull(),
+    channel: text('channel').notNull(),
+    purpose: text('purpose').notNull(),
+    legalBasis: text('legal_basis'),
+    status: text('status').notNull(),
+    source: text('source').notNull(),
+    evidence: jsonb('evidence').notNull().default({}),
+    attestationId: uuid('attestation_id'),
+    importJobId: uuid('import_job_id'),
+    sourceRowNumber: integer('source_row_number'),
+    // FK com ON DELETE SET NULL (import_row_id): migração 0009.
+    importRowId: uuid('import_row_id'),
+    capturedAt: timestamp('captured_at', { withTimezone: true }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    revocationSource: text('revocation_source'),
+    recordedBy: uuid('recorded_by'),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+    supersedesId: uuid('supersedes_id'),
+  },
+  (t) => [
+    unique('communication_permissions_org_id').on(t.organizationId, t.id),
+    unique('communication_permissions_chain_key').on(
+      t.organizationId,
+      t.contactChannelId,
+      t.purpose,
+      t.id,
+    ),
+    // Um único registro raiz por destino e finalidade.
+    uniqueIndex('communication_permissions_one_root')
+      .on(t.organizationId, t.contactChannelId, t.purpose)
+      .where(sql`${t.supersedesId} is null`),
+    // No máximo um sucessor por registro.
+    uniqueIndex('communication_permissions_one_successor')
+      .on(t.organizationId, t.supersedesId)
+      .where(sql`${t.supersedesId} is not null`),
+    index('communication_permissions_chain_idx').on(
+      t.organizationId,
+      t.contactChannelId,
+      t.purpose,
+      t.seq,
+    ),
+    // Canal da permissão igual ao canal do destino; exclusão do destino leva o histórico (P8).
+    foreignKey({
+      name: 'communication_permissions_channel_fk',
+      columns: [t.organizationId, t.contactChannelId, t.channel],
+      foreignColumns: [contactChannels.organizationId, contactChannels.id, contactChannels.channel],
+    }).onDelete('cascade'),
+    // Substituto na mesma organização, mesmo destino e mesma finalidade (refinamento A).
+    foreignKey({
+      name: 'communication_permissions_supersedes_fk',
+      columns: [t.organizationId, t.contactChannelId, t.purpose, t.supersedesId],
+      foreignColumns: [t.organizationId, t.contactChannelId, t.purpose, t.id],
+    }),
+    foreignKey({
+      name: 'communication_permissions_attestation_fk',
+      columns: [t.organizationId, t.attestationId],
+      foreignColumns: [permissionAttestations.organizationId, permissionAttestations.id],
+    }),
+    foreignKey({
+      name: 'communication_permissions_job_fk',
+      columns: [t.organizationId, t.importJobId],
+      foreignColumns: [importJobs.organizationId, importJobs.id],
+    }),
+    check('communication_permissions_no_self', sql`${t.supersedesId} <> ${t.id}`),
+    check('communication_permissions_channel', sql`${t.channel} in (${list(CHANNELS)})`),
+    check('communication_permissions_purpose', sql`${t.purpose} in (${list(PURPOSES)})`),
+    check(
+      'communication_permissions_legal_basis',
+      sql`${t.legalBasis} is null or ${t.legalBasis} in (${list(LEGAL_BASES)})`,
+    ),
+    check('communication_permissions_status', sql`${t.status} in ('granted', 'revoked')`),
+    check('communication_permissions_source', sql`${t.source} in (${list(PERMISSION_SOURCES)})`),
+    check(
+      'communication_permissions_granted',
+      sql`${t.status} <> 'granted' or (
+            ${t.legalBasis} is not null
+            and ${t.evidence} not in ('{}'::jsonb, '[]'::jsonb, 'null'::jsonb)
+            and ${t.capturedAt} is not null
+            and ${t.capturedAt} <= ${t.recordedAt}
+            and ${t.revocationSource} is null)`,
+    ),
+    check(
+      'communication_permissions_revoked',
+      sql`${t.status} <> 'revoked' or ${hasText(t.revocationSource)}`,
+    ),
+    // Mensagem recebida não autoriza campanha: só autorização explícita da mesma finalidade.
+    // coalesce: em CHECK, resultado NULL aceita a linha; campo ausente precisa dar falso.
+    check(
+      'communication_permissions_whatsapp_inbound',
+      sql`${t.source} <> 'whatsapp_inbound' or ${t.status} = 'revoked' or (
+            coalesce(${t.evidence} ->> 'kind', '') = 'explicit_opt_in'
+            and coalesce(${t.evidence} ->> 'provider_message_id', '') <> ''
+            and coalesce(${t.evidence} ->> 'purpose', '') = ${t.purpose})`,
+    ),
+    check(
+      'communication_permissions_expires',
+      sql`${t.expiresAt} is null or ${t.capturedAt} is null or ${t.expiresAt} > ${t.capturedAt}`,
+    ),
+    check(
+      'communication_permissions_row_origin',
+      sql`${t.sourceRowNumber} is null or (${t.sourceRowNumber} >= 1 and ${t.importJobId} is not null)`,
+    ),
+  ],
+);
+
+/** Supressões imutáveis por identificador (HMAC do PR 2.7), alcance e cadeia revisada. */
+export const suppressionEntries = appSchema.table(
+  'suppression_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    channel: text('channel').notNull(),
+    purpose: text('purpose').notNull(),
+    valueKind: text('value_kind').notNull(),
+    valueHmac: bytea('value_hmac').notNull(),
+    keyVersion: text('key_version').notNull(),
+    effect: text('effect').notNull().default('block'),
+    reason: text('reason').notNull(),
+    scopeJustification: text('scope_justification'),
+    pendingReview: boolean('pending_review').notNull().default(false),
+    reviewedBy: uuid('reviewed_by'),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    reviewJustification: text('review_justification'),
+    supersedesId: uuid('supersedes_id'),
+    supersedesPendingReview: boolean('supersedes_pending_review'),
+    // Só têm valor em `release`: base da FK de igualdade exata de alcance (refinamento B).
+    releaseTargetId: uuid('release_target_id').generatedAlwaysAs(
+      sql`case when effect = 'release' then supersedes_id end`,
+    ),
+    releaseTargetEffect: text('release_target_effect').generatedAlwaysAs(
+      sql`case when effect = 'release' then 'block' end`,
+    ),
+    source: text('source').notNull(),
+    createdBy: uuid('created_by'),
+    retainUntil: timestamp('retain_until', { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('suppression_entries_org_id').on(t.organizationId, t.id),
+    unique('suppression_entries_identity_key').on(
+      t.organizationId,
+      t.id,
+      t.valueKind,
+      t.valueHmac,
+      t.keyVersion,
+      t.pendingReview,
+    ),
+    unique('suppression_entries_scope_key').on(
+      t.organizationId,
+      t.id,
+      t.channel,
+      t.purpose,
+      t.effect,
+    ),
+    uniqueIndex('suppression_entries_one_successor')
+      .on(t.organizationId, t.supersedesId)
+      .where(sql`${t.supersedesId} is not null`),
+    index('suppression_entries_lookup_idx').on(t.organizationId, t.valueHmac, t.keyVersion),
+    // Mesma organização, mesma identidade do valor e cópia verificada da revisão do original (C, N3).
+    foreignKey({
+      name: 'suppression_entries_supersedes_fk',
+      columns: [
+        t.organizationId,
+        t.supersedesId,
+        t.valueKind,
+        t.valueHmac,
+        t.keyVersion,
+        t.supersedesPendingReview,
+      ],
+      foreignColumns: [
+        t.organizationId,
+        t.id,
+        t.valueKind,
+        t.valueHmac,
+        t.keyVersion,
+        t.pendingReview,
+      ],
+    }),
+    // release: alvo `block` com channel e purpose exatamente iguais (sem release parcial).
+    foreignKey({
+      name: 'suppression_entries_release_scope_fk',
+      columns: [t.organizationId, t.releaseTargetId, t.channel, t.purpose, t.releaseTargetEffect],
+      foreignColumns: [t.organizationId, t.id, t.channel, t.purpose, t.effect],
+    }),
+    check('suppression_entries_no_self', sql`${t.supersedesId} <> ${t.id}`),
+    check('suppression_entries_channel', sql`${t.channel} in (${list(CHANNELS)}, 'all')`),
+    check('suppression_entries_purpose', sql`${t.purpose} in (${list(PURPOSES)}, 'all')`),
+    check('suppression_entries_value_kind', sql`${t.valueKind} in ('email', 'phone')`),
+    check(
+      'suppression_entries_kind_channel',
+      sql`${t.channel} = 'all' or (${t.channel} = 'email') = (${t.valueKind} = 'email')`,
+    ),
+    check('suppression_entries_hmac_len', sql`octet_length(${t.valueHmac}) = 32`),
+    check('suppression_entries_key_version', sql`${t.keyVersion} ~ '^v[0-9]+$'`),
+    check('suppression_entries_effect', sql`${t.effect} in ('block', 'release')`),
+    check('suppression_entries_reason', sql`${t.reason} in (${list(SUPPRESSION_REASONS)})`),
+    check('suppression_entries_source', hasText(t.source)),
+    check(
+      'suppression_entries_scope_justification',
+      sql`(${t.channel} <> 'all' and ${t.purpose} <> 'all') or ${hasText(t.scopeJustification)}`,
+    ),
+    check(
+      'suppression_entries_supersedes_review_flag',
+      sql`(${t.supersedesId} is null) = (${t.supersedesPendingReview} is null)`,
+    ),
+    // Toda substituição exige revisão registrada (estrutura; autenticidade é da aplicação, I6).
+    check(
+      'suppression_entries_review_required',
+      sql`${t.supersedesId} is null or (
+            ${t.reviewedBy} is not null
+            and ${t.reviewedAt} is not null
+            and ${t.reviewedAt} <= ${t.createdAt}
+            and ${hasText(t.reviewJustification)})`,
+    ),
+    check(
+      'suppression_entries_release_requires_target',
+      sql`${t.effect} <> 'release' or ${t.supersedesId} is not null`,
     ),
   ],
 );
