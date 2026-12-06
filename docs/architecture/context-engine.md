@@ -2,7 +2,7 @@
 
 > Status: **proposta aprovada**; v1 definida para a Etapa 2 ([`../development/etapa-2.md`](../development/etapa-2.md)) · Componente central do produto.
 
-> **v1 (Etapa 2, D9):** apenas as etapas determinísticas do pipeline (1, 2, 5, 6, 7, 8). A etapa 3 (extração de texto livre) usa a porta `LlmProvider` com `FakeLlm` nos testes; provedor real só no PR 2.10, após PD-08 e PD-15. Sem LLM, notas livres não geram fatos nem inferências.
+> **v1 (Etapa 2, D9):** apenas os passos determinísticos do pipeline (§3: passos 1, 2, 5, 6, 7 e 8). O passo 3 (extração de texto livre) usa a porta `LlmProvider` com `FakeLlm` nos testes; provedor real só no PR 2.10, após PD-08 e PD-15. Sem LLM, notas livres não geram fatos nem inferências.
 
 ## 1. Propósito
 
@@ -19,9 +19,9 @@ O Context Engine **não** decide se o contato pode ser abordado (isso é do `pol
 | 3 | Reconstruir a linha do tempo | Ordenação + agrupamento por oportunidade (determinístico) |
 | 4 | Identificar o estágio da negociação | Regras sobre campos estruturados; IA só para texto livre |
 | 5 | Identificar informações ausentes | Checklist determinístico → `unknowns` |
-| 6 | Avaliar suficiência e confiabilidade | Rubrica determinística (seção 5) |
-| 7 | Diferenciar fatos de inferências | Estrutura de dados separada (seção 4) |
-| 8 | Selecionar a estratégia de retomada | Tabela de decisão (seção 6) |
+| 6 | Avaliar suficiência e confiabilidade | Rubrica determinística (§5) |
+| 7 | Diferenciar fatos de inferências | Estrutura de dados separada (§4) |
+| 8 | Selecionar a estratégia de retomada | Tabela de decisão (§6) |
 | 9 | Contextual / parcial / neutra | Saída `strategy` |
 | 10 | Fornecer contexto ao agente executor | `ContextPackage` versionado |
 
@@ -41,9 +41,9 @@ flowchart TD
   I --> J[ContextPackage → context_snapshots]
 ```
 
-- Etapas 1, 2, 5 (quando há campos estruturados), 6, 7 e 8 são **determinísticas**.
-- Etapa 3 usa LLM **somente** sobre texto livre (notas de vendedor, corpo de e-mails, transcrições) e retorna itens com `evidence_event_ids` obrigatórios.
-- Etapa 4 descarta qualquer item extraído cujo evento de evidência não exista ou não contenha o trecho citado (verificação por substring/normalização). Itens descartados viram registro de qualidade, não fatos.
+- Os passos 1, 2, 5 (quando há campos estruturados), 6, 7 e 8 são **determinísticos**.
+- O passo 3 usa LLM **somente** sobre texto livre (notas de vendedor, corpo de e-mails, transcrições) e retorna itens com `evidence_event_ids` obrigatórios.
+- O passo 4 descarta qualquer item extraído cujo evento de evidência não exista ou não contenha o trecho citado (verificação por substring/normalização). Itens descartados viram registro de qualidade, não fatos.
 - Se o LLM falhar ou estiver indisponível, o engine segue apenas com fatos estruturados — no pior caso, cai para `neutral`. **O engine nunca bloqueia por falha de IA.**
 
 ## 4. Contrato de saída — `ContextPackage`
@@ -57,8 +57,8 @@ type ContextPackage = {
   facts: Fact[];
   inferences: Inference[];
   unknowns: Unknown[];
-  stage: NegotiationStage;          // ver 4.1
-  interruption: InterruptionType;   // ver 4.1
+  stage: NegotiationStage;          // §4.1
+  interruption: InterruptionType;   // §4.1
   sufficiency: { level: "sufficient" | "partial" | "insufficient"; score: number; breakdown: Record<string, number> };
   strategy: "contextual" | "partial_contextual" | "neutral";
   strategyReason: string;           // gerado por regra, legível
@@ -80,7 +80,7 @@ type Inference = {
   rationale: string;
   evidenceEventIds: string[];
   confidence: number;               // 0..1
-  usableInMessage: boolean;         // decidido por regra (ver 7)
+  usableInMessage: boolean;         // decidido por regra (§7)
 };
 
 type Unknown = { field: string; impact: "high" | "medium" | "low" };
