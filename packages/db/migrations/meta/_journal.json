@@ -43,6 +43,20 @@
       "when": 1796514629207,
       "tag": "0005_audit_user_actor_app_only",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796525431135,
+      "tag": "0006_etapa2_import_canonical_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796525435838,
+      "tag": "0007_etapa2_rls_grants_set_null_fks",
+      "breakpoints": true
     }
   ]
 }
