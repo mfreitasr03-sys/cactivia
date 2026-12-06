@@ -1,6 +1,8 @@
 # Context Engine — especificação
 
-> Status: **proposta para aprovação** · Componente central do produto.
+> Status: **proposta aprovada**; v1 definida para a Etapa 2 ([`../development/etapa-2.md`](../development/etapa-2.md)) · Componente central do produto.
+
+> **v1 (Etapa 2, D9):** apenas as etapas determinísticas do pipeline (1, 2, 5, 6, 7, 8). A etapa 3 (extração de texto livre) usa a porta `LlmProvider` com `FakeLlm` nos testes; provedor real só no PR 2.10, após PD-08 e PD-15. Sem LLM, notas livres não geram fatos nem inferências.
 
 ## 1. Propósito
 
@@ -125,7 +127,7 @@ Os pesos ficam em configuração versionada (`engineVersion`), para que mudança
 | `insufficient` | `neutral` | Modelo neutro aprovado + variáveis simples (`nome`, `empresa`) |
 
 Regras adicionais (sobrepõem a tabela):
-- Fatos sensíveis (reclamação, disputa, cobrança, cancelamento por insatisfação) → no máximo `partial_contextual` e sinalização para revisão humana, mesmo em Nível 2/3. **[PENDENTE: lista de sensíveis]**
+- Dados sensíveis (lista provisória em `etapa-2.md` §8: reclamação, disputa, cobrança, cancelamento por insatisfação, saúde, colunas marcadas) → no máximo `partial_contextual`, revisão humana obrigatória, mesmo em Nível 2/3. Eventos sensíveis **não** geram inferências, **não** entram na prioridade nem em prompts; podem aparecer como fato apenas na tela, com aviso (D13).
 - Sem modelo neutro aprovado para o canal → candidato não pode seguir na estratégia `neutral`; fica bloqueado com motivo `missing_neutral_template`.
 - A campanha pode forçar `neutral` para todos (modo conservador).
 
@@ -162,7 +164,23 @@ O resultado fica em `message_drafts.claims_check` e é visível na tela de aprov
   - taxa de reprovação no *claim check*.
 - Rodado em CI quando arquivos de `context/` ou prompts mudam.
 
-## 10. Interfaces
+## 10. Priorização v1 (Etapa 2, D10)
+
+Calculada em `recovery` sobre o `ContextPackage` e a elegibilidade; determinística, versionada (`priority@1`) e reproduzível (mesma entrada → mesma ordem, desempate por id).
+
+| Fator (pesos a calibrar) | Origem |
+|---|---|
+| Recência da última interação (faixas) | Fato `last_interaction` |
+| Estágio alcançado (proposta > negociação > contato) | `stage` / `interruption` |
+| Valor da oportunidade relativo à base da organização | `deals.amount` |
+| Cliente: tempo desde a última compra | Fato `purchase` |
+| Suficiência do contexto | `sufficiency.level` |
+
+- Só candidatos **elegíveis** recebem prioridade; bloqueados ficam sem nota e com motivo.
+- Cada candidato guarda os fatores e seus pontos (`priority_factors`), exibidos na tela.
+- Dados sensíveis e inferências nunca entram no cálculo. IA, quando existir, entra como fator de peso limitado e nunca altera elegibilidade.
+
+## 11. Interfaces
 
 ```ts
 interface ContextEngine {
