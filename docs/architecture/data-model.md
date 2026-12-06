@@ -51,25 +51,27 @@ erDiagram
 
 ## 2. Entrada de dados
 
+> Implementado no PR 2.2 (migrações 0006 e 0007). Toda relação entre registros da organização usa **FK composta** `(organization_id, x_id) → (organization_id, id)`: a verificação de FK ignora a RLS, e a FK simples permitiria apontar para outra organização. Sem `DELETE` para os papéis de execução nesta etapa.
+
 | Tabela | Campos principais | Observações |
 |---|---|---|
-| `data_sources` | `type` (`csv`, `hubspot`, `rd_station`…), `name`, `config`, `mode` | CSV no MVP |
-| `mapping_profiles` | `data_source_id`, `entity_type`, `column_map jsonb` | Mapeamento reutilizável |
-| `import_jobs` | `data_source_id`, `kind` (`contacts`/`activities`, D2), `mapping_profile_id`, `file_sha256`, `byte_size`, `row_count`, `reference_date` (data de referência da base, opcional), `status`, `stats jsonb`, `created_by`, `completed_at` | `file_sha256` avisa reimportação; não impede (a idempotência está nas chaves) |
-| `import_files` | `import_job_id`, `part_number`, `content bytea`, `byte_size` | Arquivo em partes, privado à organização; expurgo 30 dias após conclusão (D3, provisório até PD-13) |
-| `import_rows` | `import_job_id`, `row_number`, `raw jsonb`, `normalized jsonb`, `status` (`pending`/`committed`/`skipped`/`invalid`/`conflict`/`duplicate_in_file`), `errors jsonb`, `entity_refs jsonb` | Único (`import_job_id`, `row_number`). Transição `pending → committed` na mesma transação do efeito. Mesmo prazo de expurgo |
-| `external_refs` | `source`, `external_id`, `entity_type`, `entity_id` | Único (`organization_id`, `source`, `entity_type`, `external_id`) → idempotência |
+| `data_sources` | `type` (`csv`; outros com os conectores), `name`, `config`, `created_by` | Único (`organization_id`, `name`). `created_by` = usuário da transação, só pela web. `mode` fica para quando houver sincronização |
+| `mapping_profiles` | `data_source_id`, `kind` (`contacts`/`activities`, D2), `name`, `column_map jsonb` | Mapeamento reutilizável. Regra explícita de moeda padrão, quando houver, fica no mapeamento |
+| `import_jobs` | `data_source_id`, `kind`, `mapping_profile_id`, `file_sha256`, `byte_size`, `row_count`, `reference_date` (data de referência da base, opcional), `status` (`uploading`/`queued`/`processing`/`completed`/`failed`/`canceled`), `stats jsonb`, `created_by`, `completed_at` | `file_sha256` obrigatório a partir de `queued`; avisa reimportação, não impede (a idempotência está nas chaves). Permanente, sem dados pessoais. `created_by` = usuário da transação, só pela web |
+| `import_files` | `import_job_id`, `part_number`, `content bytea`, `byte_size` | Arquivo em partes, privado à organização. **Cada parte ≤ 4 MiB** (`octet_length(content) = byte_size`); o limite do arquivo inteiro (D3) é da aplicação. Expurgo 30 dias após conclusão (provisório até PD-13) |
+| `import_rows` | `import_job_id`, `row_number`, `raw jsonb`, `normalized jsonb`, `status` (`pending`/`committed`/`skipped`/`invalid`/`conflict`/`duplicate_in_file`), `errors jsonb`, `contact_id`, `company_id`, `deal_id` | Único (`import_job_id`, `row_number`). Transição `pending → committed` na mesma transação do efeito. Referências às entidades com `ON DELETE SET NULL (coluna)`. Mesmo prazo de expurgo |
+| `external_refs` | `data_source_id`, `entity_type` (`contact`/`company`/`deal`), `external_id`, `contact_id`, `company_id`, `deal_id` | Único (`organization_id`, `data_source_id`, `entity_type`, `external_id`) → idempotência; ids iguais em fontes diferentes não colidem. Exatamente uma entidade, coerente com `entity_type` |
 
 ## 3. Registros canônicos
 
 | Tabela | Campos principais | Observações |
 |---|---|---|
-| `companies` | `name`, `document` (CNPJ, opcional), `segment`, `raw` | |
+| `companies` | `name`, `name_normalized`, `document` (CNPJ, 14 dígitos, opcional), `segment`, `raw` | Único (`organization_id`, `document`) quando houver CNPJ. Por nome só índice: homônimos com CNPJ diferente coexistem; o casamento por nome (D4) é da aplicação |
 | `contacts` | `full_name`, `first_name`, `company_id`, `universe` (`customer`/`lead`), `lifecycle_stage`, `owner_name`, `last_interaction_at`, `has_sensitive_data`, `raw` | `universe` pode ser derivado. `has_sensitive_data` (D13) exige revisão humana antes de abordagem |
-| `contact_channels` | `contact_id`, `channel` (`email`/`whatsapp`/`phone`), `value_normalized`, `is_valid` | Único (`organization_id`, `channel`, `value_normalized`). Permissões ficam em `communication_permissions` |
-| `deals` | `contact_id`, `company_id`, `title`, `stage`, `status` (`open`/`won`/`lost`), `amount`, `currency`, `product_names text[]`, `loss_reason_raw`, `loss_reason_code`, `opened_at`, `closed_at`, `raw` | Oportunidades históricas. Produtos como texto na Etapa 2; tabelas `products`/`deal_products` ficam para quando houver catálogo |
-| `timeline_events` | `contact_id`, `deal_id`, `type` (`call`, `email`, `message`, `meeting`, `proposal`, `note`, `stage_change`, `purchase`…), `direction`, `occurred_at`, `occurred_at_assumed_tz`, `author`, `summary`, `body`, `sensitivity` (`normal`/`sensitive`), `source`, `source_ref`, `import_row_id`, `dedup_key`, `raw` | **Fatos**. Imutáveis (correções geram novo evento). Único (`organization_id`, `dedup_key`): (fonte, referência) ou hash de (contato, tipo, data, conteúdo normalizado) |
-| `field_observations` | `entity_type`, `entity_id`, `field`, `value jsonb`, `source`, `import_row_id`, `observed_at` (data de referência na origem), `assumptions jsonb` (fuso, DDI), `applied` (bool), `recorded_at` | Só inserção. Histórico de cada valor recebido (D5): o canônico só muda se `observed_at` ≥ a do valor atual; sem data não substitui valor com data. Removidas na exclusão do contato |
+| `contact_channels` | `contact_id`, `channel` (`email`/`whatsapp`/`phone`), `value_normalized`, `is_valid` | Único (`organization_id`, `channel`, `value_normalized`). E-mail em minúsculas; telefone/WhatsApp em E.164. Permissões ficam em `communication_permissions` |
+| `deals` | `contact_id`, `company_id`, `title`, `stage`, `status` (`open`/`won`/`lost`, opcional), `amount numeric(14,2)`, `currency` (ISO 4217), `product_names text[]`, `loss_reason_raw`, `loss_reason_code`, `opened_at`, `closed_at`, `raw` | Contato e empresa opcionais, ao menos um. Valor exige moeda explícita: o banco não assume BRL; padrão só por regra explícita do mapeamento, registrada em `field_observations.assumptions`. Relações com `NO ACTION`: o PR 2.7 define exclusão/anonimização sem apagar negócio em cascata. Produtos como texto na Etapa 2 |
+| `timeline_events` | `contact_id` (obrigatório), `deal_id`, `type` (`call`, `email`, `message`, `meeting`, `proposal`, `note`, `stage_change`, `purchase`, `other`), `direction` (`inbound`/`outbound`, opcional), `occurred_at`, `occurred_at_assumed_tz`, `author`, `summary`, `body`, `sensitivity` (`normal`/`sensitive`), `source`, `source_ref`, `import_job_id`, `source_row_number`, `import_row_id`, `dedup_key`, `raw` | **Fatos**. Somente inserção (privilégios e políticas). Único (`organization_id`, `dedup_key`). `import_job_id` + `source_row_number` são a origem permanente; `import_row_id` vira nulo no expurgo do staging, sem manter dados da linha |
+| `field_observations` | `contact_id` \| `company_id` \| `deal_id` (exatamente um), `field`, `value jsonb`, `source`, `import_job_id`, `source_row_number`, `import_row_id`, `observed_at` (data de referência na origem), `assumptions jsonb` (fuso, DDI, moeda), `applied` (bool), `recorded_at` | Somente inserção. Histórico de cada valor recebido (D5): o canônico só muda se `observed_at` ≥ a do valor atual; sem data não substitui valor com data. Origem permanente como em `timeline_events`. Removidas em cascata com a entidade |
 
 ## 4. Recuperação e contexto
 
