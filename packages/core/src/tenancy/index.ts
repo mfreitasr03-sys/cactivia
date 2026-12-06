@@ -15,4 +15,4 @@ export {
   hashInvitationToken,
   INVITATION_TTL_MS,
 } from './invitations';
-export { changeMemberRole, removeMember } from './members';
+export { changeMemberRole, listMembers, removeMember, type MemberSummary } from './members';

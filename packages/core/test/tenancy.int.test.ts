@@ -16,6 +16,7 @@ import {
   createOrganization,
   hashInvitationToken,
   INVITATION_TTL_MS,
+  listMembers,
   removeMember,
   TenancyError,
   type AuthenticatedUser,
@@ -536,5 +537,29 @@ describe('concorrência do último owner', () => {
       const reader = results[1]!.status === 'fulfilled' ? a : b;
       expect(await activeOwners(org, reader)).toBe(1);
     }
+  });
+});
+
+describe('listagem de membros', () => {
+  it('todos os papéis ativos veem a lista, com o próprio papel', async () => {
+    const { org, owner } = await newOrg();
+    for (const role of ['admin', 'operator', 'sales', 'viewer'] as const) {
+      const m = await addMember(org, owner, role);
+      const r = await listMembers(db, m, { organizationId: org });
+      expect(r.viewerRole).toBe(role);
+      expect(r.members.map((x) => x.userId)).toContain(owner.id);
+      expect(r.members[0]).toMatchObject({ userId: owner.id, role: 'owner', status: 'active' });
+    }
+  });
+
+  it('não membro e membro de outra organização não listam', async () => {
+    const a = await newOrg();
+    const b = await newOrg();
+    await expect(listMembers(db, newUser(), { organizationId: a.org })).rejects.toBeInstanceOf(
+      MembershipError,
+    );
+    await expect(listMembers(db, b.owner, { organizationId: a.org })).rejects.toBeInstanceOf(
+      MembershipError,
+    );
   });
 });

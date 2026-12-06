@@ -10,11 +10,11 @@ import {
 
 // Tabela esperada explícita (não derivada da implementação).
 const EXPECTED_CAN: Record<MemberRole, TenancyAction[]> = {
-  owner: ['member.invite', 'member.change_role', 'member.remove'],
-  admin: ['member.invite', 'member.change_role', 'member.remove'],
-  operator: [],
-  sales: [],
-  viewer: [],
+  owner: ['member.list', 'member.invite', 'member.change_role', 'member.remove'],
+  admin: ['member.list', 'member.invite', 'member.change_role', 'member.remove'],
+  operator: ['member.list'],
+  sales: ['member.list'],
+  viewer: ['member.list'],
 };
 const EXPECTED_ASSIGN: Record<MemberRole, MemberRole[]> = {
   owner: ['owner', 'admin', 'operator', 'sales', 'viewer'],

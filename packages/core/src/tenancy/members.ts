@@ -31,6 +31,46 @@ async function lockTarget(tx: Tx, organizationId: string, userId: string) {
   return target;
 }
 
+export interface MemberSummary {
+  userId: string;
+  email: string;
+  role: MemberRole;
+  status: 'active' | 'suspended';
+  joinedAt: string;
+}
+
+/** Lista os membros da organização (todos os membros ativos podem ver). */
+export async function listMembers(
+  db: Database,
+  actor: AuthenticatedUser,
+  input: { organizationId: string },
+): Promise<{ viewerRole: MemberRole; members: MemberSummary[] }> {
+  const user = normalizeUser(actor);
+  const { organizationId } = parse(z.object({ organizationId: z.uuid() }), input);
+  return withMember(db, { organizationId, userId: user.id }, async (tx, m) => {
+    if (!can(m.role, 'member.list')) throw new TenancyError('forbidden');
+    const r = await tx.execute<{
+      user_id: string;
+      email: string;
+      role: MemberRole;
+      status: 'active' | 'suspended';
+      created_at: Date | string;
+    }>(sql`select user_id, email, role, status, created_at from app.memberships
+           where organization_id = ${organizationId}
+           order by case role when 'owner' then 0 when 'admin' then 1 else 2 end, email`);
+    return {
+      viewerRole: m.role,
+      members: r.rows.map((x) => ({
+        userId: x.user_id,
+        email: x.email,
+        role: x.role,
+        status: x.status,
+        joinedAt: new Date(x.created_at).toISOString(),
+      })),
+    };
+  });
+}
+
 const changeRoleInput = z.object({
   organizationId: z.uuid(),
   targetUserId: z.uuid(),
