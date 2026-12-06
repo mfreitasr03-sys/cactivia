@@ -45,3 +45,13 @@ describe('proxy de renovação', () => {
     expect(res.headers.get('cache-control')).toBe('private, no-store');
   });
 });
+
+describe('páginas privadas', () => {
+  it('conteúdo por usuário/organização nunca em cache compartilhado', async () => {
+    const { isPrivatePage } = await import('../lib/supabase/proxy');
+    for (const p of ['/', '/organizacoes', '/conta', '/convite', '/o/x', '/o/x/membros']) {
+      expect(isPrivatePage(p)).toBe(true);
+    }
+    for (const p of ['/entrar', '/cadastro', '/api/health']) expect(isPrivatePage(p)).toBe(false);
+  });
+});
