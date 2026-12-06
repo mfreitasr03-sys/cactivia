@@ -9,6 +9,8 @@ export const WITH_TENANT_ALLOWED = [
   'packages/db/test/**', // testes de isolamento e RLS
   'apps/worker/src/**', // worker: processos de sistema, sem usuário
   'apps/worker/test/**', // testes do worker
+  'packages/core/src/tenancy/organizations.ts', // criação: ainda não existe membership
+  'packages/core/src/tenancy/invitations.ts', // aceite: o usuário ainda não é membro
 ];
 
 export default tseslint.config(
