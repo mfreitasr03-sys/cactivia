@@ -15,6 +15,7 @@
     "@retorna/db": "workspace:*",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
+    "drizzle-orm": "^0.45.4",
     "next": "^16.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

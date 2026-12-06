@@ -10,7 +10,7 @@ export const TEST_ENV = {
   AUTH_REQUIRE_MFA_FOR_ADMINS: 'false',
 };
 
-export function useTestEnv(overrides: Partial<typeof TEST_ENV> = {}) {
+export function useTestEnv(overrides: Partial<Record<keyof typeof TEST_ENV, string>> = {}) {
   Object.assign(process.env, TEST_ENV, overrides);
   resetEnvForTests();
 }
