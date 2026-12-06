@@ -152,7 +152,7 @@ Regras:
 
 ### 4.3 Dados sensíveis (Etapa 2, D13)
 
-- Dois níveis em [`etapa-2.md`](../development/etapa-2.md) §8 (configuração versionada, validação jurídica pendente): **dado pessoal sensível** (categorias especiais da LGPD, inclusive saúde) nunca é mapeado — coluna mapeada ou marcada é recusada, não mapeada é descartada; **informação comercial restrita** só entra marcada como restrita. A classificação explícita no mapeamento é o mecanismo principal; as listas de termos de cabeçalho são proteção adicional.
+- Dois níveis em [`etapa-2.md`](../development/etapa-2.md) §8, por coluna (configuração versionada, validação jurídica pendente): **dado pessoal sensível** (categorias especiais da LGPD, inclusive saúde) não pode ser mapeado — coluna não mapeada é descartada, e cabeçalho com termo de categoria especial mapeado ou marcado é recusado; **informação comercial restrita** só entra classificada explicitamente como restrita no mapeamento, e cabeçalho com termo restrito exige essa classificação. As listas de termos são proteção adicional; o conteúdo das células não é inspecionado, então coluna de categoria especial com cabeçalho neutro depende da classificação feita pelo cliente.
 - Minimização: só entram se a coluna for mapeada e marcada. Eventos ficam com `sensitivity = sensitive`; o contato com `has_sensitive_data`.
 - Uso restrito: **não** alimentam inferências nem prioridade; estratégia máxima `partial_contextual`; revisão humana obrigatória antes de qualquer abordagem; exibidos com aviso.
 - Não vão a prompts de LLM (quando houver, PR 2.10).

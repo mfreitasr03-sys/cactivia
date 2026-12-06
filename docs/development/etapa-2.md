@@ -111,10 +111,17 @@ Worker (withTenant, ator sistema)
 
 Dois níveis, distintos (A9, PR 2.4):
 
-- **Dado pessoal sensível** — categorias especiais da LGPD (art. 5º, II): origem racial ou étnica, convicção religiosa, opinião política, filiação a sindicato ou organização de caráter religioso, filosófico ou político, **saúde**, vida sexual, dado genético ou biométrico. **Não** são mapeados: coluna mapeada ou marcada é recusada no mapeamento; coluna não mapeada é descartada e listada no diagnóstico. "Dados de saúde", antes citados na lista abaixo, pertencem a este nível.
-- **Informação comercial restrita (D13)** — reclamação formal, disputa ou litígio, cobrança e inadimplência, cancelamento por insatisfação, e qualquer coluna marcada como restrita no mapeamento. Só entram marcadas como restritas, ficam separadas dos dados do contato e **não** alimentam inferência, priorização nem prompts; o contato recebe `has_sensitive_data` e exige revisão humana.
+- **Dado pessoal sensível** — categorias especiais da LGPD (art. 5º, II): origem racial ou étnica, convicção religiosa, opinião política, filiação a sindicato ou organização de caráter religioso, filosófico ou político, **saúde**, vida sexual, dado genético ou biométrico. **Não podem ser mapeados.** "Dados de saúde", antes citados na lista de restritos, pertencem a este nível.
+- **Informação comercial restrita (D13)** — reclamação formal, disputa ou litígio, cobrança e inadimplência, cancelamento por insatisfação, e qualquer coluna marcada como restrita no mapeamento. Só entram **classificadas explicitamente** como restritas (`restricted` no mapeamento), ficam separadas dos dados do contato e **não** alimentam inferência, priorização nem prompts; o contato recebe `has_sensitive_data` e exige revisão humana.
 
-O mecanismo principal é a classificação explícita no mapeamento. As listas de termos de cabeçalho são proteção adicional (palavra inteira, sem acentos): termo de categoria especial bloqueia; termo restrito exige a marcação. As listas são configuração versionada e precisam de validação jurídica antes de produção.
+Como o PR 2.4 aplica cada nível (classificação por **coluna**; o conteúdo das células não é inspecionado):
+
+| Nível | Mecanismo principal | Proteção adicional (termos de cabeçalho, palavra inteira, sem acentos) |
+|---|---|---|
+| Informação restrita | Marcação explícita em `restricted`, válida para qualquer coluna | Cabeçalho com termo restrito mapeado como campo comum → erro estrutural até a marcação |
+| Dado pessoal sensível | O cliente não mapeia nem marca a coluna; coluna não mapeada é descartada (minimização) | Cabeçalho com termo de categoria especial mapeado ou marcado → erro estrutural |
+
+**Limitação:** coluna de categoria especial com cabeçalho neutro (ex.: "Observações") não é detectada pelo PR 2.4; nesse caso a proteção depende da classificação feita pelo cliente no mapeamento. As listas de termos são configuração versionada e precisam de validação jurídica antes de produção.
 
 ## 9. Limites e dependências provisórias
 
@@ -266,17 +273,17 @@ Lógica pura no módulo `ingestion`: sem banco, filas, rotas, telas, migrações
 | A6 | Contatos: pelo menos uma chave de identidade válida (id externo, e-mail ou telefone). Atividades: chave do contato e data |
 | A7 | Tipo de atividade sem correspondência → `other`, com o valor original |
 | A8 | Sugestão de mapeamento por sinônimos (pt/en); não sugere colunas restritas nem de categoria especial |
-| A9 | Dois níveis (§8): categoria especial recusada; restrita só marcada, separada e fora de inferência, priorização e prompts. Lista de termos é proteção adicional |
+| A9 | Dois níveis (§8), por coluna: dado pessoal sensível não pode ser mapeado (cabeçalho com termo de categoria especial é recusado); informação restrita só entra marcada, separada e fora de inferência, priorização e prompts. Lista de termos é proteção adicional; conteúdo não é inspecionado |
 | A10 | Diagnóstico do material como função pura (exibição no PR 2.6): preenchimento por campo, campos ausentes, colunas descartadas, problemas, suposições, período das datas e limitações (ex.: sem evidência de permissão → contatos sem permissão) |
 | A11 | Nome de empresa: sem acentos, minúsculas, pontuação e espaços colapsados; sufixos mantidos |
 | A12 | E-mail inválido com outra chave válida: linha válida, e-mail descartado com erro de campo |
 | A13 | Sem aborto por percentual de linhas inválidas; só erros estruturais interrompem |
-| A14 | 200 colunas; 10 mil caracteres por campo; **64 KB por registro CSV lógico** (campos + separadores, incluindo quebras de linha entre aspas), como erro da linha; teto de memória de 1 MiB por registro, acima do qual a leitura é interrompida |
+| A14 | 200 colunas; 10 mil caracteres por campo; **64 KB por registro CSV lógico**, medidos em bytes UTF-8 do conteúdo decodificado (campos, inclusive quebras de linha entre aspas, + um byte por separador; sem aspas nem a quebra final), como erro da linha. Corte de proteção do leitor (`max_record_size` do csv-parse, 1.048.576): soma dos campos concluídos em caracteres + campo em leitura em bytes, sem separadores nem aspas; acima dele a leitura inteira é interrompida. **Não é garantia de memória**: o consumo depende também dos buffers de decodificação e do fluxo |
 
 ### 11.3 Regras
 
 - **Minimização:** o original guardado (`raw`) contém só colunas mapeadas ou marcadas como restritas, com o valor exatamente como veio (só decodificado).
-- **Erros:** estruturais (`IngestionError`) interrompem a importação — arquivo vazio, cabeçalho vazio ou duplicado, colunas acima do limite, separador ambíguo ou não detectado, aspas não fechadas, registro acima do teto, mais de 100 mil linhas, mapeamento inválido, coluna inexistente, coluna em dois campos, chave de identidade ou data não mapeada, universo sem coluna nem regra explícita, categoria especial mapeada, coluna restrita não classificada, fuso inválido. Erros de linha invalidam só a linha; erros de campo descartam só o valor.
+- **Erros:** estruturais (`IngestionError`) interrompem a importação — arquivo vazio, cabeçalho vazio ou duplicado, colunas acima do limite, separador ambíguo ou não detectado, aspas não fechadas, registro acima do corte de proteção do leitor, mais de 100 mil linhas, mapeamento inválido, coluna inexistente, coluna em dois campos, chave de identidade ou data não mapeada, universo sem coluna nem regra explícita, categoria especial mapeada, coluna restrita não classificada, fuso inválido. Erros de linha invalidam só a linha; erros de campo descartam só o valor.
 - **Moeda (C3):** coluna de moeda, símbolo no valor (`R$`, `US$`, `€`) ou regra explícita do mapeamento, registrada como suposição. Sem moeda, o valor é descartado com erro de campo.
 - **Dicionários:** universo, status do negócio, tipo e direção da atividade, finalidade e base legal têm valores padrão (pt/en) ampliáveis no mapeamento. Status sem correspondência fica nulo (nunca `open`); direção só quando informada.
 - **Evidência de permissão:** só normalizada; nada no PR 2.4 concede permissão. Incompleta → descartada com aviso.
