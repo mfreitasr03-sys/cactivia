@@ -12,6 +12,9 @@ import {
 import { comparisonKey } from './normalize/text';
 import { IngestionError, type ImportKind } from './types';
 
+export const COLUMN_CLASSES = ['standard', 'restricted', 'sensitive', 'ignored'] as const;
+export type ColumnClass = (typeof COLUMN_CLASSES)[number];
+
 const EVENT_TYPES = [
   'call',
   'email',
@@ -28,10 +31,19 @@ const EVENT_TYPES = [
 export const columnMapSchema = z
   .object({
     version: z.literal(1),
-    /** campo canônico → nome exato da coluna no arquivo */
+    /** campo canônico → nome exato da coluna no arquivo (só colunas `standard`) */
     fields: z.record(z.string(), z.string().min(1)),
-    /** colunas classificadas explicitamente como informação comercial restrita (D13) */
-    restricted: z.array(z.string().min(1)).default([]),
+    /**
+     * A9: classificação explícita e confirmada de **todas** as colunas do arquivo.
+     * standard: mapeada para campo canônico · restricted: informação comercial restrita
+     * (D13) · sensitive: dado pessoal sensível (rejeita a importação) · ignored: descartada.
+     */
+    columns: z.record(z.string(), z.enum(COLUMN_CLASSES)),
+    /**
+     * B2: justificativa obrigatória para classificar como `ignored` uma coluna com alerta
+     * de cabeçalho sensível. Auditável (vai no mapeamento declarado); nunca contém valores.
+     */
+    alertJustifications: z.record(z.string(), z.string().trim().min(10).max(1000)).default({}),
     options: z
       .object({
         encoding: z.enum(['utf-8', 'windows-1252', 'utf-16le', 'utf-16be']).optional(),
@@ -73,12 +85,15 @@ export interface ResolvedMapping {
   kind: ImportKind;
   /** campo canônico → índice da coluna */
   fieldColumn: Map<string, string>;
+  /** Colunas `restricted` (D13). */
   restricted: string[];
   options: ParsedMap['options'];
-  /** Colunas fora do mapeamento: não são armazenadas (minimização). */
-  unmappedColumns: string[];
-  /** Colunas de categoria especial presentes e descartadas (não mapeadas). */
-  droppedSpecialColumns: string[];
+  /** Colunas `ignored`: nunca alimentam candidato, original, restritos nem contagens. */
+  ignoredColumns: string[];
+  /** Alertas de cabeçalho (proteção adicional), sem valores de células. */
+  alerts: { sensitive: string[]; restricted: string[] };
+  /** Justificativas de colunas com alerta sensível classificadas como `ignored` (B2). */
+  alertJustifications: Record<string, string>;
   /** dicionários efetivos (padrão + mapeamento), com chaves por `comparisonKey` */
   valueMaps: Record<ValueMapName, Map<string, string>>;
 }
@@ -101,30 +116,56 @@ export function resolveMapping(
   const map = parsed.data;
   const allowed = new Set(FIELDS[kind]);
   const headerSet = new Set(headers);
-  const used = new Map<string, string>();
+  const cls = map.columns;
 
+  // Todas as colunas classificadas; nada presumido.
+  const unknown = Object.keys(cls).filter((c) => !headerSet.has(c));
+  if (unknown.length) throw new IngestionError('unknown_column', { columns: unknown });
+  const unclassified = headers.filter((h) => !(h in cls));
+  if (unclassified.length)
+    throw new IngestionError('column_unclassified', { columns: unclassified });
+
+  // `sensitive` rejeita a importação, mapeada ou não.
+  const sensitive = headers.filter((h) => cls[h] === 'sensitive');
+  if (sensitive.length)
+    throw new IngestionError('sensitive_column_declared', { columns: sensitive });
+
+  const fieldOf = new Map<string, string>();
   for (const [field, column] of Object.entries(map.fields)) {
     if (!allowed.has(field)) throw new IngestionError('unknown_field', { field, kind });
     if (!headerSet.has(column)) throw new IngestionError('missing_column', { field, column });
-    if (used.has(column)) throw new IngestionError('column_mapped_twice', { column });
-    used.set(column, field);
-  }
-  for (const column of map.restricted) {
-    if (!headerSet.has(column)) throw new IngestionError('missing_column', { column });
-    if (used.has(column)) throw new IngestionError('column_mapped_twice', { column });
-    used.set(column, '(restricted)');
-  }
-
-  // A9: categoria especial nunca é mapeada nem marcada.
-  for (const column of used.keys()) {
-    if (isSpecialCategoryHeader(column))
-      throw new IngestionError('special_category_column', { column });
-  }
-  // A9: coluna comercial restrita só entra classificada como restrita (D13).
-  for (const [column, field] of used) {
-    if (field !== '(restricted)' && isRestrictedHeader(column)) {
-      throw new IngestionError('restricted_column_unclassified', { column, field });
+    if (fieldOf.has(column)) throw new IngestionError('column_mapped_twice', { column });
+    if (cls[column] !== 'standard') {
+      throw new IngestionError('field_on_non_standard_column', {
+        field,
+        column,
+        class: cls[column],
+      });
     }
+    fieldOf.set(column, field);
+  }
+  const unmappedStandard = headers.filter((h) => cls[h] === 'standard' && !fieldOf.has(h));
+  if (unmappedStandard.length)
+    throw new IngestionError('standard_column_unmapped', { columns: unmappedStandard });
+
+  // B2 — alertas de cabeçalho (proteção adicional; o conteúdo não é inspecionado).
+  const alerts = { sensitive: headers.filter(isSpecialCategoryHeader), restricted: [] as string[] };
+  alerts.restricted = headers.filter((h) => !alerts.sensitive.includes(h) && isRestrictedHeader(h));
+  for (const column of alerts.sensitive) {
+    // Justificativa nunca converte coluna potencialmente sensível em `standard` ou `restricted`.
+    if (cls[column] !== 'ignored') {
+      throw new IngestionError('sensitive_alert_not_ignored', { column, class: cls[column] });
+    }
+    if (!map.alertJustifications[column]) {
+      throw new IngestionError('sensitive_alert_justification_required', { column });
+    }
+  }
+  const stray = Object.keys(map.alertJustifications).filter((c) => !alerts.sensitive.includes(c));
+  if (stray.length) throw new IngestionError('justification_without_alert', { columns: stray });
+  // Coluna com termo restrito não pode ser `standard` (D13): restrita ou ignorada.
+  for (const column of alerts.restricted) {
+    if (cls[column] === 'standard')
+      throw new IngestionError('restricted_column_unclassified', { column });
   }
 
   const has = (f: string) => f in map.fields;
@@ -147,39 +188,53 @@ export function resolveMapping(
     valueMaps[name] = m;
   }
 
-  const unmapped = headers.filter((h) => !used.has(h));
   return {
     kind,
     fieldColumn: new Map(Object.entries(map.fields)),
-    restricted: map.restricted,
+    restricted: headers.filter((h) => cls[h] === 'restricted'),
     options: map.options,
-    unmappedColumns: unmapped.filter((h) => !isSpecialCategoryHeader(h)),
-    droppedSpecialColumns: unmapped.filter(isSpecialCategoryHeader),
+    ignoredColumns: headers.filter((h) => cls[h] === 'ignored'),
+    alerts,
+    alertJustifications: map.alertJustifications,
     valueMaps,
   };
 }
 
+export interface ColumnSuggestion {
+  /** Sugestão; **nunca** confirmada. A confirmação é o `column_map` enviado depois. */
+  suggestedClass: ColumnClass | null;
+  suggestedField: string | null;
+  /** Alerta de cabeçalho (proteção adicional; o conteúdo não é inspecionado). */
+  alert: 'sensitive' | 'restricted' | null;
+}
+
 /**
- * Sugestão de mapeamento por sinônimos de cabeçalho (A8). Não marca colunas restritas
- * nem de categoria especial; essas exigem decisão explícita.
+ * Sugestões por coluna (A8, A9). O formato é diferente do `column_map` de propósito:
+ * uma sugestão não pode ser enviada como mapeamento confirmado. Coluna com alerta
+ * sensível é sugerida como `sensitive` (o mais protetor); com alerta restrito, como
+ * `restricted`; por sinônimo, como `standard`; sem pista, sem sugestão.
  */
 export function suggestMapping(
   kind: ImportKind,
   headers: readonly string[],
-): Record<string, string> {
-  const out: Record<string, string> = {};
+): Record<string, ColumnSuggestion> {
+  const out: Record<string, ColumnSuggestion> = {};
+  for (const h of headers) {
+    const alert = isSpecialCategoryHeader(h)
+      ? 'sensitive'
+      : isRestrictedHeader(h)
+        ? 'restricted'
+        : null;
+    out[h] = { suggestedClass: alert, suggestedField: null, alert };
+  }
   const taken = new Set<string>();
   for (const field of FIELDS[kind] as readonly CanonicalField[]) {
     const keys = [field.replace(/_/g, ' '), ...(SYNONYMS[field] ?? [])].map(comparisonKey);
     const hit = headers.find(
-      (h) =>
-        !taken.has(h) &&
-        !isSpecialCategoryHeader(h) &&
-        !isRestrictedHeader(h) &&
-        keys.includes(comparisonKey(h)),
+      (h) => !taken.has(h) && out[h]!.alert === null && keys.includes(comparisonKey(h)),
     );
     if (hit) {
-      out[field] = hit;
+      out[hit] = { suggestedClass: 'standard', suggestedField: field, alert: null };
       taken.add(hit);
     }
   }

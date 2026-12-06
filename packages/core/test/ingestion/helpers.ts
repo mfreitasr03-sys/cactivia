@@ -25,3 +25,18 @@ export const CTX = {
   importJobId: 'job-1',
   timeZone: 'America/Sao_Paulo',
 };
+
+/**
+ * Classificação explícita para os testes: colunas mapeadas → `standard`; as demais
+ * conforme `rest` (padrão `ignored`). Equivale ao que o usuário confirma na tela.
+ */
+export function classify(
+  headers: string[],
+  fields: Record<string, string>,
+  rest: Record<string, 'restricted' | 'sensitive' | 'ignored'> = {},
+) {
+  const mapped = new Set(Object.values(fields));
+  return Object.fromEntries(
+    headers.map((h) => [h, mapped.has(h) ? 'standard' : (rest[h] ?? 'ignored')]),
+  ) as Record<string, 'standard' | 'restricted' | 'sensitive' | 'ignored'>;
+}

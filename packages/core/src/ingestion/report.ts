@@ -15,7 +15,7 @@ export type Limitation =
   | 'no_history_fields'
   | 'no_reference_date'
   | 'no_external_id'
-  | 'special_category_columns_dropped'
+  | 'sensitive_alert_ignored'
   | 'restricted_columns_present';
 
 export interface CoverageReport {
@@ -25,8 +25,9 @@ export interface CoverageReport {
   filled: Record<string, number>;
   /** campos do catálogo não mapeados */
   missingFields: string[];
-  unmappedColumns: string[];
-  droppedSpecialColumns: string[];
+  /** Só nomes: colunas `ignored` não têm conteúdo em nenhum relatório. */
+  ignoredColumns: string[];
+  alerts: { sensitive: string[]; restricted: string[] };
   issues: Record<string, number>;
   assumptions: Record<string, number>;
   dateRange: Record<string, { min: string; max: string }>;
@@ -52,8 +53,8 @@ export class CoverageAccumulator {
       byStatus: { valid: 0, invalid: 0, skipped: 0, duplicate_in_file: 0, conflict: 0 },
       filled: {},
       missingFields: FIELDS[m.kind].filter((f) => !m.fieldColumn.has(f)),
-      unmappedColumns: m.unmappedColumns,
-      droppedSpecialColumns: m.droppedSpecialColumns,
+      ignoredColumns: m.ignoredColumns,
+      alerts: m.alerts,
       issues: {},
       assumptions: {},
       dateRange: {},
@@ -111,7 +112,7 @@ export class CoverageAccumulator {
       if (!has('external_id')) L.push('no_external_id');
     } else if (!has('activity_external_id')) L.push('no_external_id');
     if (!has('updated_at')) L.push('no_reference_date');
-    if (this.m.droppedSpecialColumns.length) L.push('special_category_columns_dropped');
+    if (this.m.alerts.sensitive.length) L.push('sensitive_alert_ignored');
     if (this.m.restricted.length) L.push('restricted_columns_present');
     return { ...this.r, limitations: L };
   }

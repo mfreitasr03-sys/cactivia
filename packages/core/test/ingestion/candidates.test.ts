@@ -7,7 +7,7 @@ import {
   type CanonicalCandidate,
   type ContactCandidate,
 } from '../../src/ingestion';
-import { CTX, collect, latin1, source, utf8 } from './helpers';
+import { CTX, classify, collect, latin1, source, utf8 } from './helpers';
 
 const HEAD =
   'ID;Nome;E-mail;Celular;Tipo;Empresa;CNPJ;Negócio;Status;Valor;Moeda;Atualizado em;Última interação;Obs interna;Reclamações\n';
@@ -27,9 +27,10 @@ const MAP = {
     deal_currency: 'Moeda',
     updated_at: 'Atualizado em',
     last_interaction_at: 'Última interação',
-  },
-  restricted: ['Reclamações'],
+  } as Record<string, string>,
+  columns: {} as Record<string, string>,
 };
+MAP.columns = classify(HEAD.trim().split(';'), MAP.fields, { Reclamações: 'restricted' });
 
 async function run(
   body: string,
@@ -76,6 +77,7 @@ describe('contatos', () => {
       ]),
     );
     expect(Object.keys(c.raw)).not.toContain('Obs interna'); // minimização
+    expect(JSON.stringify(c)).not.toContain('nota interna'); // `ignored` não alimenta o candidato
     expect(c.raw['Nome']).toBe('  Ana  Souza '); // original preservado
     // D13: restrito separado, fora dos dados do contato.
     expect(c.restricted).toEqual({ Reclamações: 'Reclamou no Procon' });
@@ -105,12 +107,14 @@ describe('contatos', () => {
     expect((await run(HEAD + 'c3;X;x@exemplo.test;;Parceiro;;;;;;;;;;\n')).out[0]!.status).toBe(
       'invalid',
     );
+    const { universe: _u, ...noUniverseFields } = MAP.fields;
+    void _u;
     const noUniverse = {
-      ...MAP,
-      fields: { ...MAP.fields, universe: undefined },
+      version: 1,
+      fields: noUniverseFields,
+      columns: { ...MAP.columns, Tipo: 'ignored' },
       options: { universeDefault: 'lead' },
     };
-    delete (noUniverse.fields as Record<string, unknown>).universe;
     expect(
       C((await run(HEAD + 'c3;X;x@exemplo.test;;;;;;;;;;;;\n', noUniverse)).out[0]!).contact
         .universe,
@@ -169,8 +173,10 @@ describe('contatos', () => {
         permission_legal_basis: 'Base',
         permission_captured_at: 'Captura',
         permission_evidence: 'Evidência',
-      },
+      } as Record<string, string>,
+      columns: {} as Record<string, string>,
     };
+    M2.columns = classify(H2.trim().split(';'), M2.fields);
     const { out } = await run(
       H2 +
         'a@exemplo.test;Lead;Reativação comercial;Consentimento;01/02/2026;Formulário site v2\n' +
@@ -199,7 +205,9 @@ describe('D4 dentro do arquivo', () => {
       universe: 'Tipo',
       deal_title: 'Negócio',
     },
+    columns: {} as Record<string, string>,
   };
+  M3.columns = classify(H3.trim().split(';'), M3.fields);
 
   it('mesma identidade em outra linha (outro negócio) é permitida; linha idêntica é duplicada', async () => {
     const { out } = await run(
@@ -246,8 +254,9 @@ describe('atividades', () => {
       body: 'Descrição',
       activity_external_id: 'ID atividade',
     },
-    restricted: ['Reclamação'],
+    columns: {} as Record<string, string>,
   };
+  M4.columns = classify(H4.trim().split(';'), M4.fields, { Reclamação: 'restricted' });
 
   it('tipo e direção por dicionário; sem correspondência → other; direção nunca atribuída', async () => {
     const { out } = await run(
@@ -315,7 +324,8 @@ describe('determinismo, diagnóstico e relatório', () => {
     });
     // Sem colunas de evidência: os contatos entram sem permissão (não autoriza contato).
     expect(report.limitations).toEqual(['no_permission_evidence', 'restricted_columns_present']);
-    expect(report.unmappedColumns).toEqual(['Obs interna']);
+    expect(report.ignoredColumns).toEqual(['Obs interna']); // só o nome, nunca o conteúdo
+    expect(JSON.stringify(report)).not.toContain('nota interna');
   });
 
   it('fórmulas neutralizadas no relatório exportado', () => {
