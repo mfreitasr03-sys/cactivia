@@ -22,6 +22,7 @@
 - O banco confia na organização e no usuário que o código coloca na transação; ele não autentica ninguém. A identidade vem da **sessão verificada** na web (PR 3 da Etapa 1), e só então é passada a `withMember`.
 - A regra de lint `no-restricted-imports` impede usar `withTenant` fora dos locais aprovados. Ela organiza o código e evita erros; **não substitui** autenticação nem a verificação de membership.
 - Novo uso legítimo de `withTenant` (ex.: aceite de convite antes de existir membership) entra na lista com justificativa, arquivo a arquivo.
+- Usos aprovados nos serviços de tenancy: `packages/core/src/tenancy/organizations.ts` (criação, antes de existir membership) e `packages/core/src/tenancy/invitations.ts` (aceite, antes de o usuário ser membro).
 - Auditoria: ator `user` só pelo papel `retorna_app`, e precisa ser o usuário da transação; ator `system` só pelo papel `retorna_worker`.
 
 ## 2. Autenticação e autorização
@@ -30,6 +31,23 @@
 - Autorização verificada no servidor por papel (`owner`, `admin`, `operator`, `sales`, `viewer` — **[PD-10]**).
 - Ações críticas exigem `admin`: alterar supressão, limites, nível de autonomia, credenciais de canal, retomar após kill switch.
 - Sessões com expiração; revogação ao remover membro.
+
+### 2.1 Permissões de membros (Etapa 1)
+
+Matriz central em `packages/core/src/tenancy/permissions.ts` (`can`, `canAssignRole`, `canManageMember`), aplicada nos serviços, nunca só na interface.
+
+| Papel | Convidar | Alterar papel | Remover | Pode atribuir | Pode gerenciar membro com papel |
+|---|---|---|---|---|---|
+| `owner` | ✅ | ✅ | ✅ | todos | todos |
+| `admin` | ✅ | ✅ | ✅ | todos exceto `owner` | todos exceto `owner` |
+| `operator`, `sales`, `viewer` | — | — | — | — | — |
+
+Regras dos serviços (`packages/core/src/tenancy`):
+- **Identidade:** os serviços recebem o usuário já verificado (sessão no servidor, PR 3). Organização, papel e usuário-alvo vindos do cliente são validados (formato, membership via `withMember`, papel na lista).
+- **Criação de organização:** só e-mails da lista permitida (recebida como parâmetro); o id é gerado no servidor; organização, membership `owner` e auditoria na mesma transação.
+- **Convites:** token aleatório de 256 bits, devolvido uma única vez; o banco guarda só o SHA-256; validade de 7 dias; novo convite para o mesmo e-mail revoga o pendente. Aceite exige o e-mail da sessão igual ao do convite, trava a linha (`FOR UPDATE`) e é de uso único; repetir pelo mesmo usuário não tem efeito.
+- **Último owner:** alterações de papel e remoções travam (`FOR UPDATE`) as memberships `owner` ativas antes de decidir; a organização nunca fica sem owner ativo. Bloqueio mútuo entre operações concorrentes é cancelado pelo Postgres e vira `concurrent_modification` (a operação pode ser repetida).
+- **Auditoria:** cada operação bem-sucedida grava exatamente um evento (`organization.created`, `invitation.created`, `invitation.accepted`, `member.role_changed`, `member.removed`) na mesma transação; falha desfaz tudo. Metadados só com ids e papéis, nunca tokens.
 
 ## 3. Segredos e credenciais
 

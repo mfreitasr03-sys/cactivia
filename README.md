@@ -85,6 +85,7 @@ Detalhes de papéis, variáveis e ambientes: [`docs/development/environments.md`
 ```
 apps/web        Next.js (UI, API, webhooks)
 apps/worker     Processador de jobs (pg-boss)
+packages/config Ambiente e filas (sem dependências internas)
 packages/core   Módulos de domínio (sem framework)
 packages/db     Schema, migrações, papéis, contexto de organização, idempotência
 supabase/       Configuração do Supabase local
