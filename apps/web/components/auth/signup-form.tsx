@@ -8,18 +8,12 @@ import { Button } from '../ui/button';
 import { Field, Input } from '../ui/field';
 
 /** Cadastro com senha. Depois de enviar, mostra o estado "verifique seu e-mail". */
-export function SignupForm({
-  onSent,
-  initialSentTo,
-}: {
-  onSent?: () => void;
-  initialSentTo?: string;
-}) {
+export function SignupForm({ onSent }: { onSent?: () => void }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sentTo, setSentTo] = useState<string | null>(initialSentTo ?? null);
+  const [sentTo, setSentTo] = useState<string | null>(null);
 
   async function submit(e: FormEvent) {
     e.preventDefault();

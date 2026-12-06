@@ -18,13 +18,11 @@ export function MembersView({
   viewerId,
   viewerRole,
   members,
-  initialInviteLink,
 }: {
   orgId: string;
   viewerId: string;
   viewerRole: MemberRole;
   members: MemberRowData[];
-  initialInviteLink?: string;
 }) {
   const isManager = MANAGER_ROLES.includes(viewerRole);
   const roles = assignable(viewerRole);
@@ -38,7 +36,7 @@ export function MembersView({
           <h2 id="convidar" className="mb-4 text-lg font-bold">
             Convidar pessoa
           </h2>
-          <InviteForm orgId={orgId} assignableRoles={roles} initialLink={initialInviteLink} />
+          <InviteForm orgId={orgId} assignableRoles={roles} />
         </section>
       ) : null}
       <section aria-labelledby="lista">

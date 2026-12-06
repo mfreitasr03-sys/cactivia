@@ -29,8 +29,8 @@ type State =
  * cadastro acontece aqui; links de e-mail abertos em outra aba são detectados
  * quando esta aba volta ao foco.
  */
-export function InviteFlow({ initial }: { initial?: State }) {
-  const [state, setState] = useState<State>(initial ?? { kind: 'carregando' });
+export function InviteFlow() {
+  const [state, setState] = useState<State>({ kind: 'carregando' });
   const [invite, setInvite] = useState<PendingInvite | null>(null);
   const [tab, setTab] = useState<'entrar' | 'cadastro'>('entrar');
 
@@ -46,16 +46,15 @@ export function InviteFlow({ initial }: { initial?: State }) {
   }, []);
 
   useEffect(() => {
-    if (initial) return;
     const fromLink = parseInviteFragment(window.location.hash);
     if (fromLink) savePendingInvite(window.sessionStorage, fromLink);
     if (window.location.hash) window.history.replaceState(null, '', window.location.pathname);
     void check();
-  }, [check, initial]);
+  }, [check]);
 
   // Link de e-mail aberto em outra aba: ao voltar para esta, confere a sessão de novo.
   useEffect(() => {
-    if (state.kind !== 'anonimo' || initial) return;
+    if (state.kind !== 'anonimo') return;
     const onVisible = () => document.visibilityState === 'visible' && void check();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
@@ -63,7 +62,7 @@ export function InviteFlow({ initial }: { initial?: State }) {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
-  }, [state.kind, check, initial]);
+  }, [state.kind, check]);
 
   async function accept() {
     if (!invite || state.kind !== 'autenticado') return;

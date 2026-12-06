@@ -14,17 +14,15 @@ import { Field, Input, Select } from '../ui/field';
 export function InviteForm({
   orgId,
   assignableRoles,
-  initialLink,
 }: {
   orgId: string;
   assignableRoles: MemberRole[];
-  initialLink?: string;
 }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<MemberRole>('viewer');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [link, setLink] = useState<string | null>(initialLink ?? null);
+  const [link, setLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   async function submit(e: FormEvent) {
