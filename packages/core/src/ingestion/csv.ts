@@ -162,7 +162,7 @@ function parser(delimiter: Delimiter) {
     bom: true,
     relax_column_count: true,
     skip_empty_lines: true,
-    max_record_size: LIMITS.hardRecordChars,
+    max_record_size: LIMITS.parserMaxRecordSize,
   });
 }
 

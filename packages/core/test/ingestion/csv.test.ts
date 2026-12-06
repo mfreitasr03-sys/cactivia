@@ -145,9 +145,33 @@ describe('registro lógico de 64 KB (A14)', () => {
     expect(recs[0]!.issues).toEqual([]);
   });
 
-  it('acima do teto de memória (1 MiB) a leitura é interrompida', async () => {
-    const buf = utf8(`a;b\n1;"${'y'.repeat(LIMITS.hardRecordChars + 10)}"\n`);
+  it('bytes UTF-8, não caracteres: 32.769 "ç" (65.538 bytes) excedem 64 KB', async () => {
+    const { recs } = await rows(utf8(`a;b\n1;${'ç'.repeat(32_769)}\n2;${'ç'.repeat(32_000)}\n`), {
+      delimiter: ';',
+    });
+    expect(recs.map((r) => r.issues?.map((i) => i.code))).toEqual([['record_too_large'], []]);
+  });
+
+  it('quebras de linha CRLF dentro de aspas contam; aspas e quebra final não', async () => {
+    // 2 + 1 + campo (32.766 "x" + "\r\n" + 32.766 "x") = 65.537 bytes > 64 KB
+    const big = `${'x'.repeat(32_766)}\r\n${'x'.repeat(32_766)}`;
+    const ok = `${'x'.repeat(32_765)}\r\n${'x'.repeat(32_765)}`; // 65.535 bytes
+    const { recs } = await rows(utf8(`a;b\r\n12;"${big}"\r\n12;"${ok}"\r\n`));
+    expect(recs[0]!.fields['b']).toContain('\r\n');
+    expect(recs.map((r) => r.issues?.map((i) => i.code))).toEqual([['record_too_large'], []]);
+  });
+
+  it('corte de proteção do leitor (csv-parse) interrompe a leitura inteira', async () => {
+    const buf = utf8(`a;b\n1;"${'y'.repeat(LIMITS.parserMaxRecordSize + 10)}"\n`);
     await fatal(readAll(buf, { delimiter: ';' }), 'record_exceeds_hard_limit');
+  });
+
+  it('o corte do leitor vale para o registro lógico, mesmo em linhas físicas curtas', async () => {
+    const lines = Array.from({ length: 1600 }, () => 'z'.repeat(700)).join('\n'); // ~1,1 MB
+    await fatal(
+      readAll(utf8(`a;b\n1;"${lines}"\n`), { delimiter: ';' }),
+      'record_exceeds_hard_limit',
+    );
   });
 });
 
