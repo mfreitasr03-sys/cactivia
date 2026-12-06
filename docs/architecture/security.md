@@ -111,26 +111,29 @@ Tabela `communication_permissions` (somente inserção — mudanças geram novo 
 | Campo | Conteúdo |
 |---|---|
 | `contact_channel_id` | Destino (número/e-mail normalizado) |
-| `channel` | `whatsapp`, `email` |
-| `purpose` | `commercial_reactivation`, `service_followup`… (finalidade declarada) |
+| `channel` | `whatsapp`, `email`, `phone` — igual ao canal do destino |
+| `purpose` | `commercial_reactivation` ou `service_followup` (lista fechada; nova finalidade exige migração) |
 | `legal_basis` | `consent`, `legitimate_interest`, `contract` — **informada pela controladora** (PD-01) |
 | `status` | `granted`, `revoked` |
 | `source` | Origem: `csv_import`, `crm_sync`, `whatsapp_inbound`, `web_form`, `manual` |
-| `evidence` | Referência verificável: coluna/arquivo de importação, id do registro no CRM, texto do consentimento, id da mensagem recebida, documento anexado |
+| `evidence` | Referência verificável: coluna/arquivo de importação, id do registro no CRM, texto do consentimento, id da mensagem com autorização explícita |
 | `captured_at` | Data em que a autorização foi obtida na origem |
 | `recorded_at`, `recorded_by` | Quando e quem registrou no RETORNA |
 | `expires_at` | Validade, se houver |
-| `revoked_at`, `revocation_source` | Data e origem da revogação (resposta de opt-out, botão, pedido do titular, admin) |
+| `revocation_source` | Origem da revogação (resposta de opt-out, botão, pedido do titular, admin); a data é `recorded_at` do registro de revogação |
+| `supersedes_id`, `seq` | Cadeia por destino e finalidade; vigente = único registro não substituído ([`etapa-2.md`](../development/etapa-2.md) §10.3) |
 
 Regras:
 - O send gate exige permissão `granted`, vigente, para o **canal e a finalidade** da campanha (regras 5 e 11a). Sem registro → `BLOCK (no_permission)`.
 - **Importação:** permissão só é criada se houver **evidência verificável**:
   - **por linha** — colunas mapeadas com origem e data da autorização (ex.: id do formulário, data do opt-in, id do registro no CRM); ou
-  - **por atestado da empresa cliente**, que é uma **declaração auditável da controladora**, não uma caixa de seleção. Contém: texto de declaração versionado; origem dos contatos; finalidade; base legal; **referência ou anexo de evidência** (ex.: exportação de registros de consentimento, cláusula contratual, política de captação, id do formulário); escopo (arquivo por hash SHA-256 e linhas abrangidas); identidade e papel `admin` do declarante, com reautenticação; data e hora. Sem evidência anexada ou referenciada, o atestado é recusado.
-  - **Vínculos obrigatórios do atestado** (Etapa 2): organização; `import_job` e SHA-256 do arquivo (recusado se divergir do arquivo armazenado); canais e finalidade; base legal; escopo (todas as linhas ou intervalo/filtro declarado); referência de evidência (obrigatória) e anexo (opcional); versão e hash do texto da declaração; declarante `owner`/`admin` com reautenticação há no máximo 10 minutos; data e hora. Permissões criadas por atestado apontam para ele (`attestation_id`) e para a linha de origem.
+  - **por atestado da empresa cliente**, que é uma **declaração auditável da controladora**, não uma caixa de seleção. Contém: texto de declaração versionado; origem dos contatos; finalidade; base legal; **referência de evidência** (ex.: exportação de registros de consentimento, cláusula contratual, política de captação, id do formulário); escopo (arquivo por hash SHA-256 e linhas abrangidas); identidade e papel `owner`/`admin` do declarante, com reautenticação; data e hora. Sem evidência referenciada, o atestado é recusado.
+  - **Vínculos obrigatórios do atestado** (Etapa 2): organização; `import_job` e SHA-256 do arquivo (recusado se divergir do arquivo armazenado); canais e finalidade; base legal; escopo (todas as linhas ou intervalo/filtro declarado); referência de evidência (obrigatória; anexo adiado, P7); versão e hash do texto da declaração; declarante autenticado, com membership ativo e papel efetivo `owner`/`admin` igual ao registrado, reautenticado há no máximo 10 minutos (horário futuro recusado); data e hora do banco. Permissões criadas por atestado apontam para ele (`attestation_id`) e para a linha de origem, e só podem usar canal presente em `channels` do atestado (obrigação do serviço; nenhuma FK garante isso).
   - Atestado sem evidência, colunas ausentes ou evidência inconsistente → contatos importados **sem** permissão (podem ser analisados, não contatados).
   - O RETORNA, como operador, registra e preserva a declaração; a responsabilidade pela veracidade é da controladora, e o atestado é exportável para auditoria.
-- **Mensagem recebida** do contato abre janela de atendimento, mas **não** cria permissão para campanhas futuras de reativação.
+- **Mensagem recebida** do contato abre janela de atendimento, mas **não** cria permissão para campanhas futuras de reativação. `whatsapp_inbound` só gera concessão com evidência explícita de autorização para a mesma finalidade.
+- **Nova concessão após revogação** só com evidência nova e posterior à revogação.
+- **Supressão prevalece** sobre concessão até ser substituída de forma explícita e autorizada (cadeia em §4.2).
 - **Revogação** prevalece sobre qualquer permissão anterior e gera também entrada em `suppression_entries`, **com o alcance pedido** (canal e finalidade da solicitação registrada). Bloqueio universal só com justificativa registrada: pedido explícito para cessar todo contato, reclamação, determinação legal ou decisão da controladora; pedido ambíguo é tratado como universal até revisão humana (D8, resolve PD-12).
 - Evidências exportáveis por contato para atender o titular ou a controladora.
 
@@ -138,12 +141,14 @@ Regras:
 
 | Tema | Regra |
 |---|---|
-| Cálculo | `HMAC-SHA256(chave[versão], organization_id ‖ canal ‖ valor normalizado)`. A organização na entrada impede correlação do mesmo titular entre clientes; o canal impede correlação entre e-mail e telefone |
+| Cálculo | `HMAC-SHA256(chave[versão], organization_id ‖ tipo de identificador ‖ valor normalizado)`, com tipo `email` ou `phone` (WhatsApp e telefone do mesmo número geram o mesmo identificador). A organização na entrada impede correlação do mesmo titular entre clientes; o tipo separa e-mail de telefone. O alcance (canal, finalidade) fica em colunas próprias |
 | Por que HMAC | Telefones e e-mails têm espaço pequeno: hash simples é reversível por força bruta. Sem a chave, o identificador não revela nem correlaciona o valor |
 | Chave | `SUPPRESSION_HMAC_KEYS` (versões `vN`, uma marcada como atual), só no servidor (web e worker), em cofre de segredos; nunca no banco, em logs, no navegador ou em métricas |
 | Versão | Cada entrada guarda `key_version`. A verificação calcula o HMAC com todas as versões ativas |
 | Rotação | Novas entradas usam a versão atual. Entradas antigas são recalculadas quando o contato ainda existe; após exclusão não há valor para recalcular, então a versão antiga só é aposentada quando todas as entradas dela expirarem (`retain_until`). Chave comprometida → nova versão + revisão das entradas afetadas |
 | Retenção | Apenas o necessário para não recontatar quem pediu exclusão ou opt-out, pelo prazo da justificativa jurídica (PD-13, PD-01) |
+| Cadeia | Registros imutáveis: substituição por `supersedes_id` preserva a identidade do valor (tipo, HMAC, versão), no máximo um sucessor; **toda** substituição (`block` ou `release`, original pendente de revisão ou não) exige revisor, data e justificativa; `release` encerra só o `block` referenciado, com `channel` e `purpose` exatamente iguais — não existe `release` parcial; mudança de alcance = novo `block` com escopo revisado ([`etapa-2.md`](../development/etapa-2.md) §10.4) |
+| Implementação | Esquema no PR 2.3; segredo, cálculo e rotação de chaves no **PR 2.7**, com mecanismo, evidências e testes próprios, sem exceção que dispense auditoria |
 
 ### 4.3 Dados sensíveis (Etapa 2, D13)
 

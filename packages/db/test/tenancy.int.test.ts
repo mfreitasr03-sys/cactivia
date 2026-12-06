@@ -11,7 +11,7 @@ import {
   withUser,
   type Tx,
 } from '../src/tenant';
-import { insert, seedCanonical } from './canonical-seed';
+import { insert, randomSha, seedCanonical, seedPolicy } from './canonical-seed';
 import { expectDbError } from './db-error';
 import { urls } from './env';
 
@@ -116,6 +116,43 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
       contact_id: randomUUID(),
       field: 'x',
       source: 'csv',
+    }), // PR 2.3. Atestado: a web grava; a cadeia fonte → job com hash → atestado nasce na mesma
+  // instrução, então a recusa vem da RLS. Permissões e supressões: a web não grava.
+  permission_attestations: (org, actor) => {
+    const sha = randomSha();
+    return sql`with ds as (insert into app.data_sources (organization_id, type, name, created_by)
+                           values (${org}, 'csv', ${randomUUID()}, ${actor}) returning id),
+                    j as (insert into app.import_jobs
+                            (organization_id, data_source_id, kind, file_sha256, status, created_by)
+                          select ${org}, id, 'contacts', ${sha}, 'queued', ${actor} from ds returning id)
+               insert into app.permission_attestations
+                 (organization_id, import_job_id, file_sha256, row_scope, channels, purpose,
+                  legal_basis, source_description, evidence_refs, declaration_text_version,
+                  declaration_text_sha256, attested_by, attester_role, reauthenticated_at)
+               select ${org}, id, ${sha}, '{"type":"all"}', '{email}', 'commercial_reactivation',
+                      'consent', 'x', '["x"]', 'v1', ${'a'.repeat(64)}, ${actor}, 'owner', now()
+               from j`;
+  },
+  communication_permissions: (org) =>
+    insert('communication_permissions', {
+      organization_id: org,
+      contact_channel_id: randomUUID(),
+      channel: 'email',
+      purpose: 'commercial_reactivation',
+      status: 'revoked',
+      source: 'manual',
+      revocation_source: 'x',
+    }),
+  suppression_entries: (org) =>
+    insert('suppression_entries', {
+      organization_id: org,
+      channel: 'email',
+      purpose: 'commercial_reactivation',
+      value_kind: 'email',
+      value_hmac: Buffer.alloc(32, 1),
+      key_version: 'v1',
+      reason: 'manual',
+      source: 'x',
     }),
 };
 const orgColumn = (table: string) => (table === 'organizations' ? 'id' : 'organization_id');
@@ -146,7 +183,7 @@ beforeAll(async () => {
     { userId: userB },
   );
   // Etapa 2: cada tabela populada pelo papel que pode gravá-la.
-  await seedCanonical(app, worker, orgB, userB);
+  await seedPolicy(app, worker, await seedCanonical(app, worker, orgB, userB));
 });
 
 afterAll(async () => {
