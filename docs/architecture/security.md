@@ -32,6 +32,24 @@
 - Ações críticas exigem `admin`: alterar supressão, limites, nível de autonomia, credenciais de canal, retomar após kill switch.
 - Sessões com expiração; revogação ao remover membro.
 
+### 2.0 Autenticação web (Etapa 1)
+
+| Item | Implementação |
+|---|---|
+| Provedor | Supabase Auth (`@supabase/ssr`), **somente no servidor**: não há cliente Supabase no navegador (lint) |
+| Identidade | Só da sessão verificada: `getClaims()` (assinatura e expiração); `getUser()` em **toda alteração** (sessão encerrada, usuário bloqueado ou excluído falham). `getSession()` é proibido no servidor (lint) |
+| Cookies | `httpOnly`, `SameSite=Lax`, `Path=/`, `Secure` sob https (produção exige https); toda resposta autenticada com `Cache-Control: private, no-store` |
+| Renovação | `apps/web/proxy.ts` (Next 16) chama `getClaims()` em toda requisição; cookies renovados vão para a requisição e para a resposta |
+| Login | Senha (mín. 12) com e-mail confirmado; magic link. Mensagens genéricas (sem enumeração de contas). Links de e-mail usam `token_hash` → `/auth/confirm` (redireciona só para caminho interno) |
+| Logout | `signOut({ scope: 'local' })`: revoga o refresh token e limpa os cookies; cookies antigos não autorizam alterações |
+| CSRF | `POST`/`PATCH`/`DELETE` exigem `Origin` igual a `APP_BASE_URL` |
+| Autorização | `requireUser` (quem é) separado de `requireMember` (membership ativa via `withMember` + MFA) e das permissões dos serviços |
+| E-mail confirmado | Exigido para criar organização e aceitar convite |
+| Lista permitida | `ORG_CREATION_ALLOWED_EMAILS`, só configuração do servidor |
+| MFA | `AUTH_REQUIRE_MFA_FOR_ADMINS` (obrigatória, `true`/`false`): exige `aal2` de owner/admin. **Manter `false` até existir cadastro e recuperação de MFA** |
+| Chaves | Somente a chave publicável; a validação de ambiente recusa chave de serviço e um teste varre o código |
+| Erros | 401 sem sessão; 404 sem acesso à organização (não revela existência); 403 permissão/MFA/e-mail não confirmado; 409 conflitos (`concurrent_modification` com `retry`) |
+
 ### 2.1 Permissões de membros (Etapa 1)
 
 Matriz central em `packages/core/src/tenancy/permissions.ts` (`can`, `canAssignRole`, `canManageMember`), aplicada nos serviços, nunca só na interface.

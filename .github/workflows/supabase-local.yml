@@ -1,29 +1,30 @@
 name: Supabase local
 
-# Valida o fluxo de desenvolvimento local documentado (pnpm db:start + db:migrate)
-# num ambiente com Docker. Não é check obrigatório da main.
+# Check obrigatório da main: roda em TODO pull request (sem filtro de caminhos,
+# para nunca deixar de executar) e em push na main. Valida o fluxo local
+# documentado, a integração com o Supabase real e a autenticação de ponta a ponta.
 on:
-  workflow_dispatch:
   pull_request:
-    paths:
-      - 'supabase/**'
-      - 'packages/db/**'
-      - 'packages/core/**'
-      - 'packages/config/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - '.github/workflows/supabase-local.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: supabase-local-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   supabase-local:
-    name: pnpm db:start + db:migrate (Docker)
+    # Nome estável: é o que a proteção da main exige.
+    name: Supabase local (Docker)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
-      APP_ENV: local
+      APP_ENV: test
+      NEXT_TELEMETRY_DISABLED: '1'
       # Supabase local: credencial padrão da CLI, somente na máquina do desenvolvedor/CI.
       DATABASE_URL_ADMIN: postgresql://postgres:postgres@127.0.0.1:54322/postgres
       RETORNA_MIGRATOR_PASSWORD: ci-migrator-pass
@@ -32,6 +33,12 @@ jobs:
       DATABASE_URL_MIGRATOR: postgresql://retorna_migrator:ci-migrator-pass@127.0.0.1:54322/postgres
       DATABASE_URL_APP: postgresql://retorna_app:ci-app-password@127.0.0.1:54322/postgres
       DATABASE_URL_WORKER: postgresql://retorna_worker:ci-worker-pass@127.0.0.1:54322/postgres
+      # Web (servidor) para o teste de ponta a ponta.
+      APP_BASE_URL: http://127.0.0.1:3000
+      E2E_BASE_URL: http://127.0.0.1:3000
+      E2E_OWNER_EMAIL: owner-${{ github.run_id }}-${{ github.run_attempt }}@retorna.test
+      ORG_CREATION_ALLOWED_EMAILS: owner-${{ github.run_id }}-${{ github.run_attempt }}@retorna.test
+      AUTH_REQUIRE_MFA_FOR_ADMINS: 'false'
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -43,6 +50,8 @@ jobs:
       - run: pnpm exec supabase --version
       - name: pnpm db:start
         run: pnpm db:start
+      - name: Variáveis do Supabase local (sem chaves secretas)
+        run: node tools/supabase-status-env.mjs
       - name: Versão do Postgres do Supabase local
         run: psql "$DATABASE_URL_ADMIN" -tAc "show server_version"
       - run: pnpm db:bootstrap
@@ -50,5 +59,21 @@ jobs:
       - run: pnpm db:reset
       - name: Testes de integração no Supabase local
         run: env -u DATABASE_URL_ADMIN pnpm test:integration
+      - name: Build da web
+        run: pnpm --filter @retorna/web build
+      - name: Inicia a web (next start)
+        run: |
+          env -u DATABASE_URL_ADMIN -u DATABASE_URL_MIGRATOR -u DATABASE_URL_WORKER \
+            nohup pnpm --filter @retorna/web exec next start -p 3000 -H 127.0.0.1 > /tmp/web.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:3000/api/health && exit 0
+            sleep 1
+          done
+          cat /tmp/web.log; exit 1
+      - name: Autenticação de ponta a ponta (cadastro, e-mail, login, renovação, logout)
+        run: env -u DATABASE_URL_ADMIN pnpm test:e2e
+      - name: Log da web (falha)
+        if: failure()
+        run: cat /tmp/web.log || true
       - if: always()
         run: pnpm db:stop --no-backup
