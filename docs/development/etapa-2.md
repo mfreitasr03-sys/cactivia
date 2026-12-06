@@ -116,12 +116,13 @@ Dois níveis, distintos (A9, PR 2.4):
 
 Como o PR 2.4 aplica cada nível (classificação por **coluna**; o conteúdo das células não é inspecionado):
 
-| Nível | Mecanismo principal | Proteção adicional (termos de cabeçalho, palavra inteira, sem acentos) |
-|---|---|---|
-| Informação restrita | Marcação explícita em `restricted`, válida para qualquer coluna | Cabeçalho com termo restrito mapeado como campo comum → erro estrutural até a marcação |
-| Dado pessoal sensível | O cliente não mapeia nem marca a coluna; coluna não mapeada é descartada (minimização) | Cabeçalho com termo de categoria especial mapeado ou marcado → erro estrutural |
+- **Classificação explícita de todas as colunas** (mecanismo principal): `standard` (mapeada para campo canônico), `restricted` (D13), `sensitive` (dado pessoal sensível: **rejeita a importação**, mapeada ou não) ou `ignored` (descartada). Coluna sem classificação → erro; nada é presumido.
+- **Alertas de cabeçalho** (proteção adicional; palavra inteira, sem acentos):
+  - termo de categoria especial → a coluna só pode ser `sensitive` (rejeita) ou `ignored` com **justificativa obrigatória** (B2); `standard` e `restricted` são recusados — justificativa nunca torna a coluna utilizável;
+  - termo restrito → `restricted` ou `ignored`; `standard` é recusado.
+- Classificações, alertas e justificativas ficam no mapeamento declarado (auditável), sem valores de células.
 
-**Limitação:** coluna de categoria especial com cabeçalho neutro (ex.: "Observações") não é detectada pelo PR 2.4; nesse caso a proteção depende da classificação feita pelo cliente no mapeamento. As listas de termos são configuração versionada e precisam de validação jurídica antes de produção.
+**Limitação:** coluna de categoria especial com cabeçalho neutro não é detectada; a proteção depende da classificação e da declaração do responsável (PR 2.5). As listas de termos são configuração versionada e precisam de validação jurídica antes de produção.
 
 ## 9. Limites e dependências provisórias
 
@@ -272,8 +273,8 @@ Lógica pura no módulo `ingestion`: sem banco, filas, rotas, telas, migrações
 | A5 | Separador decimal pt-BR por padrão, alterável no mapeamento; milhar só em grupos de 3; até 2 casas; ambiguidade → erro |
 | A6 | Contatos: pelo menos uma chave de identidade válida (id externo, e-mail ou telefone). Atividades: chave do contato e data |
 | A7 | Tipo de atividade sem correspondência → `other`, com o valor original |
-| A8 | Sugestão de mapeamento por sinônimos (pt/en); não sugere colunas restritas nem de categoria especial |
-| A9 | Dois níveis (§8), por coluna: dado pessoal sensível não pode ser mapeado (cabeçalho com termo de categoria especial é recusado); informação restrita só entra marcada, separada e fora de inferência, priorização e prompts. Lista de termos é proteção adicional; conteúdo não é inspecionado |
+| A8 | Sugestões por coluna (classe, campo, alerta) por sinônimos (pt/en) e alertas, **sempre pendentes de confirmação**; formato diferente do `column_map`, para não ser enviado como mapeamento confirmado |
+| A9 | Classificação explícita de todas as colunas (`standard`, `restricted`, `sensitive`, `ignored`) e alertas de cabeçalho com B2 (§8). `sensitive` rejeita; `ignored` não alimenta nada; restrita separada e fora de inferência, priorização e prompts. Conteúdo não é inspecionado |
 | A10 | Diagnóstico do material como função pura (exibição no PR 2.6): preenchimento por campo, campos ausentes, colunas descartadas, problemas, suposições, período das datas e limitações (ex.: sem evidência de permissão → contatos sem permissão) |
 | A11 | Nome de empresa: sem acentos, minúsculas, pontuação e espaços colapsados; sufixos mantidos |
 | A12 | E-mail inválido com outra chave válida: linha válida, e-mail descartado com erro de campo |
@@ -282,8 +283,8 @@ Lógica pura no módulo `ingestion`: sem banco, filas, rotas, telas, migrações
 
 ### 11.3 Regras
 
-- **Minimização:** o original guardado (`raw`) contém só colunas mapeadas ou marcadas como restritas, com o valor exatamente como veio (só decodificado).
-- **Erros:** estruturais (`IngestionError`) interrompem a importação — arquivo vazio, cabeçalho vazio ou duplicado, colunas acima do limite, separador ambíguo ou não detectado, aspas não fechadas, registro acima do corte de proteção do leitor, mais de 100 mil linhas, mapeamento inválido, coluna inexistente, coluna em dois campos, chave de identidade ou data não mapeada, universo sem coluna nem regra explícita, categoria especial mapeada, coluna restrita não classificada, fuso inválido. Erros de linha invalidam só a linha; erros de campo descartam só o valor.
+- **Minimização:** o original guardado (`raw`) contém só colunas `standard` e `restricted`, com o valor exatamente como veio (só decodificado). Colunas `ignored` aparecem apenas pelo nome no diagnóstico.
+- **Erros:** estruturais (`IngestionError`) interrompem a importação — arquivo vazio, cabeçalho vazio ou duplicado, colunas acima do limite, separador ambíguo ou não detectado, aspas não fechadas, registro acima do corte de proteção do leitor, mais de 100 mil linhas, mapeamento inválido, coluna inexistente, coluna em dois campos, chave de identidade ou data não mapeada, universo sem coluna nem regra explícita, coluna sem classificação ou inexistente, coluna `sensitive`, `standard` sem campo, campo em coluna não `standard`, alerta sensível sem `ignored` ou sem justificativa, justificativa sem alerta, coluna restrita como `standard`, fuso inválido. Erros de linha invalidam só a linha; erros de campo descartam só o valor.
 - **Moeda (C3):** coluna de moeda, símbolo no valor (`R$`, `US$`, `€`) ou regra explícita do mapeamento, registrada como suposição. Sem moeda, o valor é descartado com erro de campo.
 - **Dicionários:** universo, status do negócio, tipo e direção da atividade, finalidade e base legal têm valores padrão (pt/en) ampliáveis no mapeamento. Status sem correspondência fica nulo (nunca `open`); direção só quando informada.
 - **Evidência de permissão:** só normalizada; nada no PR 2.4 concede permissão. Incompleta → descartada com aviso.
@@ -296,4 +297,12 @@ Lógica pura no módulo `ingestion`: sem banco, filas, rotas, telas, migrações
 ### 11.4 Fora do PR 2.4
 
 Upload e limite de 20 MB do arquivo, filas, gravação em `import_rows` e no modelo canônico, deduplicação contra o banco, aplicação do D5, permissões e atestado, privilégios de gravação dos dados do job (pendência do PR 2.2) — PR 2.5. Telas de mapeamento, prévia e diagnóstico — PR 2.6. Detecção de conteúdo restrito pelo valor (ex.: motivo de perda "insatisfação") não é feita: a classificação é por coluna.
+
+### 11.5 Contrato para as telas do PR 2.6 (sem implementação no PR 2.4)
+
+- `inspectCsv` → codificação, separador e cabeçalhos.
+- `suggestMapping(kind, headers)` → por coluna: `suggestedClass`, `suggestedField`, `alert`. Tudo **pendente**: a tela mostra sem pré-confirmar, e o usuário escolhe a classe de cada coluna (sem valor padrão).
+- O usuário envia o `column_map` (versão 1): `fields` (campo → coluna `standard`), `columns` (classe de **todas** as colunas), `alertJustifications` (coluna com alerta sensível classificada como `ignored` → justificativa de 10 a 1.000 caracteres) e `options`.
+- `resolveMapping` no servidor é a validação definitiva; seus códigos de erro (§11.3) são exibidos ao usuário. Coluna `sensitive` bloqueia a importação.
+- Depois do mapeamento válido: **declaração do responsável** (PR 2.5, tabela `import_declarations`), independente do **atestado de permissão de contato** (PR 2.3), que é uma etapa separada e opcional.
 
