@@ -1,0 +1,45 @@
+@import 'tailwindcss';
+
+/* Identidade RETORNA: tinta petróleo sobre papel frio; âmbar só para sinais de retorno. */
+@theme {
+  --font-sans: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
+  --color-papel: #f5f7f5;
+  --color-superficie: #ffffff;
+  --color-tinta: #13211f;
+  --color-tinta-suave: #4d5d5a;
+  --color-linha: #d5ddd9;
+  --color-petroleo: #0e5a53;
+  --color-petroleo-escuro: #0a433e;
+  --color-petroleo-claro: #e3efec;
+  --color-ambar: #e2a03a;
+  --color-ambar-claro: #fbf1df;
+  --color-erro: #b3372f;
+  --color-erro-claro: #f8e6e4;
+  --radius-campo: 6px;
+  --radius-painel: 10px;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    background: var(--color-papel);
+    color: var(--color-tinta);
+    font-family: var(--font-sans);
+    font-feature-settings: 'ss01';
+    -webkit-font-smoothing: antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-petroleo);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
