@@ -1,6 +1,8 @@
 # Context Engine — especificação
 
-> Status: **proposta para aprovação** · Componente central do produto.
+> Status: **proposta aprovada**; v1 definida para a Etapa 2 ([`../development/etapa-2.md`](../development/etapa-2.md)) · Componente central do produto.
+
+> **v1 (Etapa 2, D9):** apenas os passos determinísticos do pipeline (§3: passos 1, 2, 5, 6, 7 e 8). O passo 3 (extração de texto livre) usa a porta `LlmProvider` com `FakeLlm` nos testes; provedor real só no PR 2.10, após PD-08 e PD-15. Sem LLM, notas livres não geram fatos nem inferências.
 
 ## 1. Propósito
 
@@ -17,9 +19,9 @@ O Context Engine **não** decide se o contato pode ser abordado (isso é do `pol
 | 3 | Reconstruir a linha do tempo | Ordenação + agrupamento por oportunidade (determinístico) |
 | 4 | Identificar o estágio da negociação | Regras sobre campos estruturados; IA só para texto livre |
 | 5 | Identificar informações ausentes | Checklist determinístico → `unknowns` |
-| 6 | Avaliar suficiência e confiabilidade | Rubrica determinística (seção 5) |
-| 7 | Diferenciar fatos de inferências | Estrutura de dados separada (seção 4) |
-| 8 | Selecionar a estratégia de retomada | Tabela de decisão (seção 6) |
+| 6 | Avaliar suficiência e confiabilidade | Rubrica determinística (§5) |
+| 7 | Diferenciar fatos de inferências | Estrutura de dados separada (§4) |
+| 8 | Selecionar a estratégia de retomada | Tabela de decisão (§6) |
 | 9 | Contextual / parcial / neutra | Saída `strategy` |
 | 10 | Fornecer contexto ao agente executor | `ContextPackage` versionado |
 
@@ -39,9 +41,9 @@ flowchart TD
   I --> J[ContextPackage → context_snapshots]
 ```
 
-- Etapas 1, 2, 5 (quando há campos estruturados), 6, 7 e 8 são **determinísticas**.
-- Etapa 3 usa LLM **somente** sobre texto livre (notas de vendedor, corpo de e-mails, transcrições) e retorna itens com `evidence_event_ids` obrigatórios.
-- Etapa 4 descarta qualquer item extraído cujo evento de evidência não exista ou não contenha o trecho citado (verificação por substring/normalização). Itens descartados viram registro de qualidade, não fatos.
+- Os passos 1, 2, 5 (quando há campos estruturados), 6, 7 e 8 são **determinísticos**.
+- O passo 3 usa LLM **somente** sobre texto livre (notas de vendedor, corpo de e-mails, transcrições) e retorna itens com `evidence_event_ids` obrigatórios.
+- O passo 4 descarta qualquer item extraído cujo evento de evidência não exista ou não contenha o trecho citado (verificação por substring/normalização). Itens descartados viram registro de qualidade, não fatos.
 - Se o LLM falhar ou estiver indisponível, o engine segue apenas com fatos estruturados — no pior caso, cai para `neutral`. **O engine nunca bloqueia por falha de IA.**
 
 ## 4. Contrato de saída — `ContextPackage`
@@ -55,8 +57,8 @@ type ContextPackage = {
   facts: Fact[];
   inferences: Inference[];
   unknowns: Unknown[];
-  stage: NegotiationStage;          // ver 4.1
-  interruption: InterruptionType;   // ver 4.1
+  stage: NegotiationStage;          // §4.1
+  interruption: InterruptionType;   // §4.1
   sufficiency: { level: "sufficient" | "partial" | "insufficient"; score: number; breakdown: Record<string, number> };
   strategy: "contextual" | "partial_contextual" | "neutral";
   strategyReason: string;           // gerado por regra, legível
@@ -78,7 +80,7 @@ type Inference = {
   rationale: string;
   evidenceEventIds: string[];
   confidence: number;               // 0..1
-  usableInMessage: boolean;         // decidido por regra (ver 7)
+  usableInMessage: boolean;         // decidido por regra (§7)
 };
 
 type Unknown = { field: string; impact: "high" | "medium" | "low" };
@@ -125,7 +127,7 @@ Os pesos ficam em configuração versionada (`engineVersion`), para que mudança
 | `insufficient` | `neutral` | Modelo neutro aprovado + variáveis simples (`nome`, `empresa`) |
 
 Regras adicionais (sobrepõem a tabela):
-- Fatos sensíveis (reclamação, disputa, cobrança, cancelamento por insatisfação) → no máximo `partial_contextual` e sinalização para revisão humana, mesmo em Nível 2/3. **[PENDENTE: lista de sensíveis]**
+- Dados sensíveis (lista provisória em `etapa-2.md` §8: reclamação, disputa, cobrança, cancelamento por insatisfação, saúde, colunas marcadas) → no máximo `partial_contextual`, revisão humana obrigatória, mesmo em Nível 2/3. Eventos sensíveis **não** geram inferências, **não** entram na prioridade nem em prompts; podem aparecer como fato apenas na tela, com aviso (D13).
 - Sem modelo neutro aprovado para o canal → candidato não pode seguir na estratégia `neutral`; fica bloqueado com motivo `missing_neutral_template`.
 - A campanha pode forçar `neutral` para todos (modo conservador).
 
@@ -162,7 +164,23 @@ O resultado fica em `message_drafts.claims_check` e é visível na tela de aprov
   - taxa de reprovação no *claim check*.
 - Rodado em CI quando arquivos de `context/` ou prompts mudam.
 
-## 10. Interfaces
+## 10. Priorização v1 (Etapa 2, D10)
+
+Calculada em `recovery` sobre o `ContextPackage` e a elegibilidade; determinística, versionada (`priority@1`) e reproduzível (mesma entrada → mesma ordem, desempate por id).
+
+| Fator (pesos a calibrar) | Origem |
+|---|---|
+| Recência da última interação (faixas) | Fato `last_interaction` |
+| Estágio alcançado (proposta > negociação > contato) | `stage` / `interruption` |
+| Valor da oportunidade relativo à base da organização | `deals.amount` |
+| Cliente: tempo desde a última compra | Fato `purchase` |
+| Suficiência do contexto | `sufficiency.level` |
+
+- Só candidatos **elegíveis** recebem prioridade; bloqueados ficam sem nota e com motivo.
+- Cada candidato guarda os fatores e seus pontos (`priority_factors`), exibidos na tela.
+- Dados sensíveis e inferências nunca entram no cálculo. IA, quando existir, entra como fator de peso limitado e nunca altera elegibilidade.
+
+## 11. Interfaces
 
 ```ts
 interface ContextEngine {

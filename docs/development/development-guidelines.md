@@ -38,7 +38,7 @@
 | Isolamento entre tenants | Toda tabela nova |
 | Idempotência | Todo job com efeito externo e todo webhook |
 | Avaliação de IA (*golden*) | Mudança em `context/`, prompts ou modelos |
-| E2E | Fluxo principal do MVP (a partir da Etapa 8) |
+| E2E | Fluxo principal do MVP (a partir da Etapa 5) |
 
 Princípios: preferir testes objetivos e automatizados a revisões manuais repetitivas; executar os testes pertinentes à alteração; CI roda tudo antes do merge.
 

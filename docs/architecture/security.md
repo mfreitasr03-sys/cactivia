@@ -94,10 +94,10 @@ Rotas: `/entrar`, `/cadastro`, `/convite`, `/organizacoes`, `/o/[orgId]`, `/o/[o
 |---|---|
 | Papéis | Empresa cliente = **controladora**; RETORNA = **operadora**. Contrato (DPA) define instruções |
 | Base legal para contato | Definida pela controladora por campanha/canal **[PD-01]**; o sistema registra a base informada |
-| Minimização | Importar só colunas mapeadas; prompts com o mínimo necessário **[PD-15]** |
-| Direitos do titular | Exportar e excluir dados de um contato; exclusão mantém hash na supressão para não recontatar |
+| Minimização | Importar só colunas mapeadas; dados sensíveis só se mapeados e marcados (§4.3); prompts com o mínimo necessário **[PD-15]** |
+| Direitos do titular | Exclusão física dos dados pessoais do contato (Etapa 2, D12), retendo só o HMAC de supressão (§4.2) pelo prazo da justificativa jurídica; exportação em etapa posterior |
 | Opt-out | Link/palavra-chave em toda mensagem; processamento imediato e auditado |
-| Retenção | Prazos configuráveis **[PD-13]**; expurgo por job |
+| Retenção | Prazos configuráveis **[PD-13]**; expurgo por job. Provisório: arquivo bruto e staging de importação, 30 dias após a conclusão |
 | Transferência internacional | Uso de LLMs fora do Brasil documentado e informado à controladora **[PD-08]** |
 | Registro de operações | `audit_log` + `ai_invocations` |
 | Incidentes | Procedimento de resposta e notificação a definir antes de produção |
@@ -127,11 +127,38 @@ Regras:
 - **Importação:** permissão só é criada se houver **evidência verificável**:
   - **por linha** — colunas mapeadas com origem e data da autorização (ex.: id do formulário, data do opt-in, id do registro no CRM); ou
   - **por atestado da empresa cliente**, que é uma **declaração auditável da controladora**, não uma caixa de seleção. Contém: texto de declaração versionado; origem dos contatos; finalidade; base legal; **referência ou anexo de evidência** (ex.: exportação de registros de consentimento, cláusula contratual, política de captação, id do formulário); escopo (arquivo por hash SHA-256 e linhas abrangidas); identidade e papel `admin` do declarante, com reautenticação; data e hora. Sem evidência anexada ou referenciada, o atestado é recusado.
+  - **Vínculos obrigatórios do atestado** (Etapa 2): organização; `import_job` e SHA-256 do arquivo (recusado se divergir do arquivo armazenado); canais e finalidade; base legal; escopo (todas as linhas ou intervalo/filtro declarado); referência de evidência (obrigatória) e anexo (opcional); versão e hash do texto da declaração; declarante `owner`/`admin` com reautenticação há no máximo 10 minutos; data e hora. Permissões criadas por atestado apontam para ele (`attestation_id`) e para a linha de origem.
   - Atestado sem evidência, colunas ausentes ou evidência inconsistente → contatos importados **sem** permissão (podem ser analisados, não contatados).
   - O RETORNA, como operador, registra e preserva a declaração; a responsabilidade pela veracidade é da controladora, e o atestado é exportável para auditoria.
 - **Mensagem recebida** do contato abre janela de atendimento, mas **não** cria permissão para campanhas futuras de reativação.
-- **Revogação** prevalece sobre qualquer permissão anterior e gera também entrada em `suppression_entries`.
+- **Revogação** prevalece sobre qualquer permissão anterior e gera também entrada em `suppression_entries`, **com o alcance pedido** (canal e finalidade da solicitação registrada). Bloqueio universal só com justificativa registrada: pedido explícito para cessar todo contato, reclamação, determinação legal ou decisão da controladora; pedido ambíguo é tratado como universal até revisão humana (D8, resolve PD-12).
 - Evidências exportáveis por contato para atender o titular ou a controladora.
+
+### 4.2 Identificador de supressão (HMAC)
+
+| Tema | Regra |
+|---|---|
+| Cálculo | `HMAC-SHA256(chave[versão], organization_id ‖ canal ‖ valor normalizado)`. A organização na entrada impede correlação do mesmo titular entre clientes; o canal impede correlação entre e-mail e telefone |
+| Por que HMAC | Telefones e e-mails têm espaço pequeno: hash simples é reversível por força bruta. Sem a chave, o identificador não revela nem correlaciona o valor |
+| Chave | `SUPPRESSION_HMAC_KEYS` (versões `vN`, uma marcada como atual), só no servidor (web e worker), em cofre de segredos; nunca no banco, em logs, no navegador ou em métricas |
+| Versão | Cada entrada guarda `key_version`. A verificação calcula o HMAC com todas as versões ativas |
+| Rotação | Novas entradas usam a versão atual. Entradas antigas são recalculadas quando o contato ainda existe; após exclusão não há valor para recalcular, então a versão antiga só é aposentada quando todas as entradas dela expirarem (`retain_until`). Chave comprometida → nova versão + revisão das entradas afetadas |
+| Retenção | Apenas o necessário para não recontatar quem pediu exclusão ou opt-out, pelo prazo da justificativa jurídica (PD-13, PD-01) |
+
+### 4.3 Dados sensíveis (Etapa 2, D13)
+
+- Lista provisória em [`etapa-2.md`](../development/etapa-2.md) §8 (configuração versionada, validação jurídica pendente). Categorias especiais da LGPD não são mapeadas; coluna detectada é rejeitada.
+- Minimização: só entram se a coluna for mapeada e marcada. Eventos ficam com `sensitivity = sensitive`; o contato com `has_sensitive_data`.
+- Uso restrito: **não** alimentam inferências nem prioridade; estratégia máxima `partial_contextual`; revisão humana obrigatória antes de qualquer abordagem; exibidos com aviso.
+- Não vão a prompts de LLM (quando houver, PR 2.10).
+
+### 4.4 Importação de arquivos (Etapa 2)
+
+- Upload em partes por rotas da própria aplicação (sessão + `withMember` + permissão `import`); sem chave de serviço, sem bucket público. Arquivo guardado no banco, sob RLS, com SHA-256 calculado no servidor.
+- Limites provisórios: 20 MB e 100 mil linhas; leitura em streaming com memória limitada; codificação e separador detectados, nunca executados.
+- Relatórios exportados neutralizam fórmulas (células iniciadas por `=`, `+`, `-`, `@`, tab, CR).
+- Idempotência e concorrência conforme [`etapa-2.md`](../development/etapa-2.md) §7: chaves de negócio por lote, transição de linha atômica, unicidades por organização e trava consultiva sobre as chaves de deduplicação.
+- O worker recarrega o job dentro do contexto da organização; o id vindo da fila não é confiável por si.
 
 ## 5. Governança de comunicação
 

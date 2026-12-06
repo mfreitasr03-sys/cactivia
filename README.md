@@ -29,7 +29,7 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 | Banco | PostgreSQL 17 (Supabase) + Drizzle | Em uso: papéis, migrações, RLS |
 | Autenticação | Supabase Auth (só no servidor, cookies httpOnly) | Em uso |
 | UI | Tailwind CSS + shadcn/ui | A partir das telas de produto |
-| IA | Camada própria agnóstica de fornecedor | Etapa 5 |
+| IA | Camada própria agnóstica de fornecedor | Etapa 2 (porta e `FakeLlm`); provedor real no PR 2.10 |
 | Hospedagem | Vercel (web) + container (worker) + Supabase | Pendente (PD-07, PD-09) |
 
 Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architecture/architecture-decisions.md).

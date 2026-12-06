@@ -1,6 +1,6 @@
 # Modelo inicial de entidades
 
-> Status: **proposta para aprovação**. Nomes em inglês no banco (`snake_case`), documentação em português.
+> Status: **proposta aprovada**; seções 2, 3, 4 e 5 revisadas para a Etapa 2 ([`../development/etapa-2.md`](../development/etapa-2.md)). Nomes em inglês no banco (`snake_case`), documentação em português.
 
 ## Convenções
 
@@ -8,7 +8,9 @@
 - Índices compostos começam por `organization_id`.
 - Enumerações como `text` + `CHECK` (mais fácil de evoluir que `enum` do Postgres).
 - Dados vindos de fora preservam o original em `raw jsonb`.
-- Exclusão lógica (`deleted_at`) apenas onde há necessidade de auditoria; exclusão por LGPD é física + registro em `audit_log`.
+- Exclusão lógica (`deleted_at`) apenas onde há necessidade de auditoria; exclusão por LGPD é física + registro em `audit_log` sem dados pessoais; só o HMAC de supressão é retido (D12).
+- Toda unicidade e chave de deduplicação inclui `organization_id`.
+- Valores vindos de fontes externas guardam origem e data de referência (`field_observations`, D5).
 
 ## Visão geral
 
@@ -53,8 +55,9 @@ erDiagram
 |---|---|---|
 | `data_sources` | `type` (`csv`, `hubspot`, `rd_station`…), `name`, `config`, `mode` | CSV no MVP |
 | `mapping_profiles` | `data_source_id`, `entity_type`, `column_map jsonb` | Mapeamento reutilizável |
-| `import_jobs` | `data_source_id`, `file_path`, `file_sha256`, `status`, `stats jsonb` | `file_sha256` ajuda a detectar reimportação |
-| `import_rows` | `import_job_id`, `row_number`, `raw jsonb`, `status`, `errors jsonb`, `entity_id` | Staging; erros por linha |
+| `import_jobs` | `data_source_id`, `kind` (`contacts`/`activities`, D2), `mapping_profile_id`, `file_sha256`, `byte_size`, `row_count`, `reference_date` (data de referência da base, opcional), `status`, `stats jsonb`, `created_by`, `completed_at` | `file_sha256` avisa reimportação; não impede (a idempotência está nas chaves) |
+| `import_files` | `import_job_id`, `part_number`, `content bytea`, `byte_size` | Arquivo em partes, privado à organização; expurgo 30 dias após conclusão (D3, provisório até PD-13) |
+| `import_rows` | `import_job_id`, `row_number`, `raw jsonb`, `normalized jsonb`, `status` (`pending`/`committed`/`skipped`/`invalid`/`conflict`/`duplicate_in_file`), `errors jsonb`, `entity_refs jsonb` | Único (`import_job_id`, `row_number`). Transição `pending → committed` na mesma transação do efeito. Mesmo prazo de expurgo |
 | `external_refs` | `source`, `external_id`, `entity_type`, `entity_id` | Único (`organization_id`, `source`, `entity_type`, `external_id`) → idempotência |
 
 ## 3. Registros canônicos
@@ -62,29 +65,28 @@ erDiagram
 | Tabela | Campos principais | Observações |
 |---|---|---|
 | `companies` | `name`, `document` (CNPJ, opcional), `segment`, `raw` | |
-| `contacts` | `full_name`, `first_name`, `company_id`, `universe` (`customer`/`lead`), `lifecycle_stage`, `owner_name`, `last_interaction_at`, `raw` | `universe` pode ser derivado |
+| `contacts` | `full_name`, `first_name`, `company_id`, `universe` (`customer`/`lead`), `lifecycle_stage`, `owner_name`, `last_interaction_at`, `has_sensitive_data`, `raw` | `universe` pode ser derivado. `has_sensitive_data` (D13) exige revisão humana antes de abordagem |
 | `contact_channels` | `contact_id`, `channel` (`email`/`whatsapp`/`phone`), `value_normalized`, `is_valid` | Único (`organization_id`, `channel`, `value_normalized`). Permissões ficam em `communication_permissions` |
-| `products` | `name`, `external_code` | |
-| `deals` | `contact_id`, `company_id`, `title`, `stage`, `status` (`open`/`won`/`lost`), `amount`, `currency`, `loss_reason_raw`, `loss_reason_code`, `opened_at`, `closed_at`, `raw` | Oportunidades históricas |
-| `deal_products` | `deal_id`, `product_id` | Produtos de interesse |
-| `timeline_events` | `contact_id`, `deal_id`, `type` (`call`, `email`, `message`, `meeting`, `proposal`, `note`, `stage_change`, `purchase`…), `direction`, `occurred_at`, `author`, `summary`, `body`, `source`, `source_ref`, `raw` | **Fatos**. Imutáveis após importação (correções geram novo evento) |
+| `deals` | `contact_id`, `company_id`, `title`, `stage`, `status` (`open`/`won`/`lost`), `amount`, `currency`, `product_names text[]`, `loss_reason_raw`, `loss_reason_code`, `opened_at`, `closed_at`, `raw` | Oportunidades históricas. Produtos como texto na Etapa 2; tabelas `products`/`deal_products` ficam para quando houver catálogo |
+| `timeline_events` | `contact_id`, `deal_id`, `type` (`call`, `email`, `message`, `meeting`, `proposal`, `note`, `stage_change`, `purchase`…), `direction`, `occurred_at`, `occurred_at_assumed_tz`, `author`, `summary`, `body`, `sensitivity` (`normal`/`sensitive`), `source`, `source_ref`, `import_row_id`, `dedup_key`, `raw` | **Fatos**. Imutáveis (correções geram novo evento). Único (`organization_id`, `dedup_key`): (fonte, referência) ou hash de (contato, tipo, data, conteúdo normalizado) |
+| `field_observations` | `entity_type`, `entity_id`, `field`, `value jsonb`, `source`, `import_row_id`, `observed_at` (data de referência na origem), `assumptions jsonb` (fuso, DDI), `applied` (bool), `recorded_at` | Só inserção. Histórico de cada valor recebido (D5): o canônico só muda se `observed_at` ≥ a do valor atual; sem data não substitui valor com data. Removidas na exclusão do contato |
 
 ## 4. Recuperação e contexto
 
 | Tabela | Campos principais | Observações |
 |---|---|---|
-| `campaigns` | `name`, `universe`, `objective`, `eligibility_rules jsonb`, `autonomy_level` (1–3), `allowed_channels`, `cadence_id`, `contact_window jsonb`, `limits jsonb`, `neutral_template_ids`, `status`, `paused_at` | Autonomia por campanha |
-| `recovery_candidates` | `campaign_id`, `contact_id`, `eligibility_status`, `eligibility_reasons jsonb`, `priority_score`, `priority_factors jsonb`, `interruption_type`, `status` | Único (`campaign_id`, `contact_id`) |
+| `campaigns` | `name`, `universe`, `purpose`, `objective`, `eligibility_rules jsonb`, `autonomy_level` (1–3), `allowed_channels`, `cadence_id`, `contact_window jsonb`, `limits jsonb`, `neutral_template_ids`, `status`, `paused_at` | Autonomia por campanha. Na Etapa 2 só existe em `draft` (lista de reativação, D11) |
+| `recovery_candidates` | `campaign_id`, `contact_id`, `eligibility_status`, `eligibility_reasons jsonb`, `priority_score`, `priority_factors jsonb`, `priority_version`, `interruption_type`, `requires_human_review`, `status` | Único (`campaign_id`, `contact_id`). Bloqueado → `priority_score` nulo. Fatores nunca usam dados sensíveis (D13) |
 | `context_snapshots` | `candidate_id`, `engine_version`, `sufficiency` (`sufficient`/`partial`/`insufficient`), `sufficiency_score`, `stage`, `facts jsonb`, `inferences jsonb`, `unknowns jsonb`, `strategy` (`contextual`/`partial_contextual`/`neutral`), `ai_invocation_ids` | Imutável; novo snapshot a cada reanálise |
 
 ## 5. Políticas
 
 | Tabela | Campos principais | Observações |
 |---|---|---|
-| `communication_permissions` | `contact_channel_id`, `channel`, `purpose`, `legal_basis`, `status`, `source`, `evidence jsonb`, `captured_at`, `recorded_by`, `expires_at`, `revoked_at`, `revocation_source` | Somente inserção; detalhes em `security.md` §4.1 |
-| `permission_attestations` | `import_job_id`, `file_sha256`, `row_scope`, `purpose`, `legal_basis`, `source_description`, `evidence_refs jsonb`, `evidence_file_paths`, `declaration_text_version`, `attested_by`, `attester_role`, `reauthenticated_at`, `attested_at` | Declaração auditável da controladora; sem evidência → recusado |
+| `communication_permissions` | `contact_channel_id`, `channel`, `purpose`, `legal_basis`, `status`, `source`, `evidence jsonb`, `attestation_id`, `import_row_id`, `captured_at`, `recorded_by`, `expires_at`, `revoked_at`, `revocation_source` | Somente inserção; detalhes em `security.md` §4.1 |
+| `permission_attestations` | `organization_id`, `import_job_id`, `file_sha256`, `row_scope jsonb` (todas as linhas ou intervalo/filtro declarado), `channels`, `purpose`, `legal_basis`, `source_description`, `evidence_refs jsonb` (obrigatório), `evidence_file_id` (opcional), `declaration_text_version`, `declaration_text_sha256`, `attested_by`, `attester_role`, `reauthenticated_at`, `attested_at` | Declaração auditável da controladora. Recusado sem evidência, sem reautenticação ≤ 10 min, com papel abaixo de `admin` ou com `file_sha256` diferente do job |
 | `schedules` | `kind` (`campaign_start`, `automated_service`, `team_availability`), `owner_type` (org/campanha/equipe), `owner_id`, `timezone`, `rules jsonb` (dias/horas, `always_on`), `holidays` | Três horários distintos (`whatsapp.md` §5.1) |
-| `suppression_entries` | `channel` (ou `all`), `value_hash`, `reason` (`opt_out`, `bounce`, `complaint`, `manual`, `legal`), `source`, `created_by` | Hash do valor normalizado: permite bloquear mesmo após exclusão do contato |
+| `suppression_entries` | `channel` (ou `all`), `purpose` (ou `all`), `value_hmac`, `key_version`, `reason` (`opt_out`, `bounce`, `complaint`, `manual`, `legal`, `erasure`), `scope_justification`, `source`, `created_by`, `retain_until` | Só inserção. HMAC por organização e versão de chave (`security.md` §4.2): bloqueia mesmo após exclusão do contato. Alcance conforme o pedido (D8); `all` exige `scope_justification` |
 | `channel_configs` | `channel`, `provider`, `mode` (`live`/`sandbox`/`simulated`), `onboarding_method` (`meta_test_number`/`assisted`/`embedded_signup`/`bsp`), `meta_access_level`, `credentials_ref`, `daily_limit`, `hourly_limit`, `paused_at` | Credenciais em cofre por organização; nunca compartilhadas |
 | `message_templates` | `channel`, `name`, `version`, `language`, `body`, `strategy` (`contextual`/`partial_contextual`/`neutral`), `universe`, `interruption_types`, `internal_approval_status`, `approved_by` | Versões imutáveis; neutras exigem aprovação da empresa |
 | `template_parameters` | `template_id`, `position`, `semantic_type` (`first_name`, `product_of_interest`…), `max_length`, `required` | Base para preenchimento contextual |
