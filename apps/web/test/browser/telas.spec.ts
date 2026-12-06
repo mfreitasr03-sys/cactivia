@@ -34,7 +34,9 @@ async function invite(email: string, roleLabel?: string) {
   await owner.goto(`/o/${orgId}/membros`);
   await owner.getByLabel('E-mail da pessoa').fill(email);
   if (roleLabel)
-    await owner.getByLabel('Papel', { exact: true }).selectOption({ label: roleLabel });
+    await owner
+      .getByRole('combobox', { name: /^Papel(?! de )/ })
+      .selectOption({ label: roleLabel });
   await owner.getByRole('button', { name: 'Gerar link de convite' }).click();
   const link = await owner.getByLabel('Link do convite').inputValue();
   expect(new URL(link).search).toBe('');
