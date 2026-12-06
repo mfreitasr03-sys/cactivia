@@ -45,6 +45,17 @@ pnpm test && pnpm test:integration
 - `pnpm db:reset` recria o banco do zero; recusa rodar fora de `APP_ENV=local|test`.
 - As migrações do Supabase CLI ficam desabilitadas: a única fonte é `packages/db/migrations` (Drizzle).
 
+### Variáveis da web (autenticação)
+
+| Variável | Observação |
+|---|---|
+| `APP_BASE_URL` | Base pública (Origin e redirecionamentos). Produção: https obrigatório |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Do `pnpm exec supabase status`. Só no servidor; nunca a chave de serviço |
+| `ORG_CREATION_ALLOWED_EMAILS` | E-mails separados por vírgula; vazio = ninguém cria organização |
+| `AUTH_REQUIRE_MFA_FOR_ADMINS` | `true`/`false`, sem padrão. `false` até existir fluxo de MFA |
+
+E-mails do Supabase local (confirmação e magic link) aparecem em http://127.0.0.1:54324.
+
 ## Teste (CI)
 
 GitHub Actions (`.github/workflows/ci.yml`), em todo PR e push na `main`:
@@ -54,6 +65,7 @@ GitHub Actions (`.github/workflows/ci.yml`), em todo PR e push na `main`:
 | Lint, formato, tipos e testes de unidade | ESLint (inclui regra de fronteiras), Prettier, `tsc`, Vitest |
 | Testes de integração (Postgres 17) | Serviço `postgres:17` efêmero → bootstrap → migração (duas vezes) → reset → testes **sem** a credencial administrativa |
 | Build web e worker | `next build` e bundle do worker |
+| Supabase local (Docker) | Supabase real: bootstrap, migração, reset, toda a integração e autenticação de ponta a ponta contra `next start` (cadastro, e-mail, login, renovação, logout, magic link). Roda em todo PR |
 
 As senhas no workflow são de um banco descartável do CI, não segredos.
 

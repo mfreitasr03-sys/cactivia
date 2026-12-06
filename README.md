@@ -27,7 +27,7 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 | Web/API | Next.js (App Router) | Em uso: rota de saúde |
 | Processamento assíncrono | Worker Node dedicado + pg-boss (fila em Postgres) | Em uso: job técnico |
 | Banco | PostgreSQL 17 (Supabase) + Drizzle | Em uso: papéis, migrações, RLS |
-| Autenticação | Supabase Auth | Etapa 1 |
+| Autenticação | Supabase Auth (só no servidor, cookies httpOnly) | Em uso |
 | UI | Tailwind CSS + shadcn/ui | A partir das telas de produto |
 | IA | Camada própria agnóstica de fornecedor | Etapa 5 |
 | Hospedagem | Vercel (web) + container (worker) + Supabase | Pendente (PD-07, PD-09) |
@@ -77,6 +77,7 @@ pnpm web:dev                        # web → http://localhost:3000/api/health
 | `pnpm db:reset` | Recria o banco do zero (só `APP_ENV=local` ou `test`) |
 | `pnpm db:stop` | Para o Supabase local |
 | `pnpm build` | Build da web e do worker |
+| `pnpm test:e2e` | Autenticação de ponta a ponta (requer Supabase local e `next start`; ver workflow) |
 
 Detalhes de papéis, variáveis e ambientes: [`docs/development/environments.md`](docs/development/environments.md).
 
