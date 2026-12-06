@@ -13,7 +13,56 @@ const postgresUrl = z
 
 const base = z.object({ APP_ENV: appEnvName });
 
-export const appEnvSchema = base.extend({ DATABASE_URL_APP: postgresUrl });
+const httpUrl = z
+  .string()
+  .min(1)
+  .refine((v) => {
+    try {
+      return ['http:', 'https:'].includes(new URL(v).protocol);
+    } catch {
+      return false;
+    }
+  }, 'deve ser uma URL http(s)');
+
+/** Lista de e-mails separada por vírgula; vazia significa ninguém. */
+const emailList = z.string().transform((v, ctx) => {
+  const items = v
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  for (const e of items) {
+    if (!z.email().safeParse(e).success) {
+      ctx.addIssue({ code: 'custom', message: 'contém e-mail inválido' });
+      return z.NEVER;
+    }
+  }
+  return items;
+});
+
+/** Booleano explícito: só "true" ou "false" (sem padrão). */
+const explicitBoolean = z.enum(['true', 'false']).transform((v) => v === 'true');
+
+export const appEnvSchema = base
+  .extend({
+    DATABASE_URL_APP: postgresUrl,
+    /** Base pública da aplicação (verificação de Origin e redirecionamentos). */
+    APP_BASE_URL: httpUrl,
+    /** Supabase Auth. Usado só no servidor (sem cliente no navegador). */
+    SUPABASE_URL: httpUrl,
+    /** Chave publicável (pública por natureza). Nunca a chave de serviço. */
+    SUPABASE_PUBLISHABLE_KEY: z
+      .string()
+      .min(1)
+      .refine((v) => !/service_role|sb_secret_/i.test(v), 'não use a chave de serviço'),
+    ORG_CREATION_ALLOWED_EMAILS: emailList,
+    /** Exigir MFA (aal2) de owner/admin. Só "true" após existir cadastro e recuperação de MFA. */
+    AUTH_REQUIRE_MFA_FOR_ADMINS: explicitBoolean,
+  })
+  .superRefine((env, ctx) => {
+    if (env.APP_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {
+      ctx.addIssue({ code: 'custom', path: ['APP_BASE_URL'], message: 'produção exige https' });
+    }
+  });
 export const workerEnvSchema = base.extend({ DATABASE_URL_WORKER: postgresUrl });
 export const migratorEnvSchema = base.extend({ DATABASE_URL_MIGRATOR: postgresUrl });
 
