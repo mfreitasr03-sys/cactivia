@@ -479,6 +479,54 @@ describe('CHECKs', () => {
     );
   });
 
+  it('direção do evento: NULL e valores válidos aceitos; inválida recusada', async () => {
+    for (const [type, direction] of [
+      ['note', null],
+      ['meeting', null],
+      ['stage_change', null],
+      ['purchase', null],
+      ['call', 'inbound'],
+      ['email', 'outbound'],
+    ] as const) {
+      const r = await rows<{ direction: string | null }>(
+        asWorker(A, async (tx) => {
+          const ins = (await tx.execute(
+            stmt('timeline_events', A, { type, direction }),
+          )) as unknown as {
+            rows: { id: string }[];
+          };
+          return tx.execute(
+            sql`select direction from app.timeline_events where id = ${ins.rows[0]!.id}`,
+          );
+        }),
+      );
+      expect(r[0]!.direction, `${type}/${direction}`).toBe(direction);
+    }
+    await expectDbError(
+      asWorker(A, (tx) => tx.execute(stmt('timeline_events', A, { direction: 'internal' }))),
+      /check constraint "timeline_events_direction"/,
+    );
+  });
+
+  it('status do negócio: NULL sem padrão e valores válidos aceitos; inválido recusado', async () => {
+    const created = await rows<{ status: string | null }>(
+      asWorker(A, async (tx) => {
+        const ins = (await tx.execute(stmt('deals', A))) as unknown as {
+          rows: { id: string }[];
+        };
+        return tx.execute(sql`select status from app.deals where id = ${ins.rows[0]!.id}`);
+      }),
+    );
+    expect(created[0]!.status).toBeNull(); // origem sem status: nada é assumido
+    for (const status of ['open', 'won', 'lost']) {
+      await asWorker(A, (tx) => tx.execute(stmt('deals', A, { status })));
+    }
+    await expectDbError(
+      asWorker(A, (tx) => tx.execute(stmt('deals', A, { status: 'paused' }))),
+      /check constraint "deals_status"/,
+    );
+  });
+
   it('valor com moeda explícita é aceito', async () => {
     await asWorker(A, (tx) => tx.execute(stmt('deals', A, { amount: '1500.00', currency: 'BRL' })));
   });
