@@ -11,6 +11,7 @@ import {
   withUser,
   type Tx,
 } from '../src/tenant';
+import { insert, seedCanonical } from './canonical-seed';
 import { expectDbError } from './db-error';
 import { urls } from './env';
 
@@ -52,6 +53,70 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
   audit_log: (org, actor) =>
     sql`insert into app.audit_log (organization_id, actor_type, actor_id, action)
         values (${org}, 'user', ${actor}, 'test.seed')`,
+  // Etapa 2. Tabelas que a web grava: o pai é criado na mesma instrução (CTE), então a
+  // recusa vem da RLS da organização, não de FK. As demais a web não grava (privilégio).
+  data_sources: (org, actor) =>
+    sql`insert into app.data_sources (organization_id, type, name, created_by)
+        values (${org}, 'csv', ${randomUUID()}, ${actor})`,
+  mapping_profiles: (org, actor) =>
+    sql`with ds as (insert into app.data_sources (organization_id, type, name, created_by)
+                    values (${org}, 'csv', ${randomUUID()}, ${actor}) returning id)
+        insert into app.mapping_profiles (organization_id, data_source_id, kind, name)
+        select ${org}, id, 'contacts', 'x' from ds`,
+  import_jobs: (org, actor) =>
+    sql`with ds as (insert into app.data_sources (organization_id, type, name, created_by)
+                    values (${org}, 'csv', ${randomUUID()}, ${actor}) returning id)
+        insert into app.import_jobs (organization_id, data_source_id, kind, created_by)
+        select ${org}, id, 'contacts', ${actor} from ds`,
+  import_files: (org, actor) =>
+    sql`with ds as (insert into app.data_sources (organization_id, type, name, created_by)
+                    values (${org}, 'csv', ${randomUUID()}, ${actor}) returning id),
+             j as (insert into app.import_jobs (organization_id, data_source_id, kind, created_by)
+                   select ${org}, id, 'contacts', ${actor} from ds returning id)
+        insert into app.import_files (organization_id, import_job_id, part_number, content, byte_size)
+        select ${org}, id, 1, '\\x00'::bytea, 1 from j`,
+  import_rows: (org) =>
+    insert('import_rows', {
+      organization_id: org,
+      import_job_id: randomUUID(),
+      row_number: 1,
+      raw: '{}',
+    }),
+  external_refs: (org) =>
+    insert('external_refs', {
+      organization_id: org,
+      data_source_id: randomUUID(),
+      entity_type: 'contact',
+      external_id: 'x',
+      contact_id: randomUUID(),
+    }),
+  companies: (org) =>
+    insert('companies', { organization_id: org, name: 'x', name_normalized: 'x' }),
+  contacts: (org) => insert('contacts', { organization_id: org, universe: 'lead' }),
+  contact_channels: (org) =>
+    insert('contact_channels', {
+      organization_id: org,
+      contact_id: randomUUID(),
+      channel: 'email',
+      value_normalized: 'x@exemplo.test',
+    }),
+  deals: (org) => insert('deals', { organization_id: org, contact_id: randomUUID() }),
+  timeline_events: (org) =>
+    insert('timeline_events', {
+      organization_id: org,
+      contact_id: randomUUID(),
+      type: 'note',
+      occurred_at: '2026-01-01T00:00:00Z',
+      source: 'csv',
+      dedup_key: randomUUID(),
+    }),
+  field_observations: (org) =>
+    insert('field_observations', {
+      organization_id: org,
+      contact_id: randomUUID(),
+      field: 'x',
+      source: 'csv',
+    }),
 };
 const orgColumn = (table: string) => (table === 'organizations' ? 'id' : 'organization_id');
 
@@ -80,6 +145,8 @@ beforeAll(async () => {
     },
     { userId: userB },
   );
+  // Etapa 2: cada tabela populada pelo papel que pode gravá-la.
+  await seedCanonical(app, worker, orgB, userB);
 });
 
 afterAll(async () => {
