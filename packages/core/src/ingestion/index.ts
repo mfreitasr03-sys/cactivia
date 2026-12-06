@@ -9,10 +9,13 @@ export {
   type CanonicalField,
 } from './catalog';
 export {
+  COLUMN_CLASSES,
   columnMapSchema,
   resolveMapping,
   suggestMapping,
+  type ColumnClass,
   type ColumnMap,
+  type ColumnSuggestion,
   type ResolvedMapping,
 } from './mapping';
 export {
