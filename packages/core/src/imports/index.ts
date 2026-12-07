@@ -39,3 +39,10 @@ export {
   type ImportStatus,
   type MemberCtx,
 } from './service';
+export {
+  getImportDiagnostics,
+  listImportProblemRows,
+  type ImportDiagnostics,
+  type ImportProblemRow,
+  type ImportProblemRowsPage,
+} from './diagnostics';

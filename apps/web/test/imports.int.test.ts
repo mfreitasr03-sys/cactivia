@@ -101,6 +101,9 @@ const routes = {
   finalize: () => import('../app/api/organizations/[orgId]/imports/[jobId]/finalize/route'),
   declaration: () => import('../app/api/organizations/[orgId]/imports/[jobId]/declaration/route'),
   cancel: () => import('../app/api/organizations/[orgId]/imports/[jobId]/cancel/route'),
+  diagnostics: () => import('../app/api/organizations/[orgId]/imports/[jobId]/diagnostics/route'),
+  diagnosticsRows: () =>
+    import('../app/api/organizations/[orgId]/imports/[jobId]/diagnostics/rows/route'),
 };
 
 async function ownerWithOrg() {
@@ -277,5 +280,42 @@ describe('listagem de importações (PR 2.6a)', () => {
 
     const anon = await call(list(req('GET', `/x`, null), params({ orgId: a.org })));
     expect(anon.status).toBe(401);
+  });
+});
+
+describe('diagnóstico A10 (PR 2.6b)', () => {
+  it('membro lê o diagnóstico da própria importação; outra organização recebe 404', async () => {
+    const a = await ownerWithOrg();
+    const b = await ownerWithOrg();
+    const { POST: create } = await routes.create();
+    const created = await call(
+      create(
+        req('POST', `/x`, a.owner, { kind: 'contacts', sourceName: 'Diag' }),
+        params({ orgId: a.org }),
+      ),
+    );
+    const jobId = created.body.jobId as string;
+
+    const { GET: diag } = await routes.diagnostics();
+    const own = await call(diag(req('GET', `/x`, a.owner), params({ orgId: a.org, jobId })));
+    expect(own.status).toBe(200);
+    expect(own.body.jobId).toBe(jobId);
+    expect(own.body.status).toBe('uploading');
+    expect(own.body.stats).toBeNull();
+
+    const cross = await call(diag(req('GET', `/x`, b.owner), params({ orgId: b.org, jobId })));
+    expect(cross.status).toBe(404);
+
+    const anon = await call(diag(req('GET', `/x`, null), params({ orgId: a.org, jobId })));
+    expect(anon.status).toBe(401);
+
+    const { GET: rows } = await routes.diagnosticsRows();
+    const ownRows = await call(
+      rows(req('GET', `/x?page=1&pageSize=5`, a.owner), params({ orgId: a.org, jobId })),
+    );
+    expect(ownRows.status).toBe(200);
+    expect(ownRows.body.total).toBe(0);
+    const crossRows = await call(rows(req('GET', `/x`, b.owner), params({ orgId: b.org, jobId })));
+    expect(crossRows.status).toBe(404);
   });
 });
