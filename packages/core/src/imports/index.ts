@@ -1,5 +1,14 @@
-// Módulo `imports` — serviço web da importação (Etapa 2, PR 2.5b).
+// Módulo `imports` — serviço web da importação (Etapa 2, PR 2.5b) e
+// consolidação pelo worker (PR 2.5c).
 export { ImportError, type ImportErrorCode } from './errors';
+export {
+  IMPORT_QUEUE_SCOPE,
+  processImport,
+  type ImportJobPayload,
+  type ImportJobStats,
+  type ProcessImportOptions,
+  type ProcessImportOutcome,
+} from './consolidate';
 export {
   appendPart,
   cancelImport,
