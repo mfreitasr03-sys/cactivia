@@ -10,6 +10,7 @@ const w = createWorker({
   pollingIntervalSeconds: 0.5,
   testQueueName: process.env.TEST_QUEUE,
   testHoldTransactionMs: Number(process.env.TEST_HOLD_MS ?? 0) || undefined,
+  importHoldTransactionMs: Number(process.env.TEST_IMPORT_HOLD_MS ?? 0) || undefined,
   bossOverrides: {
     superviseIntervalSeconds: 1,
     monitorIntervalSeconds: 1,
