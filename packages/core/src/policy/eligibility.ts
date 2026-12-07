@@ -144,13 +144,13 @@ async function hasUnverifiableCoveringBlock(
   channel: string,
   purpose: string,
 ): Promise<boolean> {
-  const versions = [...keyring.versions.keys()];
+  const versionsLiteral = `{${[...keyring.versions.keys()].join(',')}}`;
   const { rows } = await tx.execute<{ ok: boolean }>(sql`
     select exists(
       select 1 from app.suppression_entries e
        where e.value_kind = ${valueKind}
          and e.effect = 'block'
-         and not (e.key_version = any(${versions}))
+         and not (e.key_version = any(${versionsLiteral}::text[]))
          and (e.channel = ${channel} or e.channel = 'all')
          and (e.purpose = ${purpose} or e.purpose = 'all')
          and not exists (select 1 from app.suppression_entries s
