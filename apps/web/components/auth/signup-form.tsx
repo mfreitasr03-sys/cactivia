@@ -39,7 +39,7 @@ export function SignupForm({ onSent }: { onSent?: () => void }) {
         </Alert>
         <p className="text-tinta-suave">
           Abra o e-mail e clique em <em>Confirmar e-mail</em>. Depois disso você já entra no
-          RETORNA. Não chegou? Confira o spam ou cadastre-se de novo em alguns minutos.
+          CactivIA. Não chegou? Confira o spam ou cadastre-se de novo em alguns minutos.
         </p>
       </div>
     );

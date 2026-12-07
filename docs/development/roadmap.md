@@ -29,7 +29,7 @@ O caminho crítico do MVP é 0 → 1 → 2 → 3 → 4 → 5 → 6 (WhatsApp) �
 
 ### Etapa 0 — Fundação do repositório
 - **Objetivo:** base técnica para todo o resto, sem funcionalidade de produto.
-- **Entregáveis:** conta Meta de desenvolvedor e app do RETORNA com número de teste (PD-21); **início da Business Verification do RETORNA na Meta** (PD-22); monorepo `pnpm` (`apps/web`, `apps/worker`, `packages/core`, `packages/db`); TypeScript estrito; ESLint com regra de fronteiras entre módulos; Prettier; Vitest; Supabase CLI local; Drizzle configurado; `pg-boss` com job de exemplo; CI (lint, typecheck, testes); `.env.example`.
+- **Entregáveis:** conta Meta de desenvolvedor e app da CactivIA com número de teste (PD-21); **início da Business Verification da CactivIA na Meta** (PD-22); monorepo `pnpm` (`apps/web`, `apps/worker`, `packages/core`, `packages/db`); TypeScript estrito; ESLint com regra de fronteiras entre módulos; Prettier; Vitest; Supabase CLI local; Drizzle configurado; `pg-boss` com job de exemplo; CI (lint, typecheck, testes); `.env.example`.
 - **Dependências:** aprovação deste PR; PD-09, PD-18.
 - **Critérios de aceite:** `pnpm install && pnpm test` passa do zero; CI verde; worker processa um job de exemplo localmente; importação proibida entre módulos falha no lint.
 - **Riscos:** excesso de configuração inicial — limitar ao necessário.

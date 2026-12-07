@@ -1,10 +1,12 @@
-# RETORNA
+# CactivIA
 
-**Revenue Reactivation Platform** — B2B SaaS + Managed Recovery Operations.
+**Revenue Recovery Intelligence** — plataforma de inteligência comercial e agentes autônomos para identificar, recuperar e desenvolver oportunidades comerciais existentes na base das empresas.
 
-O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reconstrói o contexto de cada relacionamento e utiliza agentes de IA para retomar conversas, recuperar oportunidades comerciais e gerar novas oportunidades de receita.
+> Renomeação (2026-12-06): o produto anteriormente identificado como RETORNA/ReativAI passa a se chamar **CactivIA**. Identificadores técnicos legados (pacotes `@retorna/*`, papéis de banco, variáveis de ambiente e códigos internos) foram preservados por compatibilidade — ver o relatório da tarefa de renomeação.
 
-> O RETORNA **não é um CRM**. Ele opera sobre os dados dos CRMs existentes como uma camada especializada de inteligência e execução de recuperação comercial.
+A CactivIA analisa históricos de CRM, identifica clientes e leads inativos, reconstrói o contexto de cada relacionamento e utiliza agentes de IA para retomar conversas, recuperar oportunidades comerciais e gerar novas oportunidades de receita.
+
+> A CactivIA **não é um CRM**. Ela opera sobre os dados dos CRMs existentes como uma camada especializada de inteligência e execução de recuperação comercial.
 
 ## Status
 
@@ -13,7 +15,7 @@ O RETORNA analisa históricos de CRM, identifica clientes e leads inativos, reco
 ## Como funciona (visão curta)
 
 1. A empresa importa sua base (CSV no MVP; integrações com CRMs depois).
-2. O RETORNA normaliza os dados e reconstrói a linha do tempo comercial de cada contato.
+2. A CactivIA normaliza os dados e reconstrói a linha do tempo comercial de cada contato.
 3. O **Context Engine** separa fatos, inferências e desconhecidos e escolhe a abordagem: contextual, parcial ou neutra.
 4. O **Policy Engine** aplica, de forma determinística, permissões, opt-out, limites, janelas de contato e o nível de autonomia da campanha.
 5. Agentes executam cadências pelo WhatsApp Business Platform (canal principal, com templates aprovados e conversa livre na janela de 24 h) e por e-mail, interpretam respostas e encaminham oportunidades qualificadas ao time comercial.

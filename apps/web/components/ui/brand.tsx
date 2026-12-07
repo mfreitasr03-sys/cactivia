@@ -33,7 +33,7 @@ export function Brand({ tone = 'tinta' }: { tone?: 'tinta' | 'claro' }) {
   return (
     <span className={`inline-flex items-center gap-2 ${color}`}>
       <BrandMark />
-      <span className="text-[1.05rem] font-bold tracking-[0.08em]">RETORNA</span>
+      <span className="text-[1.05rem] font-bold tracking-[0.08em]">CACTIVIA</span>
     </span>
   );
 }

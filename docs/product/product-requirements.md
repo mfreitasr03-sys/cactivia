@@ -25,7 +25,7 @@ Os domínios abaixo são **lógicos**. Não implicam microsserviços (ver [ADR-0
 ### 2.1 Organização e acesso
 - **RF-01** Cadastro de empresa (organização/tenant) e de usuários vinculados a ela.
 - **RF-02** Papéis por organização. Proposta inicial: `owner`, `admin`, `operator` (opera campanhas e aprova envios), `sales` (recebe handoffs), `viewer`. **[PENDENTE: confirmar papéis]**
-- **RF-03** Um usuário pode pertencer a mais de uma organização (necessário para o modelo *Managed Recovery Operations*, em que a equipe RETORNA opera contas de clientes).
+- **RF-03** Um usuário pode pertencer a mais de uma organização (necessário para o modelo *Managed Recovery Operations*, em que a equipe CactivIA opera contas de clientes).
 
 ### 2.2 Entrada de dados (CSV no MVP)
 - **RF-10** Upload de arquivo CSV de contatos/empresas/oportunidades/atividades.
