@@ -22,7 +22,7 @@ export function AuthShell({
             Clientes que pararam de responder ainda são clientes.
           </p>
           <p className="mt-5 max-w-xs text-white/75">
-            O RETORNA reconstrói o histórico de cada relacionamento e retoma a conversa de onde ela
+            A CactivIA reconstrói o histórico de cada relacionamento e retoma a conversa de onde ela
             parou.
           </p>
         </div>

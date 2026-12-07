@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 
 export default function ConvitePage() {
   return (
-    <AuthShell title="Convite para o RETORNA" intro="Entre com o e-mail que recebeu o convite.">
+    <AuthShell title="Convite para a CactivIA" intro="Entre com o e-mail que recebeu o convite.">
       <InviteFlow />
     </AuthShell>
   );

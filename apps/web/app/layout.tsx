@@ -2,7 +2,7 @@ import '@fontsource-variable/schibsted-grotesk';
 import './globals.css';
 import type { ReactNode } from 'react';
 
-export const metadata = { title: { default: 'RETORNA', template: '%s · RETORNA' } };
+export const metadata = { title: { default: 'CactivIA', template: '%s · CactivIA' } };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
