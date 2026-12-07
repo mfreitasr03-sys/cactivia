@@ -71,8 +71,10 @@ export const appEnvSchema = base
   });
 export const workerEnvSchema = base.extend({
   DATABASE_URL_WORKER: postgresUrl,
-  SUPPRESSION_HMAC_KEYS: z.string().min(1).optional(),
-  SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1).optional(),
+  /** Chaves HMAC de supressão (Etapa 2.7c-2): OBRIGATÓRIAS no worker — sem
+   * elas o processo nem inicia (fail-fast); o gate falha fechado sem keyring. */
+  SUPPRESSION_HMAC_KEYS: z.string().min(1),
+  SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1),
 });
 export const migratorEnvSchema = base.extend({ DATABASE_URL_MIGRATOR: postgresUrl });
 

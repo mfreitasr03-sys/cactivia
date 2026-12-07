@@ -1,11 +1,14 @@
 import { PgBoss, type ConstructorOptions } from 'pg-boss';
 import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
+import type { SuppressionKeyring } from '@retorna/core/config';
 import { createDatabase } from '@retorna/db';
 import { exampleHandler } from './jobs/example';
 import { importHandler } from './jobs/import';
 
 export interface WorkerOptions {
   connectionString: string;
+  /** Keyring de supressão (Etapa 2.7c-2): obrigatório — o gate falha fechado sem ele. */
+  suppressionKeyring: SuppressionKeyring;
   name?: string;
   /** Somente para testes (intervalos curtos de supervisão). */
   bossOverrides?: Partial<ConstructorOptions>;
@@ -47,7 +50,10 @@ export function createWorker(opts: WorkerOptions) {
       await boss.work(
         QUEUES.import.name,
         { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
-        importHandler(db, { holdTransactionMs: opts.importHoldTransactionMs }),
+        importHandler(db, {
+          holdTransactionMs: opts.importHoldTransactionMs,
+          keyring: opts.suppressionKeyring,
+        }),
       );
     }
   }

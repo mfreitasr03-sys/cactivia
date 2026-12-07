@@ -14,6 +14,7 @@ export {
   createSuppressionBlock,
   createSuppressionBlockSystem,
   findActiveSuppressions,
+  isErasureSuppressed,
   releaseSuppressionBlock,
   resolveActiveSuppressions,
   ensureErasureSuppressions,
@@ -25,6 +26,7 @@ export {
 export {
   hmacEquals,
   normalizeSuppressionValue,
+  requireKeyring,
   suppressionHmac,
   suppressionHmacExternalRef,
   suppressionHmacsAllVersions,

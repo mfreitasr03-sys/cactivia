@@ -370,12 +370,13 @@ Upload e limite de 20 MB do arquivo, filas, gravação em `import_rows` e no mod
 
 Por linha `pending`, na ordem do arquivo, chamando os serviços do `core` dentro da transação restrita à organização:
 
+0. **Anti-ressurreição (2.7c-2, §12.19):** antes de qualquer escrita da linha, o gate `isErasureSuppressed` verifica se algum identificador da linha (e-mail, telefone, `external_ref` da mesma origem) tem block vigente com `reason = 'erasure'`; se sim, a linha termina `erasure_suppressed` (terminal) com `raw = '{}'`, `normalized = NULL` e `errors = [{ level: 'row', code: 'erasure_suppressed' }]`, sem nenhum efeito canônico. O gate roda depois dos advisory locks em lote (§12.11) e dentro da mesma transação.
 1. **Identidade (D4, §12.6):** resolve contato/empresa/negócio pelas chaves exatas; conflito encerra a linha como `conflict`, sem gravar efeito parcial da identidade.
 2. **Registros (`records`, D5, §12.7):** cria ou atualiza `contacts`, `companies`, `contact_channels`, `deals` a partir do `CanonicalCandidate`, sempre via observações.
 3. **Eventos (`history`):** atividades viram `timeline_events` com a `dedup_key` do PR 2.4 (contato já resolvido); eventos nunca são alterados (D5).
 4. **Valores restritos (D13):** gravados separados dos dados do contato, fora de inferência e priorização; o contato recebe `has_sensitive_data` (§8).
 5. **Permissões (`policy`, §12.8):** evidência por linha ou atestado geram `communication_permissions`; sem evidência válida, nenhum registro é criado.
-6. **Fecho da linha:** `import_rows.status` final (`committed`, `invalid`, `conflict`, `duplicate_in_file`) e as referências (`contact_id`, `company_id`, `deal_id`) são gravados **na mesma transação** dos efeitos (regra do §7). Linha `invalid` (erro de linha do §11.3) não grava efeito canônico.
+6. **Fecho da linha:** `import_rows.status` final (`committed`, `invalid`, `conflict`, `duplicate_in_file`, `erasure_suppressed`) e as referências (`contact_id`, `company_id`, `deal_id`) são gravados **na mesma transação** dos efeitos (regra do §7). Linha `invalid` (erro de linha do §11.3) não grava efeito canônico. Linha `erasure_suppressed` grava ids nulos e conteúdo limpo (§12.19).
 
 ### 12.6 Deduplicação contra o banco e conflitos (D4)
 
@@ -545,3 +546,14 @@ O §6 define o PR 2.5 como uma entrega; para manter o padrão do projeto (PRs pe
 | **2.5d** | Permissões na consolidação: evidência por linha, atestado, obrigações I5/I8 no serviço `policy`; expurgo administrativo de partes e staging | Critérios 10, 11 e 12 do §12.14; contato sem evidência importado sem permissão; expurgo preserva origem permanente e registros de auditoria |
 
 Fora destes PRs: telas (PR 2.6 — o 2.5b entrega só rotas e serviços), elegibilidade (2.7), Context Engine (2.8) e qualquer uso de LLM (2.10).
+
+### 12.19 Anti-ressurreição (Etapa 2.7c-2)
+
+Documento próprio: `docs/development/etapa-2-7c-2.md`.
+
+- **Gate `isErasureSuppressed`** (`packages/core/src/policy/suppression.ts`): primeira instrução de `consolidateContactRow` (antes de `resolveContact` e `resolveCompany`) e de `consolidateActivityRow` (antes de `resolveContact` e de qualquer escrita em `timeline_events`). Bloqueia a linha inteira se QUALQUER identificador (e-mail, telefone, `external_ref` da mesma origem) tiver block vigente com `effect = 'block'`, `channel = 'all'`, `purpose = 'all'`, `reason = 'erasure'`, em qualquer versão do keyring. Blocks de outros motivos (`opt_out`, `legal`) não bloqueiam a consolidação; só blocks vigentes contam.
+- **Linearização:** o gate roda DEPOIS dos advisory locks em lote da consolidação (mesmas chaves e ordem de D12, `pg_advisory_xact_lock(hashtext('import:' || key))`) e DENTRO da mesma transação, em `READ COMMITTED` — a releitura pós-lock vê toda supressão confirmada antes dele. Erro no gate aborta a transação inteira (rollback total, nunca pular a linha).
+- **Status terminal `erasure_suppressed`** (migration 0020): `pending → erasure_suppressed`, sem saída. A linha bloqueada tem ids nulos, `errors = [{ level: 'row', code: 'erasure_suppressed' }]`, `raw = '{}'`, `normalized = NULL`. `stats.erasureSuppressed` conta as linhas; o audit `import.completed` carrega só a contagem agregada. Diagnóstico (2.6b) exibe status + código, sem conteúdo.
+- **Keyring do worker:** `SUPPRESSION_HMAC_KEYS` e `SUPPRESSION_HMAC_CURRENT_VERSION` são obrigatórias em `workerEnvSchema`; o worker falha rápido na inicialização sem elas (`EnvValidationError` / `SuppressionKeysError`) e nunca roda sem keyring válido. O keyring é o mesmo objeto do parse na inicialização até o gate. Rotação: adição worker-primeiro, remoção web-primeiro após prova por consulta (ver o documento próprio, § "Rotação de keyring").
+- **Fronteira de staging:** `stageImport` ocorre ANTES da transação que adquire os locks; o gate protege a consolidação canônica e limpa o conteúdo das linhas bloqueadas, mas NÃO elimina imediatamente staging de jobs abandonados nem bytes de arquivos — isso é a 2.7c-3 + PD-13. Não afirmar que D12 elimina bytes de jobs futuros ou abandonados.
+- **Testes:** 14 funcionais (§8.1 da especificação, com o 13 dividido em 13/13b) + 3 concorrentes (A, B1, B2) com prova via `pg_locks`, sem `sleep` arbitrário, em `packages/core/test/import-consolidation.int.test.ts`.

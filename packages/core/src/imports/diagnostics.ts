@@ -96,6 +96,7 @@ export async function getImportDiagnostics(
             conflict: stats.conflict,
             duplicateInFile: stats.duplicateInFile,
             skipped: stats.skipped,
+            erasureSuppressed: stats.erasureSuppressed ?? 0,
             pending: stats.pending,
             fileSha256: stats.fileSha256,
             byteSize: stats.byteSize,

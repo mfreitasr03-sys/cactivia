@@ -141,6 +141,13 @@
       "when": 1770000000019,
       "tag": "0019_etapa2_erasure_single_entry",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1770000000020,
+      "tag": "0020_etapa2_import_row_erasure_suppressed",
+      "breakpoints": true
     }
   ]
 }

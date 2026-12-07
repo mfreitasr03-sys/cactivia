@@ -21,10 +21,18 @@ describe('loadEnv', () => {
     }
   });
 
+  it('falha sem as vars de HMAC do worker (2.7c-2: obrigatórias, fail-fast)', () => {
+    expect(() =>
+      loadEnv(workerEnvSchema, { APP_ENV: 'test', DATABASE_URL_WORKER: 'postgres://u@h:5432/db' }),
+    ).toThrow(EnvValidationError);
+  });
+
   it('aceita configuração válida', () => {
     const env = loadEnv(workerEnvSchema, {
       APP_ENV: 'test',
       DATABASE_URL_WORKER: 'postgres://u@h:5432/db',
+      SUPPRESSION_HMAC_KEYS: `v1:${Buffer.alloc(32, 1).toString('base64')}`,
+      SUPPRESSION_HMAC_CURRENT_VERSION: 'v1',
     });
     expect(env.APP_ENV).toBe('test');
   });

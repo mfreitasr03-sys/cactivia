@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createDatabase } from '@retorna/db';
-import { TEST_DECLARATION_TEXT_VERSION } from '@retorna/config';
+import { parseSuppressionKeyring, TEST_DECLARATION_TEXT_VERSION } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
   appendPart,
@@ -16,6 +16,7 @@ import {
   ImportError,
   type ImportPublisher,
   type MemberCtx,
+  type ProcessImportOptions,
 } from '../src/imports';
 import { urls } from './env';
 
@@ -28,6 +29,19 @@ import { urls } from './env';
 const webDb = createDatabase(urls.app, 'test-core-diag-web');
 const workerDb = createDatabase(process.env['DATABASE_URL_WORKER']!, 'test-core-diag-worker');
 const migrator = new pg.Pool({ connectionString: urls.migrator });
+
+/** Keyring de teste (Etapa 2.7c-2): sem ele, processImport falha fechado. */
+const TEST_RING = parseSuppressionKeyring(
+  `v1:${Buffer.alloc(32, 11).toString('base64')},v2:${Buffer.alloc(32, 22).toString('base64')}`,
+  'v2',
+)!;
+
+function consolidateJob(
+  payload: { importJobId: string; organizationId: string },
+  opts: ProcessImportOptions = {},
+) {
+  return processImport(workerDb, payload, { keyring: TEST_RING, ...opts });
+}
 
 const publisher: ImportPublisher = {
   send: async () => randomUUID(),
@@ -75,7 +89,7 @@ async function runImport(ctx: MemberCtx, csv: string): Promise<string> {
     { declarationTextVersion: versions[0]!.version, columnMap: MAP },
     versions,
   );
-  const outcome = await processImport(workerDb, {
+  const outcome = await consolidateJob({
     importJobId: jobId,
     organizationId: ctx.organizationId,
   });

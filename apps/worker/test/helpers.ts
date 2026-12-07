@@ -3,8 +3,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sql } from 'drizzle-orm';
 import { PgBoss } from 'pg-boss';
+import { parseSuppressionKeyring } from '@retorna/config';
 import { PGBOSS_SCHEMA } from '@retorna/core/jobs';
 import type { Database } from '@retorna/db';
+
+/** Keyring de teste do worker (Etapa 2.7c-2): chave válida qualquer — os
+ * testes do worker não envolvem supressões de exclusão; o gate só não
+ * encontra blocks. As vars também alimentam o worker-filho (run-worker.ts),
+ * que espelha o main.ts e falha sem keyring. */
+export const TEST_HMAC_KEYS = `v1:${Buffer.alloc(32, 77).toString('base64')}`;
+export const TEST_HMAC_CURRENT_VERSION = 'v1';
+export const TEST_KEYRING = parseSuppressionKeyring(TEST_HMAC_KEYS, TEST_HMAC_CURRENT_VERSION)!;
 
 function required(name: string): string {
   const v = process.env[name];
