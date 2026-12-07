@@ -10,6 +10,12 @@ export {
   type ProcessImportOutcome,
 } from './consolidate';
 export {
+  IMPORT_RETENTION_DAYS,
+  purgeExpiredImportData,
+  type PurgeExpiredImportsOptions,
+  type PurgedImportJob,
+} from './purge';
+export {
   appendPart,
   cancelImport,
   createImport,

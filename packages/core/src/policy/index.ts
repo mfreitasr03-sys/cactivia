@@ -1,2 +1,10 @@
-// Módulo `policy` — API pública. Implementação a partir das etapas do roadmap.
-export {};
+// Módulo `policy` — API pública.
+export {
+  applyImportPermissions,
+  attestationCoversRow,
+  type ApplyImportPermissionsInput,
+  type ApplyImportPermissionsResult,
+  type CoveringAttestation,
+  type ImportPermissionChannel,
+  type RowPermissionEvidence,
+} from './permissions';
