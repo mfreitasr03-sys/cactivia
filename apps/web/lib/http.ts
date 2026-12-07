@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { MembershipError, TenantContextError } from '@retorna/db';
 import { TenancyError, type TenancyErrorCode } from '@retorna/core/tenancy';
 import { ImportError, type ImportErrorCode } from '@retorna/core/imports';
+import { RecordsError, type RecordsErrorCode } from '@retorna/core/records';
 import { getDb } from './db';
 import { getEnv } from './env';
 import { AuthError } from './auth/errors';
@@ -49,9 +50,16 @@ const IMPORT_STATUS: Record<ImportErrorCode, number> = {
   declaration_version_not_approved: 422,
 };
 
+const RECORDS_STATUS: Record<RecordsErrorCode, number> = {
+  contact_not_found: 404,
+};
+
 /** Converte erros em respostas sem detalhes internos nem dados pessoais. */
 export function toErrorResponse(e: unknown) {
   if (e instanceof HttpError) return json({ error: e.code }, e.status);
+  if (e instanceof RecordsError) {
+    return json({ error: e.code }, RECORDS_STATUS[e.code]);
+  }
   if (e instanceof ImportError) {
     const retry = e.code === 'concurrent_modification' ? { retry: true } : {};
     return json({ error: e.code, ...retry }, IMPORT_STATUS[e.code]);
