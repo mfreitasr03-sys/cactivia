@@ -1,0 +1,939 @@
+// Uso aprovado de withTenant: contexto de SISTEMA do worker — não há usuário nem
+// membership; a organização vem do payload como localizador e o job é
+// recarregado sob RLS forçada (ver WITH_TENANT_ALLOWED em eslint.config.mjs e
+// docs/development/etapa-2.md §12.10).
+import { sql } from 'drizzle-orm';
+import { QUEUES } from '@retorna/config';
+import { runIdempotent, withTenant, type Database, type Tx } from '@retorna/db';
+import { recordAudit } from '../audit';
+import {
+  IngestionError,
+  eventDedupKey,
+  readCsvImport,
+  type ActivityCandidate,
+  type CanonicalCandidate,
+  type ContactCandidate,
+  type IdentityKeys,
+  type Issue,
+} from '../ingestion';
+import { ImportError } from './errors';
+
+/**
+ * Etapa 2, PR 2.5c — consolidação pelo worker (etapa-2.md §12.4–§12.12).
+ *
+ * Desenho transacional:
+ * - Staging (`import_rows`) em transação própria, retomável pela unicidade
+ *   (job, row_number): encenar não é efeito de negócio e linhas só ganham
+ *   estado final dentro da transação de consolidação (§12.5, passo 6).
+ * - Consolidação em UMA transação via `runIdempotent(escopo = nome da fila,
+ *   chave = importJobId)`: transição condicional `queued → processing`, chave
+ *   de idempotência, efeitos canônicos, estados finais das linhas, `stats`,
+ *   transição para `completed` e auditoria — tudo ou nada. Falha antes do
+ *   commit não deixa efeito parcial nem job preso em `processing`; a
+ *   reentrega do pg-boss refaz o trabalho sobre o estado persistido.
+ * - Erro estrutural de leitura é definitivo: o job vai a `failed`
+ *   (`failure_stage = 'reading'`) numa transação curta separada, com as
+ *   linhas encenadas preservadas como evidência (§12.4).
+ * - Erro inesperado na consolidação propaga (rollback + retry da fila); na
+ *   última tentativa, o job vai a `failed` (`failure_stage = 'consolidation'`)
+ *   com os contadores do estado persistido — nunca `completed` com pendências
+ *   (§12.11).
+ *
+ * Permissões de comunicação (§12.5 passo 5, §12.8) são do PR 2.5d: aqui os
+ * contatos entram SEM `communication_permissions`, e a evidência por linha
+ * permanece preservada no staging.
+ */
+
+export const IMPORT_QUEUE_SCOPE = QUEUES.import.name;
+
+export interface ImportJobPayload {
+  importJobId: string;
+  organizationId: string;
+}
+
+export interface ImportJobStats {
+  totalRows: number;
+  committed: number;
+  invalid: number;
+  conflict: number;
+  duplicateInFile: number;
+  skipped: number;
+  pending: number;
+  fileSha256: string | null;
+  byteSize: number | null;
+  limitations: string[];
+}
+
+export type ProcessImportOutcome =
+  | { status: 'completed'; stats: ImportJobStats }
+  | { status: 'duplicate' }
+  | { status: 'already_terminal'; jobStatus: string }
+  | { status: 'job_not_found' }
+  | { status: 'failed'; stage: 'reading' | 'consolidation'; reason: string };
+
+interface JobRow {
+  id: string;
+  status: string;
+  kind: 'contacts' | 'activities';
+  data_source_id: string;
+  mapping_profile_id: string | null;
+  file_sha256: string | null;
+  byte_size: number | null;
+  row_count: number | null;
+  reference_date: string | null;
+}
+
+function rowsOf<T>(res: unknown): T[] {
+  return (res as { rows: T[] }).rows;
+}
+
+async function loadJob(tx: Tx, jobId: string): Promise<JobRow | null> {
+  const rows = rowsOf<JobRow>(
+    await tx.execute(sql`
+      select id, status, kind, data_source_id, mapping_profile_id, file_sha256,
+             byte_size, row_count, reference_date
+      from app.import_jobs where id = ${jobId}`),
+  );
+  return rows[0] ?? null;
+}
+
+/** Contadores por estado final de linha (§12.12), lidos do staging persistido. */
+async function countRowsByStatus(tx: Tx, jobId: string): Promise<Record<string, number>> {
+  const rows = rowsOf<{ status: string; n: number }>(
+    await tx.execute(sql`
+      select status, count(*)::int as n from app.import_rows
+      where import_job_id = ${jobId} group by status`),
+  );
+  return Object.fromEntries(rows.map((r) => [r.status, r.n]));
+}
+
+function statsFromCounts(
+  job: JobRow,
+  counts: Record<string, number>,
+  limitations: string[],
+): ImportJobStats {
+  const total = job.row_count ?? Object.values(counts).reduce((a, b) => a + b, 0);
+  return {
+    totalRows: total,
+    committed: counts['committed'] ?? 0,
+    invalid: counts['invalid'] ?? 0,
+    conflict: counts['conflict'] ?? 0,
+    duplicateInFile: counts['duplicate_in_file'] ?? 0,
+    skipped: counts['skipped'] ?? 0,
+    pending: counts['pending'] ?? 0,
+    fileSha256: job.file_sha256,
+    byteSize: job.byte_size,
+    limitations,
+  };
+}
+
+/** Marca o job como `failed` numa transação curta (fora da transação abortada). */
+async function markImportFailed(
+  db: Database,
+  organizationId: string,
+  jobId: string,
+  stage: 'reading' | 'consolidation',
+  reason: string,
+): Promise<void> {
+  await withTenant(db, organizationId, async (tx) => {
+    const job = await loadJob(tx, jobId);
+    if (!job || (job.status !== 'queued' && job.status !== 'processing')) return;
+    const counts = await countRowsByStatus(tx, jobId);
+    const stats = {
+      ...statsFromCounts(job, counts, []),
+      failure_stage: stage,
+      reason,
+    };
+    const updated = rowsOf<{ id: string }>(
+      await tx.execute(sql`
+        update app.import_jobs
+        set status = 'failed', stats = ${JSON.stringify(stats)}::jsonb,
+            completed_at = now(), updated_at = now()
+        where id = ${jobId} and status in ('queued', 'processing')
+        returning id`),
+    );
+    if (updated.length === 0) return;
+    await recordAudit(tx, {
+      organizationId,
+      actor: { type: 'system' },
+      action: 'import.failed',
+      entityType: 'import_job',
+      entityId: jobId,
+      metadata: { failure_stage: stage, reason },
+    });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Staging (§12.4)                                                     */
+/* ------------------------------------------------------------------ */
+
+type StageOutcome =
+  | { kind: 'staged'; limitations: string[] }
+  | { kind: 'structural_error'; code: string; limitations: string[] }
+  | { kind: 'not_found' }
+  | { kind: 'not_queued'; jobStatus: string };
+
+const STAGED_STATUS: Record<CanonicalCandidate['status'], string> = {
+  valid: 'pending',
+  invalid: 'invalid',
+  skipped: 'skipped',
+  duplicate_in_file: 'duplicate_in_file',
+  conflict: 'conflict',
+};
+
+async function stageImport(
+  db: Database,
+  organizationId: string,
+  jobId: string,
+): Promise<StageOutcome> {
+  return withTenant(db, organizationId, async (tx) => {
+    const job = await loadJob(tx, jobId);
+    if (!job) return { kind: 'not_found' } as const;
+    if (job.status !== 'queued') return { kind: 'not_queued', jobStatus: job.status } as const;
+
+    const counts = await countRowsByStatus(tx, jobId);
+    const stagedTotal = Object.values(counts).reduce((a, b) => a + b, 0);
+    if (job.row_count !== null && stagedTotal === job.row_count && stagedTotal > 0)
+      return { kind: 'staged', limitations: [] } as const;
+
+    // Mapeamento efetivo: o da declaração registrada; sem declaração, o do
+    // perfil vinculado ao job. Sem nenhum dos dois, não há como interpretar o
+    // arquivo — erro definitivo de leitura.
+    const declRows = rowsOf<{ column_map: unknown }>(
+      await tx.execute(sql`
+        select column_map from app.import_declarations
+        where import_job_id = ${jobId} order by declared_at desc limit 1`),
+    );
+    let columnMap: unknown = declRows[0]?.column_map ?? null;
+    if (columnMap === null && job.mapping_profile_id) {
+      const prof = rowsOf<{ column_map: unknown }>(
+        await tx.execute(sql`
+          select column_map from app.mapping_profiles where id = ${job.mapping_profile_id}`),
+      );
+      columnMap = prof[0]?.column_map ?? null;
+    }
+    if (columnMap === null)
+      return { kind: 'structural_error', code: 'mapping_not_found', limitations: [] } as const;
+
+    const orgRows = rowsOf<{ timezone: string }>(
+      await tx.execute(sql`
+        select timezone from app.organizations where id = ${organizationId}`),
+    );
+    const timeZone = orgRows[0]?.timezone ?? 'UTC';
+
+    const partRows = rowsOf<{ part_number: number }>(
+      await tx.execute(sql`
+        select part_number from app.import_files
+        where import_job_id = ${jobId} order by part_number`),
+    );
+    // ByteSource re-iterável (§11 A14): lê parte a parte, sem montar o
+    // arquivo inteiro em memória; todas as leituras usam a transação do
+    // staging.
+    const source = async function* () {
+      for (const p of partRows) {
+        const rows = rowsOf<{ content: unknown }>(
+          await tx.execute(sql`
+            select content from app.import_files
+            where import_job_id = ${jobId} and part_number = ${p.part_number}`),
+        );
+        const content = rows[0]?.content as { data?: number[] } | Uint8Array | undefined;
+        if (content instanceof Uint8Array) yield content;
+        else if (content) yield new Uint8Array(content.data ?? []);
+      }
+    };
+
+    const imp = await readCsvImport(source, {
+      columnMap,
+      kind: job.kind,
+      timeZone,
+      dataSourceId: job.data_source_id,
+      importJobId: jobId,
+    });
+    let structural: string | null = null;
+    try {
+      for await (const candidate of imp.candidates) {
+        const ref = candidate.origin.ref;
+        const rowNumber = ref.type === 'file' ? ref.rowNumber : 0;
+        await tx.execute(sql`
+          insert into app.import_rows
+            (organization_id, import_job_id, row_number, raw, normalized, status, errors)
+          values (${organizationId}, ${jobId}, ${rowNumber},
+                  ${JSON.stringify(candidate.raw)}::jsonb,
+                  ${JSON.stringify(candidate)}::jsonb,
+                  ${STAGED_STATUS[candidate.status]},
+                  ${JSON.stringify(candidate.issues)}::jsonb)
+          on conflict (organization_id, import_job_id, row_number) do nothing`);
+      }
+    } catch (e) {
+      // Erro estrutural é erro de domínio (JS), não de banco: a transação
+      // segue válida e as linhas já encenadas são preservadas como evidência
+      // (§12.4). Qualquer outra exceção aborta o staging inteiro.
+      if (e instanceof IngestionError) structural = e.code;
+      else throw e;
+    }
+    const limitations = imp.coverage().limitations as unknown as string[];
+    if (structural) return { kind: 'structural_error', code: structural, limitations } as const;
+    return { kind: 'staged', limitations } as const;
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Identidade (D4, §12.6) e observações (D5, §12.7)                    */
+/* ------------------------------------------------------------------ */
+
+type Resolution =
+  { kind: 'found'; id: string } | { kind: 'none' } | { kind: 'conflict'; ids: string[] };
+
+/** Chaves exatas, na ordem do D4: id externo → e-mail → telefone (whatsapp/telefone). */
+async function resolveContact(
+  tx: Tx,
+  dataSourceId: string,
+  keys: IdentityKeys,
+): Promise<Resolution> {
+  const ids = new Set<string>();
+  if (keys.externalId) {
+    const rows = rowsOf<{ contact_id: string | null }>(
+      await tx.execute(sql`
+        select contact_id from app.external_refs
+        where data_source_id = ${dataSourceId} and entity_type = 'contact'
+          and external_id = ${keys.externalId}`),
+    );
+    for (const r of rows) if (r.contact_id) ids.add(r.contact_id);
+  }
+  for (const email of keys.emails) {
+    const rows = rowsOf<{ contact_id: string }>(
+      await tx.execute(sql`
+        select contact_id from app.contact_channels
+        where channel = 'email' and value_normalized = ${email}`),
+    );
+    for (const r of rows) ids.add(r.contact_id);
+  }
+  for (const phone of keys.phones) {
+    const rows = rowsOf<{ contact_id: string }>(
+      await tx.execute(sql`
+        select contact_id from app.contact_channels
+        where channel in ('whatsapp', 'phone') and value_normalized = ${phone}`),
+    );
+    for (const r of rows) ids.add(r.contact_id);
+  }
+  if (ids.size === 0) return { kind: 'none' };
+  if (ids.size === 1) return { kind: 'found', id: [...ids][0]! };
+  return { kind: 'conflict', ids: [...ids] };
+}
+
+async function resolveCompany(
+  tx: Tx,
+  dataSourceId: string,
+  company: NonNullable<ContactCandidate['contact']['company']>,
+): Promise<Resolution> {
+  const ids = new Set<string>();
+  if (company.externalId) {
+    const rows = rowsOf<{ company_id: string | null }>(
+      await tx.execute(sql`
+        select company_id from app.external_refs
+        where data_source_id = ${dataSourceId} and entity_type = 'company'
+          and external_id = ${company.externalId}`),
+    );
+    for (const r of rows) if (r.company_id) ids.add(r.company_id);
+  }
+  if (company.document) {
+    const rows = rowsOf<{ id: string }>(
+      await tx.execute(sql`
+        select id from app.companies where document = ${company.document}`),
+    );
+    for (const r of rows) ids.add(r.id);
+  }
+  const byName = rowsOf<{ id: string }>(
+    await tx.execute(sql`
+      select id from app.companies where name_normalized = ${company.nameNormalized}`),
+  );
+  for (const r of byName) ids.add(r.id);
+  if (ids.size === 0) return { kind: 'none' };
+  if (ids.size === 1) return { kind: 'found', id: [...ids][0]! };
+  return { kind: 'conflict', ids: [...ids] };
+}
+
+interface FieldSpec {
+  field: string;
+  column: string;
+  value: unknown;
+}
+
+interface Origin {
+  jobId: string;
+  rowNumber: number;
+  rowId: string;
+}
+
+/**
+ * D5 (§12.7): todo valor informado vira observação; o valor canônico só muda
+ * quando a nova observação tem data igual/posterior à do valor vigente, e
+ * observação sem data nunca substitui valor com data. Observação repetida
+ * (mesma entidade, campo, valor e data) é ignorada.
+ */
+async function applyFields(
+  tx: Tx,
+  organizationId: string,
+  table: 'contacts' | 'companies' | 'deals',
+  refColumn: 'contact_id' | 'company_id' | 'deal_id',
+  entityId: string,
+  fields: FieldSpec[],
+  origin: Origin,
+  observedAt: string | null,
+  assumptions: unknown,
+): Promise<void> {
+  for (const f of fields) {
+    if (f.value === null || f.value === undefined) continue;
+    const valueJson = JSON.stringify(f.value);
+    const repeated = rowsOf<{ one: number }>(
+      await tx.execute(sql`
+        select 1 as one from app.field_observations
+        where ${sql.raw(refColumn)} = ${entityId} and field = ${f.field}
+          and value = ${valueJson}::jsonb
+          and observed_at is not distinct from ${observedAt}::timestamptz
+        limit 1`),
+    );
+    if (repeated.length > 0) continue;
+
+    const agg = rowsOf<{ applied_count: number; max_obs: string | null }>(
+      await tx.execute(sql`
+        select count(*) filter (where applied)::int as applied_count,
+               max(observed_at) filter (where applied) as max_obs
+        from app.field_observations
+        where ${sql.raw(refColumn)} = ${entityId} and field = ${f.field}`),
+    );
+    const appliedCount = agg[0]?.applied_count ?? 0;
+    const maxObs = agg[0]?.max_obs ?? null;
+    const applies =
+      observedAt !== null
+        ? maxObs === null || new Date(observedAt) >= new Date(maxObs)
+        : appliedCount === 0;
+
+    await tx.execute(sql`
+      insert into app.field_observations
+        (organization_id, ${sql.raw(refColumn)}, field, value, source,
+         import_job_id, source_row_number, import_row_id, observed_at,
+         assumptions, applied)
+      values (${organizationId}, ${entityId}, ${f.field}, ${valueJson}::jsonb,
+              'csv_import', ${origin.jobId}, ${origin.rowNumber}, ${origin.rowId},
+              ${observedAt}::timestamptz, ${JSON.stringify(assumptions ?? {})}::jsonb,
+              ${applies})`);
+    if (!applies) continue;
+    if (f.column === 'product_names') {
+      await tx.execute(sql`
+        update app.${sql.raw(table)}
+        set product_names = (select array_agg(x) from jsonb_array_elements_text(${valueJson}::jsonb) as x)
+        where id = ${entityId}`);
+    } else {
+      await tx.execute(sql`
+        update app.${sql.raw(table)} set ${sql.raw(f.column)} = ${f.value as string}
+        where id = ${entityId}`);
+    }
+  }
+}
+
+async function insertExternalRef(
+  tx: Tx,
+  organizationId: string,
+  dataSourceId: string,
+  entityType: 'contact' | 'company' | 'deal',
+  externalId: string,
+  refColumn: 'contact_id' | 'company_id' | 'deal_id',
+  entityId: string,
+): Promise<void> {
+  await tx.execute(sql`
+    insert into app.external_refs
+      (organization_id, data_source_id, entity_type, external_id, ${sql.raw(refColumn)})
+    values (${organizationId}, ${dataSourceId}, ${entityType}, ${externalId}, ${entityId})
+    on conflict do nothing`);
+}
+
+/* ------------------------------------------------------------------ */
+/* Consolidação por linha (§12.5)                                      */
+/* ------------------------------------------------------------------ */
+
+interface RowOutcome {
+  status: 'committed' | 'conflict' | 'invalid';
+  contactId?: string | null;
+  companyId?: string | null;
+  dealId?: string | null;
+  extraIssues?: Issue[];
+}
+
+function observedAtFor(job: JobRow, candidate: CanonicalCandidate): string | null {
+  if (job.reference_date) return job.reference_date;
+  return candidate.observedAt;
+}
+
+async function consolidateContactRow(
+  tx: Tx,
+  organizationId: string,
+  job: JobRow,
+  rowId: string,
+  rowNumber: number,
+  candidate: ContactCandidate,
+): Promise<RowOutcome> {
+  const data = candidate.contact;
+  const origin: Origin = { jobId: job.id, rowNumber, rowId };
+  const observedAt = observedAtFor(job, candidate);
+
+  const contactRes = await resolveContact(tx, job.data_source_id, candidate.identity);
+  if (contactRes.kind === 'conflict')
+    return {
+      status: 'conflict',
+      extraIssues: [
+        {
+          level: 'row',
+          code: 'identity_conflict',
+          detail: `contactos distintos para as chaves da linha: ${contactRes.ids.join(', ')}`,
+        },
+      ],
+    };
+
+  let companyId: string | null = null;
+  if (data.company) {
+    const companyRes = await resolveCompany(tx, job.data_source_id, data.company);
+    if (companyRes.kind === 'conflict')
+      return {
+        status: 'conflict',
+        extraIssues: [
+          {
+            level: 'row',
+            code: 'identity_conflict',
+            detail: `empresas distintas para as chaves da linha: ${companyRes.ids.join(', ')}`,
+          },
+        ],
+      };
+    if (companyRes.kind === 'found') {
+      companyId = companyRes.id;
+    } else {
+      const created = rowsOf<{ id: string }>(
+        await tx.execute(sql`
+          insert into app.companies
+            (organization_id, name, name_normalized, document, segment, raw)
+          values (${organizationId}, ${data.company.name}, ${data.company.nameNormalized},
+                  ${data.company.document}, ${data.company.segment}, '{}'::jsonb)
+          returning id`),
+      );
+      companyId = created[0]!.id;
+      if (data.company.externalId)
+        await insertExternalRef(
+          tx,
+          organizationId,
+          job.data_source_id,
+          'company',
+          data.company.externalId,
+          'company_id',
+          companyId,
+        );
+    }
+    await applyFields(
+      tx,
+      organizationId,
+      'companies',
+      'company_id',
+      companyId,
+      [
+        { field: 'name', column: 'name', value: data.company.name },
+        { field: 'document', column: 'document', value: data.company.document },
+        { field: 'segment', column: 'segment', value: data.company.segment },
+      ],
+      origin,
+      observedAt,
+      candidate.assumptions,
+    );
+  }
+
+  let contactId: string;
+  if (contactRes.kind === 'found') {
+    contactId = contactRes.id;
+  } else {
+    const created = rowsOf<{ id: string }>(
+      await tx.execute(sql`
+        insert into app.contacts
+          (organization_id, full_name, first_name, company_id, universe,
+           lifecycle_stage, owner_name, last_interaction_at, has_sensitive_data, raw)
+        values (${organizationId}, ${data.fullName}, ${data.firstName}, ${companyId},
+                ${data.universe ?? 'lead'}, ${data.lifecycleStage}, ${data.ownerName},
+                ${data.lastInteractionAt}::timestamptz, ${candidate.hasRestrictedData},
+                ${JSON.stringify(candidate.raw)}::jsonb)
+        returning id`),
+    );
+    contactId = created[0]!.id;
+  }
+  if (candidate.identity.externalId)
+    await insertExternalRef(
+      tx,
+      organizationId,
+      job.data_source_id,
+      'contact',
+      candidate.identity.externalId,
+      'contact_id',
+      contactId,
+    );
+  for (const ch of data.channels) {
+    await tx.execute(sql`
+      insert into app.contact_channels
+        (organization_id, contact_id, channel, value_normalized)
+      values (${organizationId}, ${contactId}, ${ch.channel}, ${ch.value})
+      on conflict do nothing`);
+  }
+  if (companyId) {
+    await applyFields(
+      tx,
+      organizationId,
+      'contacts',
+      'contact_id',
+      contactId,
+      [{ field: 'company_id', column: 'company_id', value: companyId }],
+      origin,
+      observedAt,
+      candidate.assumptions,
+    );
+  }
+  await applyFields(
+    tx,
+    organizationId,
+    'contacts',
+    'contact_id',
+    contactId,
+    [
+      { field: 'full_name', column: 'full_name', value: data.fullName },
+      { field: 'first_name', column: 'first_name', value: data.firstName },
+      { field: 'universe', column: 'universe', value: data.universe },
+      { field: 'lifecycle_stage', column: 'lifecycle_stage', value: data.lifecycleStage },
+      { field: 'owner_name', column: 'owner_name', value: data.ownerName },
+      {
+        field: 'last_interaction_at',
+        column: 'last_interaction_at',
+        value: data.lastInteractionAt,
+      },
+    ],
+    origin,
+    observedAt,
+    candidate.assumptions,
+  );
+  if (candidate.hasRestrictedData) {
+    // D13: os valores restritos ficam separados (staging); o contato só
+    // recebe a marca. Nenhum valor restrito alimenta observação ou inferência.
+    await tx.execute(sql`
+      update app.contacts set has_sensitive_data = true
+      where id = ${contactId} and has_sensitive_data = false`);
+  }
+
+  let dealId: string | null = null;
+  if (data.deal) {
+    const deal = data.deal;
+    let existing: string | null = null;
+    if (deal.externalId) {
+      const rows = rowsOf<{ deal_id: string | null }>(
+        await tx.execute(sql`
+          select deal_id from app.external_refs
+          where data_source_id = ${job.data_source_id} and entity_type = 'deal'
+            and external_id = ${deal.externalId}`),
+      );
+      existing = rows[0]?.deal_id ?? null;
+    } else if (deal.title && deal.openedAt) {
+      const rows = rowsOf<{ id: string }>(
+        await tx.execute(sql`
+          select id from app.deals
+          where contact_id = ${contactId} and title = ${deal.title}
+            and opened_at = ${deal.openedAt}::timestamptz
+          order by created_at limit 1`),
+      );
+      existing = rows[0]?.id ?? null;
+    }
+    if (existing) {
+      dealId = existing;
+    } else {
+      const created = rowsOf<{ id: string }>(
+        await tx.execute(sql`
+          insert into app.deals
+            (organization_id, contact_id, company_id, title, stage, status,
+             amount, currency, product_names, loss_reason_raw, opened_at, closed_at, raw)
+          values (${organizationId}, ${contactId}, ${companyId}, ${deal.title},
+                  ${deal.stage}, ${deal.status}, ${deal.amount}::numeric,
+                  ${deal.currency},
+                  (select coalesce(array_agg(x), '{}'::text[])
+                   from jsonb_array_elements_text(${JSON.stringify(deal.productNames)}::jsonb) as x),
+                  ${deal.lossReasonRaw},
+                  ${deal.openedAt}::timestamptz, ${deal.closedAt}::timestamptz, '{}'::jsonb)
+          returning id`),
+      );
+      dealId = created[0]!.id;
+      if (deal.externalId)
+        await insertExternalRef(
+          tx,
+          organizationId,
+          job.data_source_id,
+          'deal',
+          deal.externalId,
+          'deal_id',
+          dealId,
+        );
+    }
+    await applyFields(
+      tx,
+      organizationId,
+      'deals',
+      'deal_id',
+      dealId,
+      [
+        { field: 'title', column: 'title', value: deal.title },
+        { field: 'stage', column: 'stage', value: deal.stage },
+        { field: 'status', column: 'status', value: deal.status },
+        { field: 'amount', column: 'amount', value: deal.amount },
+        { field: 'currency', column: 'currency', value: deal.currency },
+        {
+          field: 'product_names',
+          column: 'product_names',
+          value: deal.productNames.length ? deal.productNames : null,
+        },
+        { field: 'loss_reason_raw', column: 'loss_reason_raw', value: deal.lossReasonRaw },
+        { field: 'opened_at', column: 'opened_at', value: deal.openedAt },
+        { field: 'closed_at', column: 'closed_at', value: deal.closedAt },
+      ],
+      origin,
+      observedAt,
+      candidate.assumptions,
+    );
+  }
+
+  return { status: 'committed', contactId, companyId, dealId };
+}
+
+async function consolidateActivityRow(
+  tx: Tx,
+  organizationId: string,
+  job: JobRow,
+  rowId: string,
+  rowNumber: number,
+  candidate: ActivityCandidate,
+): Promise<RowOutcome> {
+  const activity = candidate.activity;
+  if (!activity) return { status: 'invalid' };
+  const contactRes = await resolveContact(tx, job.data_source_id, activity.contactRef);
+  if (contactRes.kind === 'conflict')
+    return {
+      status: 'conflict',
+      extraIssues: [
+        {
+          level: 'row',
+          code: 'identity_conflict',
+          detail: `contactos distintos para as chaves da linha: ${contactRes.ids.join(', ')}`,
+        },
+      ],
+    };
+  if (contactRes.kind === 'none')
+    return {
+      status: 'invalid',
+      extraIssues: [{ level: 'row', code: 'contact_not_found' }],
+    };
+  const contactId = contactRes.id;
+
+  let dealId: string | null = null;
+  if (activity.dealExternalId) {
+    const rows = rowsOf<{ deal_id: string | null }>(
+      await tx.execute(sql`
+        select deal_id from app.external_refs
+        where data_source_id = ${job.data_source_id} and entity_type = 'deal'
+          and external_id = ${activity.dealExternalId}`),
+    );
+    dealId = rows[0]?.deal_id ?? null;
+  }
+
+  const dedupKey = eventDedupKey({
+    dataSourceId: job.data_source_id,
+    sourceRef: activity.sourceRef,
+    contactId,
+    type: activity.type,
+    occurredAt: activity.occurredAt,
+    summary: activity.summary,
+    body: activity.body,
+  });
+  await tx.execute(sql`
+    insert into app.timeline_events
+      (organization_id, contact_id, deal_id, type, direction, occurred_at,
+       occurred_at_assumed_tz, author, summary, body, source, source_ref,
+       import_job_id, source_row_number, import_row_id, dedup_key, raw)
+    values (${organizationId}, ${contactId}, ${dealId}, ${activity.type},
+            ${activity.direction}, ${activity.occurredAt}::timestamptz,
+            ${activity.occurredAtAssumedTz}, ${activity.author}, ${activity.summary},
+            ${activity.body}, 'csv_import', ${activity.sourceRef}, ${job.id},
+            ${rowNumber}, ${rowId}, ${dedupKey},
+            ${JSON.stringify(candidate.raw)}::jsonb)
+    on conflict (organization_id, dedup_key) do nothing`);
+  return { status: 'committed', contactId, dealId };
+}
+
+/* ------------------------------------------------------------------ */
+/* Orquestração (§12.11)                                               */
+/* ------------------------------------------------------------------ */
+
+class StaleJobStateError extends Error {
+  constructor() {
+    super('import job fora de queued na transição condicional');
+    this.name = 'StaleJobStateError';
+  }
+}
+
+function pgCode(e: unknown): string | undefined {
+  const err = e as { code?: string; cause?: { code?: string } };
+  return err?.cause?.code ?? err?.code;
+}
+
+export interface ProcessImportOptions {
+  /** Última tentativa da fila: esgotadas as retentativas, falha vira definitiva. */
+  isLastAttempt?: boolean;
+  /** Somente testes: segura a transação de consolidação aberta (simula queda). */
+  holdTransactionMs?: number;
+}
+
+/**
+ * Processa uma entrega da fila `retorna-import`. O payload é dado não
+ * confiável: `organizationId` só abre o contexto; o job recarregado sob RLS é
+ * a única autoridade (§12.10). Retorna o desfecho — erros transitórios são
+ * lançados para a fila tentar de novo; desfechos definitivos retornam.
+ */
+export async function processImport(
+  db: Database,
+  payload: ImportJobPayload,
+  opts: ProcessImportOptions = {},
+): Promise<ProcessImportOutcome> {
+  const { importJobId, organizationId } = payload;
+  let phase: 'reading' | 'consolidation' = 'reading';
+  try {
+    const staged = await stageImport(db, organizationId, importJobId);
+    if (staged.kind === 'not_found') return { status: 'job_not_found' };
+    if (staged.kind === 'not_queued')
+      return { status: 'already_terminal', jobStatus: staged.jobStatus };
+    if (staged.kind === 'structural_error') {
+      await markImportFailed(db, organizationId, importJobId, 'reading', staged.code);
+      return { status: 'failed', stage: 'reading', reason: staged.code };
+    }
+
+    phase = 'consolidation';
+    const idem = await runIdempotent(db, IMPORT_QUEUE_SCOPE, importJobId, async (tx) => {
+      // runIdempotent não conhece tenancy: o contexto é definido dentro da
+      // própria transação, como faz withTenant.
+      await tx.execute(sql`select set_config('app.organization_id', ${organizationId}, true)`);
+      const job = await loadJob(tx, importJobId);
+      if (!job) throw new StaleJobStateError();
+      const transition = rowsOf<{ id: string }>(
+        await tx.execute(sql`
+            update app.import_jobs set status = 'processing', updated_at = now()
+            where id = ${importJobId} and status = 'queued' returning id`),
+      );
+      if (transition.length === 0) throw new StaleJobStateError();
+
+      const pending = rowsOf<{
+        id: string;
+        row_number: number;
+        normalized: CanonicalCandidate;
+        errors: Issue[];
+      }>(
+        await tx.execute(sql`
+            select id, row_number, normalized, errors from app.import_rows
+            where import_job_id = ${importJobId} and status = 'pending'
+            order by row_number`),
+      );
+
+      // Travas consultivas por chave de identidade, em ordem fixa (§12.11):
+      // serializa importações concorrentes que tocam o mesmo contato.
+      const lockKeys = new Set<string>();
+      const EMPTY_KEYS: IdentityKeys = { externalId: null, emails: [], phones: [] };
+      for (const row of pending) {
+        const c = row.normalized;
+        const keys: IdentityKeys =
+          c.kind === 'contacts' ? c.identity : (c.activity?.contactRef ?? EMPTY_KEYS);
+        if (keys.externalId) lockKeys.add(`ext:${job.data_source_id}:${keys.externalId}`);
+        for (const e of keys.emails) lockKeys.add(`email:${e}`);
+        for (const p of keys.phones) lockKeys.add(`phone:${p}`);
+      }
+      for (const key of [...lockKeys].sort()) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`import:${key}`}))`);
+      }
+
+      if (opts.holdTransactionMs) await new Promise((r) => setTimeout(r, opts.holdTransactionMs));
+
+      for (const row of pending) {
+        const candidate = row.normalized;
+        const outcome =
+          candidate.kind === 'contacts'
+            ? await consolidateContactRow(
+                tx,
+                organizationId,
+                job,
+                row.id,
+                row.row_number,
+                candidate,
+              )
+            : await consolidateActivityRow(
+                tx,
+                organizationId,
+                job,
+                row.id,
+                row.row_number,
+                candidate,
+              );
+        const errors = outcome.extraIssues ? [...row.errors, ...outcome.extraIssues] : row.errors;
+        await tx.execute(sql`
+            update app.import_rows
+            set status = ${outcome.status}, contact_id = ${outcome.contactId ?? null},
+                company_id = ${outcome.companyId ?? null},
+                deal_id = ${outcome.dealId ?? null},
+                errors = ${JSON.stringify(errors)}::jsonb
+            where id = ${row.id}`);
+      }
+
+      const counts = await countRowsByStatus(tx, importJobId);
+      const stats = statsFromCounts(job, counts, staged.limitations);
+      // `completed` é estrito (§12.11): qualquer pendência aborta tudo.
+      if (stats.pending !== 0) throw new StaleJobStateError();
+      await tx.execute(sql`
+          update app.import_jobs
+          set status = 'completed', stats = ${JSON.stringify(stats)}::jsonb,
+              row_count = coalesce(row_count, ${stats.totalRows}),
+              completed_at = now(), updated_at = now()
+          where id = ${importJobId} and status = 'processing'`);
+      await recordAudit(tx, {
+        organizationId,
+        actor: { type: 'system' },
+        action: 'import.completed',
+        entityType: 'import_job',
+        entityId: importJobId,
+        metadata: {
+          committed: stats.committed,
+          invalid: stats.invalid,
+          conflict: stats.conflict,
+          duplicate_in_file: stats.duplicateInFile,
+          skipped: stats.skipped,
+        },
+      });
+      return { stats };
+    });
+    if (idem.status === 'duplicate') return { status: 'duplicate' };
+    return { status: 'completed', stats: idem.result.stats };
+  } catch (e) {
+    if (e instanceof StaleJobStateError) throw new ImportError('concurrent_modification');
+    const code = pgCode(e);
+    if (code === '23505' || code === '40P01' || code === '40001')
+      throw new ImportError('concurrent_modification');
+    if (opts.isLastAttempt) {
+      await markImportFailed(
+        db,
+        organizationId,
+        importJobId,
+        phase,
+        e instanceof Error ? e.name : 'unknown_error',
+      );
+      return {
+        status: 'failed',
+        stage: phase,
+        reason: e instanceof Error ? e.name : 'unknown_error',
+      };
+    }
+    throw e;
+  }
+}

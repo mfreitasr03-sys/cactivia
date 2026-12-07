@@ -2,6 +2,7 @@ import { PgBoss, type ConstructorOptions } from 'pg-boss';
 import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
 import { createDatabase } from '@retorna/db';
 import { exampleHandler } from './jobs/example';
+import { importHandler } from './jobs/import';
 
 export interface WorkerOptions {
   connectionString: string;
@@ -12,6 +13,8 @@ export interface WorkerOptions {
   /** Somente testes: fila alternativa e simulação de processamento longo. */
   testQueueName?: string;
   testHoldTransactionMs?: number;
+  /** Somente testes: segura a transação de consolidação da importação. */
+  importHoldTransactionMs?: number;
 }
 
 /**
@@ -40,6 +43,13 @@ export function createWorker(opts: WorkerOptions) {
       { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
       exampleHandler(db, { holdTransactionMs: opts.testHoldTransactionMs }),
     );
+    if (!opts.testQueueName) {
+      await boss.work(
+        QUEUES.import.name,
+        { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
+        importHandler(db, { holdTransactionMs: opts.importHoldTransactionMs }),
+      );
+    }
   }
 
   /** Encerramento limpo: para de buscar jobs, espera os ativos e fecha conexões. */

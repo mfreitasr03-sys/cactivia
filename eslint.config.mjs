@@ -12,6 +12,7 @@ export const WITH_TENANT_ALLOWED = [
   'packages/core/src/tenancy/organizations.ts', // criação: ainda não existe membership
   'packages/core/src/tenancy/invitations.ts', // aceite: o usuário ainda não é membro
   'packages/core/src/imports/service.ts', // PR 2.5b: ensureImportEnqueued e o backfill de auditoria também rodam em contexto de sistema (ator system), sem usuário — desenho aprovado no §12.10
+  'packages/core/src/imports/consolidate.ts', // PR 2.5c: consolidação roda no worker, em contexto de sistema (ator system); a organização do payload é só localizador e o job é recarregado sob RLS — desenho do §12.10
 ];
 
 export default tseslint.config(
