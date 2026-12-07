@@ -28,7 +28,7 @@ if (!workerUrl) throw new Error('DATABASE_URL_WORKER ausente.');
 
 const webDb = createDatabase(urls.app, 'test-consolidation-web');
 const workerDb = createDatabase(workerUrl, 'test-consolidation-worker');
-const migrator = new pg.Client({ connectionString: urls.migrator });
+const migrator = new pg.Pool({ connectionString: urls.migrator });
 
 const stubPublisher: ImportPublisher = {
   send: async () => randomUUID(),
@@ -63,6 +63,7 @@ const CONTACTS_MAP = {
     etapa: 'standard',
     atualizado_em: 'standard',
   },
+  options: { universeDefault: 'lead' },
 } as const;
 
 const HEADER = 'id;nome;email;telefone;empresa;cnpj;negocio_id;negocio;valor;etapa;atualizado_em';
@@ -187,7 +188,7 @@ async function contactName(orgId: string): Promise<string> {
 }
 
 beforeAll(async () => {
-  await migrator.connect();
+  await migrator.query('select 1');
 });
 
 afterAll(async () => {

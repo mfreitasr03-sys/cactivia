@@ -47,6 +47,7 @@ const COLUMN_MAP = {
   version: 1,
   fields: { external_id: 'id', full_name: 'nome', email: 'email' },
   columns: { id: 'standard', nome: 'standard', email: 'standard' },
+  options: { universeDefault: 'lead' },
 } as const;
 
 async function queuedJob(csv: Buffer): Promise<{ orgId: string; jobId: string }> {
