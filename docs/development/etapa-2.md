@@ -317,11 +317,12 @@ Upload e limite de 20 MB do arquivo, filas, gravação em `import_rows` e no mod
 [Web — sessão + withMember + permissão de importação (D6)]
   1. cria data_source/mapping_profile (ou reutiliza) e o import_job (status uploading)
   2. recebe as partes do arquivo ──────────────► import_files (≤ 4 MiB/parte, no banco, sob RLS)
-  3. ao completar: monta o arquivo, calcula o SHA-256 no servidor, confere os limites (D3)
+  3. ao completar: confere os limites (D3) e o SHA-256 calculado de forma
+     incremental sobre as partes, no servidor (§12.2)
      e grava file_sha256/byte_size no import_job ──► status queued
   4. registra a declaração do responsável ─────► import_declarations (§12.9)
   5. (opcional, owner/admin reautenticado) ────► permission_attestations (§10.2)
-  6. enfileira { importJobId } ────────────────► fila retorna-import (pg-boss)
+  6. enfileira { importJobId, organizationId } ─► fila retorna-import (pg-boss)
 
 [Worker — papel retorna_worker, withTenant, ator sistema]
   7. recarrega o import_job dentro do contexto da organização (§12.10) ──► status processing
@@ -348,7 +349,7 @@ Upload e limite de 20 MB do arquivo, filas, gravação em `import_rows` e no mod
 - **Limite de 20 MB (D3):** o limite do arquivo inteiro é da aplicação (`data-model.md` §2). A web soma os `byte_size` das partes recebidas e recusa novas partes quando o total excederia 20 MB; na conclusão, `byte_size` acima do limite impede a transição para `queued` e o job vai a `failed` com motivo registrado. A constante `maxFileBytes` já existe no módulo `ingestion` (PR 2.4) e é a mesma para web e worker.
 - **Limite de 100 mil linhas (D3):** verificado pelo worker na leitura (§11.3 já trata "mais de 100 mil linhas" como erro estrutural). Arquivo acima do limite → job `failed`, nenhuma linha consolidada.
 - **Reimportação do mesmo arquivo:** `file_sha256` igual ao de um job anterior da mesma organização gera **aviso** ao usuário antes de enfileirar (§7); não impede a importação, e a idempotência (§12.11) garante que nada duplica.
-- **Ciclo de vida do `import_job`** (estados já definidos no esquema): `uploading → queued → processing → completed | failed`; `canceled` apenas por ação do usuário na web antes do processamento. Quem move cada transição está na matriz (§12.10). `stats` (contadores do relatório, §12.12) e `completed_at` são gravados só pelo worker.
+- **Ciclo de vida do `import_job`** (estados já definidos no esquema): `uploading → queued → processing → completed | failed`; `canceled` apenas por ação do usuário na web antes do processamento. Quem move cada transição está na matriz (§12.10); a regra estrita de `completed` (zero linhas pendentes) está no §12.11. `stats` (contadores do relatório, §12.12) e `completed_at` são gravados só pelo worker.
 
 ### 12.3 Fila `retorna-import`
 
@@ -460,7 +461,7 @@ Matriz **real**, extraída das migrações 0007 e 0009 (papéis `retorna_app` = 
 ### 12.12 Relatório por linha e auditoria
 
 - **Por linha** (de `import_rows` + `errors`): número da linha, situação final e motivo — criada, atualizada, ignorada por dado mais recente (D5), duplicada no arquivo, inválida (com os erros de campo/linha do §11.3) ou em conflito (com as chaves e os registros envolvidos, §12.6). Células exportadas são neutralizadas contra fórmulas (§11.3).
-- **Do job** (`stats`): totais **por estado final de linha** (`committed`, `invalid`, `conflict`, `duplicate_in_file`, `skipped`) e, sempre, o total de linhas ainda `pending` — que é zero em qualquer job `completed` (§12.11). Em job `failed`, `stats` traz também `failure_stage` e o motivo, distinguindo falha na leitura (zero linhas consolidadas) de falha na consolidação (relatório parcial, com os dois grupos visíveis: o que consolidou e o que não consolidou). Completam: total de linhas, tamanho e hash do arquivo e avisos (reimportação, colunas descartadas, contatos sem permissão). Sem dados pessoais nos metadados (§3).
+- **Do job** (`stats`): totais **por estado final de linha** (`committed`, `invalid`, `conflict`, `duplicate_in_file`, `skipped`) e, sempre, o total de linhas ainda `pending` — que é zero em qualquer job `completed` (§12.11). Em job `failed`, `stats` traz também `failure_stage` e o motivo, distinguindo falha na leitura (zero linhas consolidadas) de falha na consolidação (relatório parcial, com os dois grupos visíveis: o que consolidou e o que não consolidou). Completam: total de linhas, tamanho e hash do arquivo e avisos (reimportação, colunas descartadas, contatos sem permissão, limitações de reconstrução temporal dos eventos, §12.17). Sem dados pessoais nos metadados (§3).
 - **Auditoria** (`audit_log`, somente inserção): criação da importação, declaração registrada, atestado (quando houver), conclusão ou falha da importação — um evento por ação (§3), com ator correto: `user` só pela web, `system` só pelo worker (`security.md` §1.1).
 
 ### 12.13 Expurgo e retenção
@@ -476,7 +477,7 @@ Testes de unidade (funções puras e serviços com banco de teste), integração
 
 1. **Arquivo acima de 20 MB:** a conclusão do upload é recusada; o job não chega a `queued`; nenhuma parte além do limite é aceita.
 2. **Parte acima de 4 MiB:** recusada pela rota e pelo banco.
-3. **Integridade do SHA-256:** parte adulterada após o envio (hash recalculado na montagem diverge) invalida o upload; hash declarado pelo cliente divergente do calculado no servidor não é aceito.
+3. **Integridade do SHA-256:** parte adulterada após o envio (hash recalculado incrementalmente sobre as partes diverge) invalida o upload; hash declarado pelo cliente divergente do calculado no servidor não é aceito.
 4. **Arquivo acima de 100 mil linhas:** erro estrutural; job `failed`; zero linhas consolidadas.
 5. **Reprocessamento idempotente:** processar o mesmo job duas vezes (e reimportar o mesmo arquivo em job novo) produz exatamente um conjunto de contatos, canais, negócios, eventos e observações aplicadas; contadores idênticos.
 6. **SIGKILL no worker:** matar o processo no meio de um lote e reiniciar resulta em: nenhuma duplicação, nenhuma linha perdida, toda linha em exatamente um estado final e `stats` fechando com o total do arquivo.
@@ -537,7 +538,7 @@ O §6 define o PR 2.5 como uma entrega; para manter o padrão do projeto (PRs pe
 | PR | Entrega | Critérios objetivos de aceite |
 |---|---|---|
 | **2.5a** | Esquema: tabela `import_declarations` (FK composta com hash, só inserção, RLS) + grants do §12.10; definição da fila `retorna-import` em `packages/config` | Matriz de isolamento inclui a tabela nova; declaração com hash divergente recusada; worker sem `INSERT` em declarações; `drizzle-kit check` e CI verdes |
-| **2.5b** | Web: criação do job, upload em partes, montagem e SHA-256 no servidor, limites de 20 MB e de parte, declaração do responsável, enfileiramento; cancelamento pelo usuário | Critérios 1, 2, 3 e 13 do §12.14 em teste de integração; job sem declaração não enfileira; hash do cliente nunca é aceito sem recálculo |
+| **2.5b** | Web: criação do job, upload em partes, SHA-256 incremental no servidor, limites de 20 MB e de parte, declaração do responsável, enfileiramento; cancelamento pelo usuário | Critérios 1, 2, 3 e 13 do §12.14 em teste de integração; job sem declaração não enfileira; declaração com versão de texto fora da lista de aprovadas não enfileira; hash do cliente nunca é aceito sem recálculo |
 | **2.5c** | Worker: leitura em streaming, staging retomável, consolidação idempotente (D4, D5, eventos, restritos), relatório e `stats` | Critérios 4 a 9 e 14 do §12.14, incluindo SIGKILL e concorrência; reimportação sem duplicar; conflito sem mescla |
 | **2.5d** | Permissões na consolidação: evidência por linha, atestado, obrigações I5/I8 no serviço `policy`; expurgo administrativo de partes e staging | Critérios 10, 11 e 12 do §12.14; contato sem evidência importado sem permissão; expurgo preserva origem permanente e registros de auditoria |
 
