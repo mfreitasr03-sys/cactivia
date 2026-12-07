@@ -652,6 +652,73 @@ export async function ensureImportEnqueued(
 }
 
 // ---------------------------------------------------------------------------
+// Listagem (PR 2.6a — tela de importações)
+// ---------------------------------------------------------------------------
+
+export interface ImportListItem {
+  jobId: string;
+  kind: string;
+  status: string;
+  /** Nome da fonte de dados (o nome do arquivo, quando a fonte foi criada dele). */
+  sourceName: string | null;
+  createdAt: string;
+  completedAt: string | null;
+  rowCount: number | null;
+  byteSize: number | null;
+  hasDeclaration: boolean;
+  /** Resumo do resultado, quando o job concluiu e gravou `stats` (PR 2.5c). */
+  rowsImported: number | null;
+  rowsTotal: number | null;
+}
+
+/** Lista as importações da organização do membro, mais recentes primeiro. */
+export async function listImports(
+  db: Database,
+  ctx: MemberCtx,
+  limit = 50,
+): Promise<ImportListItem[]> {
+  return withMember(db, ctx, async (tx) => {
+    const { rows } = await tx.execute<{
+      jobId: string;
+      kind: string;
+      status: string;
+      sourceName: string | null;
+      createdAt: string;
+      completedAt: string | null;
+      rowCount: number | null;
+      byteSize: number | null;
+      hasDeclaration: boolean;
+      stats: { rows?: { imported?: number; total?: number } } | null;
+    }>(sql`
+      select j.id as "jobId", j.kind, j.status,
+             ds.name as "sourceName",
+             j.created_at::text as "createdAt",
+             j.completed_at::text as "completedAt",
+             j.row_count as "rowCount", j.byte_size::int as "byteSize",
+             exists(select 1 from app.import_declarations d where d.import_job_id = j.id)
+               as "hasDeclaration",
+             j.stats
+        from app.import_jobs j
+        left join app.data_sources ds on ds.id = j.data_source_id
+       order by j.created_at desc
+       limit ${limit}`);
+    return rows.map((r) => ({
+      jobId: r.jobId,
+      kind: r.kind,
+      status: r.status,
+      sourceName: r.sourceName,
+      createdAt: r.createdAt,
+      completedAt: r.completedAt,
+      rowCount: r.rowCount,
+      byteSize: r.byteSize,
+      hasDeclaration: r.hasDeclaration,
+      rowsImported: r.stats?.rows?.imported ?? null,
+      rowsTotal: r.stats?.rows?.total ?? null,
+    }));
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Leitura de status
 // ---------------------------------------------------------------------------
 

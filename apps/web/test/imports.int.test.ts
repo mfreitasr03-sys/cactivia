@@ -242,3 +242,39 @@ describe('rotas de importação (PR 2.5b)', () => {
     expect(p.status).toBe(409);
   });
 });
+
+describe('listagem de importações (PR 2.6a)', () => {
+  it('lista só a própria organização, informa versões do ambiente e exige sessão', async () => {
+    const a = await ownerWithOrg();
+    const b = await ownerWithOrg();
+    const { GET: list, POST: create } = await routes.create();
+    const mk = async (owner: User, org: string, sourceName: string) => {
+      const r = await call(
+        create(req('POST', `/x`, owner, { kind: 'contacts', sourceName }), params({ orgId: org })),
+      );
+      expect(r.status).toBe(201);
+      return r.body.jobId as string;
+    };
+    const a1 = await mk(a.owner, a.org, 'Base A1');
+    const a2 = await mk(a.owner, a.org, 'Base A2');
+    const b1 = await mk(b.owner, b.org, 'Base B1');
+
+    const listA = await call(list(req('GET', `/x`, a.owner), params({ orgId: a.org })));
+    expect(listA.status).toBe(200);
+    const idsA = (listA.body.jobs as { jobId: string }[]).map((j) => j.jobId);
+    expect(idsA.sort()).toEqual([a1, a2].sort());
+    expect(listA.body.declarationVersions).toContain('test-v0');
+    const first = (listA.body.jobs as { sourceName: string | null }[])[0]!;
+    expect(['Base A1', 'Base A2']).toContain(first.sourceName);
+
+    const listB = await call(list(req('GET', `/x`, b.owner), params({ orgId: b.org })));
+    expect((listB.body.jobs as { jobId: string }[]).map((j) => j.jobId)).toEqual([b1]);
+
+    // Quem não é membro da organização não lista nada dela.
+    const cross = await call(list(req('GET', `/x`, b.owner), params({ orgId: a.org })));
+    expect(cross.status).toBe(403);
+
+    const anon = await call(list(req('GET', `/x`, null), params({ orgId: a.org })));
+    expect(anon.status).toBe(401);
+  });
+});

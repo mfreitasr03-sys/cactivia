@@ -15,7 +15,7 @@ export function AppShell({
 }: {
   email: string;
   org?: ShellOrg;
-  active: 'organizacoes' | 'inicio' | 'membros' | 'conta';
+  active: 'organizacoes' | 'inicio' | 'membros' | 'importacoes' | 'conta';
   children: ReactNode;
 }) {
   const tab = (href: string, label: string, key: typeof active) => (
@@ -59,6 +59,7 @@ export function AppShell({
             <>
               {tab(`/o/${org.id}`, 'Visão geral', 'inicio')}
               {tab(`/o/${org.id}/membros`, 'Membros', 'membros')}
+              {tab(`/o/${org.id}/importacoes`, 'Importações', 'importacoes')}
             </>
           ) : (
             tab('/organizacoes', 'Organizações', 'organizacoes')
