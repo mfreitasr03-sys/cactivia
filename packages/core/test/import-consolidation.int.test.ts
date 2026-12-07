@@ -641,6 +641,7 @@ describe('consolidação (PR 2.5c)', () => {
       version: 1,
       fields: { external_id: 'id', full_name: 'nome', email: 'email' },
       columns: { id: 'standard', nome: 'standard', email: 'standard' },
+      options: { universeDefault: 'lead' },
     } as const;
     const jobId = await queuedJob(org, Buffer.from(lines.join('\n') + '\n'), 'contacts', bigMap);
     const outcome = await processImport(workerDb, {
