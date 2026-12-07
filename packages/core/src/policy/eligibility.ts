@@ -165,7 +165,6 @@ interface EvalState {
   tails: PermissionTail[];
   coveringId: string | null;
   unverifiable: boolean;
-  fingerprint: string;
 }
 
 async function readEvalState(
@@ -202,8 +201,30 @@ async function readEvalState(
     tails,
     coveringId,
     unverifiable,
-    fingerprint: JSON.stringify([tails.map((t) => t.id), coveringId, unverifiable]),
   };
+}
+
+/** Resultado de uma leitura com estabilidade verificada. */
+export type StableRead<T> = { stable: true; state: T } | { stable: false };
+
+/**
+ * Lê um estado cercado por impressões digitais (antes e depois). Se a
+ * impressão mudou durante a leitura, tenta de novo — no máximo
+ * `maxAttempts` leituras. Se nenhuma leitura for estável, devolve
+ * `{ stable: false }`: o chamador NÃO deve decidir sobre estado
+ * potencialmente misto (correção B1 da revisão do PR #21).
+ */
+export async function readStableState<T>(
+  read: () => Promise<T>,
+  fingerprint: () => Promise<string>,
+  maxAttempts = 2,
+): Promise<StableRead<T>> {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const before = await fingerprint();
+    const state = await read();
+    if ((await fingerprint()) === before) return { stable: true, state };
+  }
+  return { stable: false };
 }
 
 async function evaluateInTx(
@@ -264,25 +285,22 @@ async function evaluateInTx(
       ) as fp`);
     return rows[0]!.fp;
   };
-  const before = await fingerprint();
-  let state = await readEvalState(
-    tx,
-    organizationId,
-    keyring,
-    channel,
-    input.purpose,
-    input.contactChannelId,
+  const stable = await readStableState(
+    () =>
+      readEvalState(tx, organizationId, keyring, channel, input.purpose, input.contactChannelId),
+    fingerprint,
   );
-  if ((await fingerprint()) !== before) {
-    state = await readEvalState(
-      tx,
-      organizationId,
-      keyring,
-      channel,
-      input.purpose,
-      input.contactChannelId,
-    );
+  if (!stable.stable) {
+    // Estado mudou durante as duas leituras: nenhuma decisão é segura.
+    return {
+      ...base,
+      contactId: channel.contactId,
+      channel: channel.channel,
+      result: 'unknown',
+      reason: 'inconsistent_data',
+    };
   }
+  const state = stable.state;
 
   const decided = decideEligibility({
     channelFound: true,

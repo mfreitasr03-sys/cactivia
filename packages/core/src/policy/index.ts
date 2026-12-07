@@ -34,9 +34,11 @@ export {
   evaluateContactEligibility,
   evaluateContactEligibilitySystem,
   getPermissionTail,
+  readStableState,
   type DecideInput,
   type EligibilityDecision,
   type EligibilityReason,
   type EligibilityResult,
   type PermissionTail,
+  type StableRead,
 } from './eligibility';

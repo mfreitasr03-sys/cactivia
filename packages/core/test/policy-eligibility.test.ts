@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideEligibility, type PermissionTail } from '../src/policy';
+import { decideEligibility, readStableState, type PermissionTail } from '../src/policy';
 
 const AT = new Date('2026-06-01T12:00:00Z');
 const tail = (over: Partial<PermissionTail>): PermissionTail => ({
@@ -88,5 +88,38 @@ describe('decideEligibility (PR 2.7b)', () => {
       result: 'unknown',
       reason: 'inconsistent_data',
     });
+  });
+});
+
+describe('readStableState (correção B1, PR #21)', () => {
+  it('leitura estável de primeira: usa o estado lido', async () => {
+    const fps = ['a', 'a'];
+    const r = await readStableState(
+      async () => 'estado-1',
+      async () => fps.shift()!,
+    );
+    expect(r).toEqual({ stable: true, state: 'estado-1' });
+  });
+
+  it('primeira instável, segunda estável: usa a decisão da segunda', async () => {
+    const fps = ['a', 'b', 'c', 'c'];
+    let reads = 0;
+    const r = await readStableState(
+      async () => `estado-${++reads}`,
+      async () => fps.shift()!,
+    );
+    expect(r).toEqual({ stable: true, state: 'estado-2' });
+    expect(reads).toBe(2);
+  });
+
+  it('duas leituras instáveis: sem estado utilizável (unknown no chamador)', async () => {
+    const fps = ['a', 'b', 'c', 'd'];
+    let reads = 0;
+    const r = await readStableState(
+      async () => `estado-${++reads}`,
+      async () => fps.shift()!,
+    );
+    expect(r).toEqual({ stable: false });
+    expect(reads).toBe(2); // tentativas limitadas: nunca um loop infinito
   });
 });
