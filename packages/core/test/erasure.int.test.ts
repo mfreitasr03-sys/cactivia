@@ -7,12 +7,14 @@ import { parseSuppressionKeyring } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
   buildErasureCanonical,
+  createSuppressionBlockSystem,
   eraseContact,
   ErasureError,
   ErasureTimeoutError,
   ERASURE_LIMITS,
   privateKeyFromSeed,
   publicKeyFromSeed,
+  releaseSuppressionBlock,
   suppressionHmac,
   suppressionHmacExternalRef,
   suppressionHmacsAllVersions,
@@ -1610,5 +1612,169 @@ describe('fronteira única D12 (migration 0019)', () => {
       expect(await count(c, `select count(*)::int n from app.contact_channels`, [])).toBe(2);
       expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
     });
+  });
+});
+
+describe("garantia D12: só reason='erasure' satisfaz a supressão (correção PR #22)", () => {
+  interface BlockRow {
+    id: string;
+    reason: string;
+    effect: string;
+    hasSuccessor: boolean;
+  }
+
+  /** Linhas de supressão da identidade de e-mail, em ordem de criação. */
+  async function blocksForEmail(orgId: string, email: string): Promise<BlockRow[]> {
+    // O keyring de teste é sempre não-nulo (parse com ambas as chaves).
+    const hmac = suppressionHmac(ring!, orgId, 'email', email, 'v1').toString('hex');
+    return withOrg(orgId, async (c) => {
+      const { rows } = await c.query<BlockRow>(
+        `select e.id, e.reason, e.effect,
+                exists (select 1 from app.suppression_entries s where s.supersedes_id = e.id) as "hasSuccessor"
+           from app.suppression_entries e
+          where e.organization_id = $1 and e.value_kind = 'email'
+            and encode(e.value_hmac, 'hex') = $2
+          order by e.created_at`,
+        [orgId, hmac],
+      );
+      return rows;
+    });
+  }
+
+  async function seedForeignBlock(orgId: string, email: string, reason: 'opt_out' | 'legal') {
+    return createSuppressionBlockSystem(workerDb, orgId, ring, {
+      valueKind: 'email',
+      value: email,
+      channel: 'all',
+      purpose: 'all',
+      reason,
+      source: 'manual',
+      scopeJustification: `Block ${reason} de teste (alcance total).`,
+    });
+  }
+
+  async function seedErasureBlock(orgId: string, email: string) {
+    return createSuppressionBlockSystem(workerDb, orgId, ring, {
+      valueKind: 'email',
+      value: email,
+      channel: 'all',
+      purpose: 'all',
+      reason: 'erasure',
+      source: 'contact_erasure',
+      scopeJustification: 'Exclusão de contato (D12): alcance total do identificador.',
+    });
+  }
+
+  const vigenteErasure = (rows: BlockRow[]) =>
+    rows.filter((r) => r.effect === 'block' && r.reason === 'erasure' && !r.hasSuccessor);
+  const vigenteForeign = (rows: BlockRow[]) =>
+    rows.filter((r) => r.effect === 'block' && r.reason !== 'erasure' && !r.hasSuccessor);
+
+  it('somente opt_out vigente: D12 cria block erasure; opt_out intacto; exclusão atômica', async () => {
+    const { ctx } = await makeOrg();
+    const email = `d12-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    const foreign = await seedForeignBlock(ctx.organizationId, email, 'opt_out');
+    const outcome = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(outcome.status).toBe('erased');
+    if (outcome.status === 'erased') expect(outcome.suppressionsEnsured).toBe(1);
+    const rows = await blocksForEmail(ctx.organizationId, email);
+    expect(vigenteErasure(rows)).toHaveLength(1);
+    expect(vigenteForeign(rows)).toHaveLength(1);
+    expect(vigenteForeign(rows)[0]!.id).toBe(foreign.entryId);
+    // Regressão: exclusão atômica — contato e staging sumiram, auditoria presente.
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int as n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(0);
+      expect(
+        await count(c, `select count(*)::int as n from app.import_rows where import_job_id = $1`, [
+          s.jobId,
+        ]),
+      ).toBe(0);
+      expect(
+        await count(
+          c,
+          `select count(*)::int as n from app.audit_log where action = 'contact.erased' and entity_id = $1`,
+          [s.contactId],
+        ),
+      ).toBe(1);
+    });
+  });
+
+  it('somente legal vigente: D12 cria block erasure; legal intacto', async () => {
+    const { ctx } = await makeOrg();
+    const email = `d12-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    const foreign = await seedForeignBlock(ctx.organizationId, email, 'legal');
+    const outcome = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(outcome.status).toBe('erased');
+    const rows = await blocksForEmail(ctx.organizationId, email);
+    expect(vigenteErasure(rows)).toHaveLength(1);
+    expect(vigenteForeign(rows)).toHaveLength(1);
+    expect(vigenteForeign(rows)[0]!.id).toBe(foreign.entryId);
+  });
+
+  it('erasure vigente: D12 reutiliza sem duplicar', async () => {
+    const { ctx } = await makeOrg();
+    const email = `d12-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    const own = await seedErasureBlock(ctx.organizationId, email);
+    const outcome = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(outcome.status).toBe('erased');
+    if (outcome.status === 'erased') expect(outcome.suppressionsEnsured).toBe(1);
+    const rows = await blocksForEmail(ctx.organizationId, email);
+    expect(rows).toHaveLength(1);
+    expect(vigenteErasure(rows)).toHaveLength(1);
+    expect(vigenteErasure(rows)[0]!.id).toBe(own.entryId);
+  });
+
+  it('erasure e opt_out vigentes: ambos permanecem intactos', async () => {
+    const { ctx } = await makeOrg();
+    const email = `d12-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    const foreign = await seedForeignBlock(ctx.organizationId, email, 'opt_out');
+    const own = await seedErasureBlock(ctx.organizationId, email);
+    const outcome = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(outcome.status).toBe('erased');
+    const rows = await blocksForEmail(ctx.organizationId, email);
+    expect(rows).toHaveLength(2);
+    expect(vigenteErasure(rows)).toHaveLength(1);
+    expect(vigenteErasure(rows)[0]!.id).toBe(own.entryId);
+    expect(vigenteForeign(rows)).toHaveLength(1);
+    expect(vigenteForeign(rows)[0]!.id).toBe(foreign.entryId);
+  });
+
+  it('erasure liberado: não satisfaz — D12 cria novo block', async () => {
+    const { ctx } = await makeOrg();
+    const email = `d12-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    const old = await seedErasureBlock(ctx.organizationId, email);
+    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste');
+    const outcome = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(outcome.status).toBe('erased');
+    const rows = await blocksForEmail(ctx.organizationId, email);
+    // Antigo (liberado) + release + novo block.
+    expect(rows).toHaveLength(3);
+    const vigente = vigenteErasure(rows);
+    expect(vigente).toHaveLength(1);
+    expect(vigente[0]!.id).not.toBe(old.entryId);
+    const released = rows.find((r) => r.id === old.entryId)!;
+    expect(released.hasSuccessor).toBe(true);
   });
 });

@@ -201,10 +201,15 @@ export async function ensureErasureSuppressions(
     hmacCurrent: Buffer,
   ): Promise<void> => {
     const hexes = hmacsAll.map((h) => h.toString('hex'));
+    // Só um block VIGENTE com reason='erasure' satisfaz a garantia D12:
+    // um block de outro motivo (opt_out, legal etc.) não protege a
+    // exclusão — ele pode ser liberado por outro fluxo e a proteção sumiria
+    // sem que nenhum block 'erasure' jamais tenha existido.
     const { rows } = await tx.execute<{ id: string }>(sql`
       select e.id from app.suppression_entries e
        where e.value_kind = ${valueKind}
          and e.effect = 'block' and e.channel = 'all' and e.purpose = 'all'
+         and e.reason = 'erasure'
          and encode(e.value_hmac, 'hex') in (${sql.join(
            hexes.map((h) => sql`${h}`),
            sql`, `,
@@ -484,9 +489,10 @@ export async function releaseSuppressionBlock(
       valueKind: SuppressionValueKind;
       hmacHex: string;
       keyVersion: string;
+      scopeJustification: string | null;
     }>(sql`
       select value_kind as "valueKind", encode(value_hmac, 'hex') as "hmacHex",
-             key_version as "keyVersion"
+             key_version as "keyVersion", scope_justification as "scopeJustification"
         from app.suppression_entries where id = ${entryId}`);
     const identity = rows[0]!;
     const releaseId = await insertEntry(tx, {
@@ -499,6 +505,11 @@ export async function releaseSuppressionBlock(
       purpose: target.purpose,
       reason: target.reason,
       source: 'manual',
+      // O release herda a justificativa de alcance do block: o CHECK
+      // suppression_entries_scope_justification exige justificativa sempre
+      // que channel='all' ou purpose='all' — sem ela, liberar qualquer
+      // block all/all (incl. todo block D12) falhava com CHECK violation.
+      scopeJustification: identity.scopeJustification ?? undefined,
       supersedesId: entryId,
       supersedesPendingReview: target.pendingReview,
       createdBy: ctx.userId,

@@ -47,6 +47,16 @@ referência externa com HMAC de domínio próprio
 idempotente) → negócios → staging → exclusão do contato (cascatas) →
 auditoria `contact.erased` estruturada (sem texto livre, sem PII).
 
+**Garantia de supressão (correção PR #22, antes do merge):** só um block
+vigente com `reason = 'erasure'` satisfaz a garantia D12 — um block de
+outro motivo (`opt_out`, `legal` etc.) nunca dispensa a criação do block
+`erasure`, no serviço (`ensureErasureSuppressions`) e na função SQL
+(migration 0019, mesmo filtro). Um block `erasure` vigente é reutilizado
+sem duplicação; um block `erasure` liberado não satisfaz. O `release`
+herda a justificativa de alcance do block, sem a qual liberar qualquer
+block `all/all` falhava no CHECK `suppression_entries_scope_justification`
+(bug pré-existente descoberto pelos testes desta correção).
+
 Negócios (D-2, contrato final): com empresa, desvínculo + sanitização
 (`title`/`loss_reason_raw` nulos, `raw={}`), campos comerciais preservados.
 **Sem empresa, o negócio é preservado como histórico anonimizado**: mesmo

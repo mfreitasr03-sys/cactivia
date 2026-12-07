@@ -214,6 +214,9 @@ BEGIN
 
   -- Supressões: por tupla, block erasure all/all vigente (qualquer versão da
   -- lista assinada) dispensa inserção; senão insere na versão assinada.
+  -- Só reason='erasure' satisfaz a garantia: um block de outro motivo
+  -- (opt_out, legal etc.) pode ser liberado por outro fluxo e não protege
+  -- a exclusão — ele nunca dispensa a criação do block 'erasure'.
   FOR v_t IN
     SELECT e->>'kind' AS kind, e->>'hmac' AS hmac,
            (SELECT array_agg(h ORDER BY h) FROM jsonb_array_elements_text(coalesce(e->'allHmacs', '[]'::jsonb)) AS h) AS allarr
@@ -223,6 +226,7 @@ BEGIN
       SELECT 1 FROM app.suppression_entries se
        WHERE se.value_kind = v_t.kind AND se.effect = 'block'
          AND se.channel = 'all' AND se.purpose = 'all'
+         AND se.reason = 'erasure'
          AND encode(se.value_hmac, 'hex') = ANY (v_t.allarr)
          AND NOT EXISTS (SELECT 1 FROM app.suppression_entries s2 WHERE s2.supersedes_id = se.id)
     ) THEN
