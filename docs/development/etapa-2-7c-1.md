@@ -44,12 +44,18 @@ idempotente) → negócios → staging → exclusão do contato (cascatas) →
 auditoria `contact.erased` estruturada (sem texto livre, sem PII).
 
 Negócios (D-2): com empresa, desvínculo + `title`/`loss_reason_raw` nulos e
-`raw={}`. **Sem empresa, o negócio é removido**: o CHECK `deals_owner`
-exige que todo negócio pertença a um contato ou a uma empresa — desvincular
-seria impossível; a contagem `dealsRemoved` registra o caso na auditoria.
-Empresa MEI (sem outros contatos e nome coincidente com o do titular) tem o
-nome anonimizado; `companies.document` **não** é tocado (decisão jurídica
-J-1 pendente).
+`raw={}`; `dealsRemoved` entra no total de registros afetados do limite D4.
+**Sem empresa, o negócio é removido**: o CHECK `deals_owner` exige que todo
+negócio pertença a um contato ou a uma empresa — desvincular seria
+impossível; a contagem `dealsRemoved` registra o caso na auditoria.
+**Exceção pendente de decisão do produto**: aceitar essa remoção como
+exceção ao D-2 original ainda **não** foi autorizado; o comportamento está
+implementado e documentado, aguardando a decisão (alternativas e
+consequências no relatório do PR #22).
+**Companies nunca é alterado por este fluxo** (correção da revisão CTO):
+identificar MEI por coincidência de nome não é evidência suficiente; o
+destino de `companies.name`/`document` no caso MEI é a pendência **J-1**,
+sem heurística implementada.
 
 Staging: apaga linhas vinculadas (`contact_id`) e órfãs cuja identidade
 normalizada (contato ou `activity.contactRef`) corresponda a qualquer
@@ -79,7 +85,10 @@ do teto de registros ≈ 6 s, bem abaixo do prazo total):
 
 ## Pendências herdadas
 
-- J-1 (jurídico): destino de `companies.document` no caso MEI.
+- J-1 (jurídico/produto, NÃO resolvida): identificação de MEI/empresa
+  individual e destino de `companies.name`/`document` nesses casos.
+- Exceção D-2 (`dealsRemoved`): remoção de negócios sem empresa aguarda
+  decisão do produto.
 - J-2/PD-13: retenção dos HMACs `erasure` e do evento de auditoria.
 - Expurgo de bytes dos arquivos: PR 2.7c-3 (o desfecho já sinaliza
   `filePurge: 'pending'`).

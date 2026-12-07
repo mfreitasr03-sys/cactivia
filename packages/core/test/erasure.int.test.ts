@@ -5,7 +5,7 @@ import { sql } from 'drizzle-orm';
 import { createDatabase, withMember } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
-import { eraseContact, ErasureError } from '../src/policy';
+import { eraseContact, ErasureError, ERASURE_LIMITS } from '../src/policy';
 import { urls } from './env';
 
 /**
@@ -74,6 +74,8 @@ async function seedPerson(
     phone?: string;
     externalId?: string;
     withDeal?: boolean;
+    companyLessDeals?: number;
+    companyNamedAsContact?: boolean;
     fullName?: string;
   } = {},
 ): Promise<Seeded> {
@@ -133,6 +135,29 @@ async function seedPerson(
         `insert into app.external_refs (organization_id, data_source_id, entity_type, external_id, contact_id)
          values ($1, $2, 'contact', $3, $4)`,
         [orgId, sourceId, opts.externalId, contactId],
+      );
+    }
+    for (let i = 0; i < (opts.companyLessDeals ?? 0); i++) {
+      await c.query(
+        `insert into app.deals (organization_id, contact_id, title, status, amount, currency)
+         values ($1, $2, 'Avulso', 'open', 10, 'BRL')`,
+        [orgId, contactId],
+      );
+    }
+    if (opts.companyNamedAsContact) {
+      const { rows: co } = await c.query<{ id: string }>(
+        `insert into app.companies (organization_id, name, name_normalized, document)
+         values ($1, $2, lower($2), '12345678000199') returning id`,
+        [orgId, opts.fullName ?? 'Pessoa Teste'],
+      );
+      await c.query(`update app.contacts set company_id = $1 where id = $2`, [
+        co[0]!.id,
+        contactId,
+      ]);
+      await c.query(
+        `insert into app.deals (organization_id, contact_id, company_id, title, status, amount, currency)
+         values ($1, $2, $3, 'D', 'open', 10, 'BRL')`,
+        [orgId, contactId, co[0]!.id],
       );
     }
     if (opts.withDeal) {
@@ -461,6 +486,111 @@ describe('eraseContact (PR 2.7c-1)', () => {
           [],
         ),
       ).toBe(0);
+    });
+  });
+
+  it('dealsRemoved sozinho estoura o teto: requires_async e rollback integral', async () => {
+    const { ctx } = await makeOrg();
+    // Base sem negócios: canais 1 + permissão 1 + evento 1 + observação 1 + staging 2 = 6.
+    const withDeals = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'capd@x.com',
+      companyLessDeals: 6,
+    });
+    const out = await eraseContact(
+      webDb,
+      ctx,
+      ring,
+      { contactId: withDeals.contactId, reasonCode: 'titular_request' },
+      { maxAffectedRowsOverride: 10 },
+    );
+    // 6 (base) + 6 dealsRemoved = 12 > 10: os removidos decidem o estouro.
+    expect(out.status).toBe('erasure_requires_async');
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [
+          withDeals.contactId,
+        ]),
+      ).toBe(1);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+      expect(
+        await count(c, `select count(*)::int n from app.deals where contact_id = $1`, [
+          withDeals.contactId,
+        ]),
+      ).toBe(6);
+      expect(
+        await count(c, `select count(*)::int n from app.import_rows where import_job_id = $1`, [
+          withDeals.jobId,
+        ]),
+      ).toBe(2);
+      expect(
+        await count(
+          c,
+          `select count(*)::int n from app.audit_log where action = 'contact.erased'`,
+          [],
+        ),
+      ).toBe(0);
+    });
+    // Controle: a mesma base SEM os negócios removidos cabe no mesmo teto.
+    const plain = await seedPerson(ctx.organizationId, { ctx, email: 'capc@x.com' });
+    const ok = await eraseContact(
+      webDb,
+      ctx,
+      ring,
+      { contactId: plain.contactId, reasonCode: 'titular_request' },
+      { maxAffectedRowsOverride: 10 },
+    );
+    expect(ok.status).toBe('erased');
+  });
+
+  it('prazo total usa relógio monotônico injetado: salto determinístico aborta sem esperar 25s', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'clk@x.com' });
+    let calls = 0;
+    const fakeNow = () => {
+      calls++;
+      // 1ª leitura: início (0). Da verificação em diante: além do prazo.
+      return calls <= 1 ? 0 : ERASURE_LIMITS.totalDeadlineMs + 1;
+    };
+    const t0 = Date.now();
+    const out = await eraseContact(
+      webDb,
+      ctx,
+      ring,
+      { contactId: s.contactId, reasonCode: 'titular_request' },
+      { monotonicNow: fakeNow },
+    );
+    expect(Date.now() - t0).toBeLessThan(20_000); // não esperou o prazo real
+    expect(out.status).toBe('erasure_requires_async');
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+    });
+  });
+
+  it('companies nunca é alterado: nome coincidente com o titular permanece intacto (J-1 pendente)', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'mei@x.com',
+      companyNamedAsContact: true,
+      fullName: 'Pessoa Teste',
+    });
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+    await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query(`select name, name_normalized, document from app.companies`);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        name: 'Pessoa Teste',
+        name_normalized: 'pessoa teste',
+        document: '12345678000199',
+      });
     });
   });
 

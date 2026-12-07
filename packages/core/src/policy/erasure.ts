@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import { sql } from 'drizzle-orm';
 import { withMember, type Database, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
@@ -25,9 +26,9 @@ import { requireKeyring } from './suppression-hmac';
  * - Limites (D4, benchmark em docs/development/etapa-2-7c-1.md): contagem
  *   prévia dentro da transação; acima do teto, rollback integral e
  *   'erasure_requires_async' — nenhuma supressão parcial, nenhum marcador.
- * - Negócios: desvínculo + expurgo de texto livre (D-2); empresa MEI sem
- *   outros contatos e com nome coincidente tem o nome anonimizado
- *   (companies.document aguarda a decisão jurídica J-1 — não é tocado).
+ * - Negócios: desvínculo + expurgo de texto livre (D-2). Companies nunca é
+ *   alterado por este fluxo: a identificação de MEI/empresa individual e o
+ *   destino de companies.name/document aguardam a decisão J-1 (pendente).
  * - Auditoria estruturada 'contact.erased' na mesma transação, sem
  *   justificativa livre e sem PII.
  */
@@ -173,6 +174,8 @@ export interface ErasureHooks {
   afterPreRead?: (attempt: number) => Promise<void>;
   /** Somente testes: substitui o teto de registros afetados. */
   maxAffectedRowsOverride?: number;
+  /** Somente testes: fonte monotônica injetável (padrão: performance.now). */
+  monotonicNow?: () => number;
 }
 
 export async function eraseContact(
@@ -189,9 +192,12 @@ export async function eraseContact(
   if (input.requestRef !== undefined && !/^[A-Za-z0-9._:-]{1,100}$/.test(input.requestRef)) {
     throw new ErasureError('invalid_input');
   }
-  const startedAt = Date.now();
+  // Prazo total medido EXCLUSIVAMENTE com relógio monotônico
+  // (performance.now): imune a ajustes do relógio civil do sistema.
+  const monotonicNow = hooks.monotonicNow ?? (() => performance.now());
+  const startedAt = monotonicNow();
   const checkDeadline = () => {
-    if (Date.now() - startedAt > ERASURE_LIMITS.totalDeadlineMs) {
+    if (monotonicNow() - startedAt > ERASURE_LIMITS.totalDeadlineMs) {
       throw new ErasureAbort('requires_async');
     }
   };
@@ -257,6 +263,9 @@ export async function eraseContact(
           dealsRemoved: c.dealsRemoved,
           stagingRows: c.staging,
         };
+        // Total = registros efetivamente removidos ou alterados, sem dupla
+        // contagem: negócios com empresa (desvinculados) e sem empresa
+        // (removidos) são conjuntos disjuntos.
         const total =
           counts.channels +
           counts.permissions +
@@ -264,6 +273,7 @@ export async function eraseContact(
           counts.observations +
           counts.externalRefs +
           counts.dealsDetached +
+          counts.dealsRemoved +
           counts.stagingRows;
         if (total > (hooks.maxAffectedRowsOverride ?? ERASURE_LIMITS.maxAffectedRows)) {
           throw new ErasureAbort('requires_async', counts);
@@ -294,21 +304,10 @@ export async function eraseContact(
             delete from app.deals where contact_id = ${input.contactId} and company_id is null`);
         }
 
-        // 3) MEI: empresa sem outros contatos e nome coincidente → anonimiza
-        // o nome (documento aguarda J-1 e não é tocado).
-        if (now.companyId && now.fullName) {
-          await tx.execute(sql`
-            update app.companies co
-               set name = 'Empresa removida a pedido do titular',
-                   name_normalized = 'empresa removida a pedido do titular',
-                   updated_at = now()
-             where co.id = ${now.companyId}
-               and co.name_normalized = lower(${now.fullName})
-               and not exists (select 1 from app.contacts ct
-                                where ct.company_id = co.id and ct.id <> ${input.contactId})`);
-        }
+        // Companies NÃO é alterado: identificar MEI por coincidência de
+        // nome não é evidência suficiente — J-1 segue pendente (jurídico).
 
-        // 4) Staging da pessoa: vinculado e órfão por identidade.
+        // 3) Staging da pessoa: vinculado e órfão por identidade.
         let filesPending = 0;
         if (c.staging > 0) {
           const del = await tx.execute<{ importJobId: string }>(sql`
@@ -328,12 +327,12 @@ export async function eraseContact(
           }
         }
 
-        // 5) Contato: cascatas removem canais, permissões, eventos,
+        // 4) Contato: cascatas removem canais, permissões, eventos,
         // observações e referências externas.
         await tx.execute(sql`delete from app.contacts where id = ${input.contactId}`);
         checkDeadline();
 
-        // 6) Auditoria estruturada, sem PII, na mesma transação.
+        // 5) Auditoria estruturada, sem PII, na mesma transação.
         await recordAudit(tx, {
           organizationId: ctx.organizationId,
           actor: { type: 'user', id: ctx.userId },
