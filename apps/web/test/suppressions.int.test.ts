@@ -114,7 +114,7 @@ import { resetSuppressionKeyringForTests } from '../lib/suppression';
 
 describe('rotas de supressão (PR 2.7a)', () => {
   it('cria e libera block; resposta sem destino/HMAC; não-membro 404; anônimo 401', async () => {
-    useTestEnv();
+    useTestEnv({ ORG_CREATION_ALLOWED_EMAILS: allowed });
     resetSuppressionKeyringForTests();
     const a = await ownerWithOrg();
     const b = await ownerWithOrg();

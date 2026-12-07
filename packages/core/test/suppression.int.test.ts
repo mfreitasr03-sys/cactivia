@@ -8,13 +8,11 @@ import {
   coveringBlock,
   createSuppressionBlock,
   createSuppressionBlockSystem,
-  findActiveSuppressions,
-  normalizeSuppressionValue,
   releaseSuppressionBlock,
+  resolveActiveSuppressions,
   revokePermissionWithSuppression,
   SuppressionError,
 } from '../src/policy';
-import { sql } from 'drizzle-orm';
 import { urls } from './env';
 
 /**
@@ -52,10 +50,7 @@ async function makeOrg() {
 }
 
 async function activeFor(db: typeof webDb, orgId: string, kind: 'email' | 'phone', value: string) {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select set_config('app.organization_id', ${orgId}, true)`);
-    return findActiveSuppressions(tx, orgId, ringV2, kind, normalizeSuppressionValue(kind, value));
-  });
+  return resolveActiveSuppressions(db, orgId, ringV2, kind, value);
 }
 
 afterAll(async () => {

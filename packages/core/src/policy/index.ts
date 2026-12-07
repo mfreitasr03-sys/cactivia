@@ -15,6 +15,7 @@ export {
   createSuppressionBlockSystem,
   findActiveSuppressions,
   releaseSuppressionBlock,
+  resolveActiveSuppressions,
   revokePermissionWithSuppression,
   type CreateBlockInput,
   type SuppressionEntry,

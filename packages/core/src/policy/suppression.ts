@@ -202,6 +202,20 @@ export async function findActiveSuppressions(
   return rows;
 }
 
+/** Resolução em contexto de sistema (worker/consumidores internos, 2.7b). */
+export async function resolveActiveSuppressions(
+  db: Database,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  valueKind: SuppressionValueKind,
+  rawValue: string,
+): Promise<SuppressionEntry[]> {
+  const normalized = normalizeSuppressionValue(valueKind, rawValue);
+  return withTenant(db, organizationId, (tx) =>
+    findActiveSuppressions(tx, organizationId, keyring, valueKind, normalized),
+  );
+}
+
 /** O block vigente que cobre (canal, finalidade), se houver — prevalência §10.4. */
 export function coveringBlock(
   entries: SuppressionEntry[],

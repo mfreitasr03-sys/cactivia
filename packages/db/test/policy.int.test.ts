@@ -808,10 +808,12 @@ describe('imutabilidade e privilégios', () => {
       [TABLES],
     );
     for (const t of TABLES) {
-      expect(
-        r.filter((p) => p.tablename === t).map((p) => p.cmd),
-        t,
-      ).toEqual(['INSERT', 'SELECT']);
+      // Tipos de comando, sem duplicar: suppression_entries tem DUAS políticas
+      // de INSERT desde a 0013 (uma por papel), o que é o desenho aprovado.
+      expect([...new Set(r.filter((p) => p.tablename === t).map((p) => p.cmd))].sort(), t).toEqual([
+        'INSERT',
+        'SELECT',
+      ]);
     }
   });
 
