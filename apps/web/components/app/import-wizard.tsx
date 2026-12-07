@@ -15,39 +15,104 @@ import {
   isTerminalStatus,
   type MappingDraft,
 } from '../../lib/imports-ui';
+import {
+  ApiFailure,
+  ImportFlow,
+  NetworkFailure,
+  type FlowStep,
+  type ImportFlowTransport,
+} from '../../lib/import-flow';
 import type { ImportStatus } from '@retorna/core/imports';
 
 const ERROR_MESSAGES: Record<string, string> = {
   invalid_input: 'Os dados enviados não são válidos. Confira o arquivo e o mapeamento.',
   forbidden: 'Você não tem permissão para importar nesta organização.',
-  unauthenticated: 'Sua sessão expirou. Entre novamente para continuar.',
+  unauthenticated:
+    'Sua sessão expirou. Entre novamente (em outra aba, se preferir) e retome — a importação continua do mesmo ponto, sem criar outra.',
   job_not_found: 'Importação não encontrada nesta organização.',
   invalid_state: 'A importação não está em um estado que permite esta ação.',
   part_too_large: 'Uma parte do arquivo excedeu o tamanho máximo permitido.',
   file_too_large: 'O arquivo excede o tamanho máximo de 20 MB.',
-  part_conflict: 'Uma parte já enviada diverge do arquivo atual. Recomece a importação.',
+  part_conflict: 'Uma parte já enviada diverge do arquivo atual. Cancele e recomece a importação.',
   invalid_file: 'O arquivo não pôde ser lido como CSV válido com este mapeamento.',
   declaration_version_not_approved:
     'A versão da declaração não está aprovada neste ambiente. A importação não pode prosseguir.',
-  concurrent_modification: 'A importação foi alterada ao mesmo tempo. Tente novamente.',
+  concurrent_modification: 'A importação foi alterada ao mesmo tempo. Retome para continuar.',
 };
 
 function messageFor(code: string | undefined, fallback: string): string {
   return (code && ERROR_MESSAGES[code]) || fallback;
 }
 
-async function apiError(res: Response): Promise<string> {
-  let code: string | undefined;
+async function readErrorCode(res: Response): Promise<string | undefined> {
   try {
-    code = ((await res.json()) as { error?: string }).error;
+    return ((await res.json()) as { error?: string }).error;
   } catch {
-    code = undefined;
+    return undefined;
   }
-  if (res.status === 401) return messageFor('unauthenticated', 'Sessão expirada.');
-  return messageFor(code, `O servidor respondeu ${res.status}. Tente novamente.`);
 }
 
-type Phase = 'arquivo' | 'mapeamento' | 'declaracao' | 'enviando' | 'acompanhando' | 'erro-parte';
+/** Transporte HTTP do fluxo: rede caída vira NetworkFailure (resposta ambígua). */
+function httpTransport(base: string): ImportFlowTransport {
+  async function send(run: () => Promise<Response>): Promise<Response> {
+    let res: Response;
+    try {
+      res = await run();
+    } catch {
+      throw new NetworkFailure();
+    }
+    if (!res.ok) throw new ApiFailure(res.status, await readErrorCode(res));
+    return res;
+  }
+  return {
+    async createJob(body) {
+      const res = await send(() =>
+        fetch(base, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+      );
+      return (await res.json()) as { jobId: string };
+    },
+    async sendPart(jobId, partNumber, blob) {
+      await send(() =>
+        fetch(`${base}/${jobId}/parts/${partNumber}`, { method: 'PUT', body: blob }),
+      );
+    },
+    async finalize(jobId) {
+      await send(() => fetch(`${base}/${jobId}/finalize`, { method: 'POST' }));
+    },
+    async declare(jobId, body) {
+      await send(() =>
+        fetch(`${base}/${jobId}/declaration`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+      );
+    },
+    async getStatus(jobId) {
+      const res = await send(() => fetch(`${base}/${jobId}`));
+      const body = (await res.json()) as ImportStatus;
+      return {
+        status: body.status,
+        hasDeclaration: body.hasDeclaration,
+        fileSha256: body.fileSha256,
+      };
+    },
+  };
+}
+
+const STEP_LABELS: Record<FlowStep, string> = {
+  create: 'Criar a importação',
+  parts: 'Enviar o arquivo em partes',
+  finalize: 'Finalizar o upload',
+  declare: 'Registrar a declaração',
+  done: 'Concluído',
+};
+
+type Phase = 'arquivo' | 'mapeamento' | 'declaracao' | 'enviando' | 'recuperacao' | 'acompanhando';
 
 const CLASS_OPTIONS = [
   { value: 'standard', label: 'Mapeada para um campo' },
@@ -75,18 +140,18 @@ export function ImportWizard({
   const [version, setVersion] = useState<string>(declarationVersions[0] ?? '');
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<{ step: string; done: number; total: number }>({
-    step: '',
+  const [progress, setProgress] = useState<{ step: FlowStep; done: number; total: number }>({
+    step: 'create',
     done: 0,
     total: 0,
   });
-  const [jobId, setJobId] = useState<string | null>(null);
   const [status, setStatus] = useState<ImportStatus | null>(null);
-  const failedPartRef = useRef<number>(0);
+  const flowRef = useRef<ImportFlow | null>(null);
   const declarationBlocked = declarationVersions.length === 0;
 
   const base = `/api/organizations/${orgId}/imports`;
   const fields = kind === 'contacts' ? CONTACT_FIELDS : ACTIVITY_FIELDS;
+  const flow = flowRef.current;
 
   async function onFileChosen(chosen: File | null) {
     setError(null);
@@ -125,118 +190,61 @@ export function ImportWizard({
   );
   const hasSensitive = headers.some((h) => draft.classByHeader[h] === 'sensitive');
 
-  async function sendParts(targetJobId: string, fromPart: number): Promise<boolean> {
-    const parts = planParts(file!.size);
-    for (let n = fromPart; n <= parts.length; n++) {
-      const start = (n - 1) * PART_BYTES;
-      const blob = file!.slice(start, start + parts[n - 1]!);
-      setProgress({
-        step: `Enviando parte ${n} de ${parts.length}`,
-        done: n - 1,
-        total: parts.length,
-      });
-      const res = await fetch(`${base}/${targetJobId}/parts/${n}`, {
-        method: 'PUT',
-        body: blob,
-      }).catch(() => null);
-      if (!res || !res.ok) {
-        failedPartRef.current = n;
-        setError(
-          res
-            ? await apiError(res)
-            : 'Falha de rede durante o envio. Verifique a conexão e tente reenviar esta parte — partes já confirmadas não são duplicadas.',
-        );
-        return false;
-      }
-      setProgress({ step: `Enviando parte ${n} de ${parts.length}`, done: n, total: parts.length });
+  function describeError(e: unknown): string {
+    if (e instanceof NetworkFailure) {
+      return 'Falha de rede: a resposta do servidor não chegou. Nada foi dado como concluído — ao retomar, o estado da importação é conferido antes de repetir qualquer etapa.';
     }
-    return true;
+    if (e instanceof ApiFailure) {
+      if (e.status === 401) return messageFor('unauthenticated', 'Sessão expirada.');
+      return messageFor(e.code, `O servidor respondeu ${e.status}.`);
+    }
+    return 'Algo inesperado aconteceu. Ao retomar, o fluxo continua do ponto em que parou.';
   }
 
-  async function submit() {
+  /** Executa (ou retoma) o fluxo. Um job criado é reutilizado em toda retomada. */
+  async function runFlow() {
     if (!file) return;
     setError(null);
-    setPhase('enviando');
-    // 1) Cria o job.
-    const created = await fetch(base, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ kind, sourceName: file.name }),
-    }).catch(() => null);
-    if (!created || !created.ok) {
-      setError(created ? await apiError(created) : 'Falha de rede ao criar a importação.');
-      setPhase('declaracao');
-      return;
-    }
-    const { jobId: newJobId } = (await created.json()) as { jobId: string };
-    setJobId(newJobId);
-    // 2) Envia as partes.
-    if (!(await sendParts(newJobId, 1))) {
-      setPhase('erro-parte');
-      return;
-    }
-    // 3) Finaliza (hash e contagem no servidor).
-    setProgress({ step: 'Finalizando o upload', done: 1, total: 1 });
-    const finalized = await fetch(`${base}/${newJobId}/finalize`, { method: 'POST' }).catch(
-      () => null,
-    );
-    if (!finalized || !finalized.ok) {
-      setError(finalized ? await apiError(finalized) : 'Falha de rede ao finalizar o upload.');
-      setPhase('declaracao');
-      return;
-    }
-    // 4) Declaração — só então o job entra na fila.
-    const declared = await fetch(`${base}/${newJobId}/declaration`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+    if (!flowRef.current) {
+      const parts = planParts(file.size);
+      flowRef.current = new ImportFlow(httpTransport(base), {
+        kind,
+        sourceName: file.name,
+        totalParts: parts.length,
+        getPart: (n) => {
+          const start = (n - 1) * PART_BYTES;
+          return file.slice(start, start + parts[n - 1]!);
+        },
         declarationTextVersion: version,
         columnMap: buildColumnMap(headers, draft),
-      }),
-    }).catch(() => null);
-    if (!declared || !declared.ok) {
-      setError(declared ? await apiError(declared) : 'Falha de rede ao registrar a declaração.');
-      setPhase('declaracao');
-      return;
+      });
     }
-    setPhase('acompanhando');
+    setPhase('enviando');
+    try {
+      await flowRef.current.run((p) =>
+        setProgress({ step: p.step, done: p.partDone, total: p.partTotal }),
+      );
+      setPhase('acompanhando');
+    } catch (e) {
+      setError(describeError(e));
+      setPhase('recuperacao');
+    }
   }
 
-  async function retryPart() {
-    if (!jobId) return;
+  /** Desiste do job atual (cancelando-o no servidor) e volta ao início. */
+  async function abandon() {
+    const jobId = flowRef.current?.jobId;
+    if (jobId) {
+      await fetch(`${base}/${jobId}/cancel`, { method: 'POST' }).catch(() => null);
+    }
+    flowRef.current = null;
     setError(null);
-    setPhase('enviando');
-    if (!(await sendParts(jobId, failedPartRef.current))) {
-      setPhase('erro-parte');
-      return;
-    }
-    setProgress({ step: 'Finalizando o upload', done: 1, total: 1 });
-    const finalized = await fetch(`${base}/${jobId}/finalize`, { method: 'POST' }).catch(
-      () => null,
-    );
-    if (!finalized || !finalized.ok) {
-      setError(finalized ? await apiError(finalized) : 'Falha de rede ao finalizar o upload.');
-      setPhase('declaracao');
-      return;
-    }
-    const declared = await fetch(`${base}/${jobId}/declaration`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        declarationTextVersion: version,
-        columnMap: buildColumnMap(headers, draft),
-      }),
-    }).catch(() => null);
-    if (!declared || !declared.ok) {
-      setError(declared ? await apiError(declared) : 'Falha de rede ao registrar a declaração.');
-      setPhase('declaracao');
-      return;
-    }
-    setPhase('acompanhando');
+    setPhase('arquivo');
   }
 
   // Polling do status enquanto acompanha — para no estado terminal ou ao sair.
   useEffect(() => {
+    const jobId = flowRef.current?.jobId;
     if (phase !== 'acompanhando' || !jobId) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -255,7 +263,7 @@ export function ImportWizard({
       stopped = true;
       if (timer) clearTimeout(timer);
     };
-  }, [phase, jobId, base]);
+  }, [phase, base]);
 
   return (
     <section
@@ -264,7 +272,7 @@ export function ImportWizard({
     >
       <h2 className="text-lg font-bold">Nova importação</h2>
 
-      {error ? (
+      {error && phase !== 'recuperacao' ? (
         <div className="mt-4">
           <Alert tone="erro">{error}</Alert>
         </div>
@@ -440,7 +448,7 @@ export function ImportWizard({
             <Button variant="secundario" onClick={() => setPhase('mapeamento')}>
               Voltar
             </Button>
-            <Button disabled={declarationBlocked || !confirmed} onClick={() => void submit()}>
+            <Button disabled={declarationBlocked || !confirmed} onClick={() => void runFlow()}>
               Enviar e declarar
             </Button>
             <Button variant="discreto" onClick={onCancel}>
@@ -452,25 +460,58 @@ export function ImportWizard({
 
       {phase === 'enviando' ? (
         <div className="mt-4 grid gap-3" aria-live="polite">
-          <p className="text-sm">{progress.step}…</p>
+          <p className="text-sm">
+            {STEP_LABELS[progress.step]}
+            {progress.step === 'parts' && progress.total > 0
+              ? ` — parte ${Math.min(progress.done + 1, progress.total)} de ${progress.total}`
+              : ''}
+            …
+          </p>
           <div className="h-2 overflow-hidden rounded bg-linha/60">
             <div
               className="h-full bg-petroleo transition-all"
-              style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }}
+              style={{
+                width:
+                  progress.step === 'parts' && progress.total
+                    ? `${(progress.done / progress.total) * 100}%`
+                    : '100%',
+              }}
             />
           </div>
           <p className="text-sm text-tinta-suave">
             Não feche esta tela: o envio só é considerado concluído após a confirmação do servidor.
+            Se algo falhar, você poderá retomar do ponto exato — sem criar outra importação.
           </p>
         </div>
       ) : null}
 
-      {phase === 'erro-parte' ? (
-        <div className="mt-4 flex gap-3">
-          <Button onClick={() => void retryPart()}>Reenviar a parte que falhou</Button>
-          <Button variant="discreto" onClick={onCancel}>
-            Desistir por agora
-          </Button>
+      {phase === 'recuperacao' ? (
+        <div className="mt-4 grid gap-4">
+          <Alert tone="erro">{error}</Alert>
+          <p className="text-sm text-tinta-suave">
+            {flow?.jobId ? (
+              <>
+                Importação <strong>{flow.jobId.slice(0, 8)}</strong> já criada — a retomada usa{' '}
+                <strong>a mesma importação</strong>, a partir da etapa{' '}
+                <strong>{flow ? STEP_LABELS[flow.step].toLowerCase() : ''}</strong>. Nenhuma nova
+                importação será criada.
+              </>
+            ) : (
+              'A importação ainda não foi criada; retomar tenta criá-la.'
+            )}
+          </p>
+          <div className="flex gap-3">
+            <Button onClick={() => void runFlow()}>Retomar de onde parou</Button>
+            {flow?.jobId ? (
+              <Button variant="perigo" onClick={() => void abandon()}>
+                Cancelar esta importação e recomeçar
+              </Button>
+            ) : (
+              <Button variant="discreto" onClick={onCancel}>
+                Desistir por agora
+              </Button>
+            )}
+          </div>
         </div>
       ) : null}
 
