@@ -180,6 +180,15 @@ async function jobState(orgId: string, jobId: string) {
   });
 }
 
+async function setJobStatus(orgId: string, jobId: string, status: string): Promise<void> {
+  await inOrg(orgId, async (q) => {
+    await q(`update app.import_jobs set status = $2, completed_at = null where id = $1`, [
+      jobId,
+      status,
+    ]);
+  });
+}
+
 async function contactName(orgId: string): Promise<string> {
   return inOrg(orgId, async (q) => {
     const r = await q(`select full_name from app.contacts`);
@@ -284,10 +293,7 @@ describe('consolidação (PR 2.5c)', () => {
 
     // Mensagem original removida e job reapresentado como `queued` (o estado
     // que uma reentrega encontraria): a chave persistida barra a reexecução.
-    await migrator.query(
-      `update app.import_jobs set status = 'queued', completed_at = null where id = $1`,
-      [jobId],
-    );
+    await setJobStatus(org.orgId, jobId, 'queued');
     const replay = await processImport(workerDb, {
       importJobId: jobId,
       organizationId: org.orgId,
@@ -485,7 +491,7 @@ describe('consolidação (PR 2.5c)', () => {
         }),
       ]),
     );
-    await migrator.query(`update app.import_jobs set status = 'canceled' where id = $1`, [jobId]);
+    await setJobStatus(org.orgId, jobId, 'canceled');
     const outcome = await processImport(workerDb, {
       importJobId: jobId,
       organizationId: org.orgId,
@@ -618,10 +624,7 @@ describe('consolidação (PR 2.5c)', () => {
     expect(await countWhere(org.orgId, 'timeline_events')).toBe(1);
 
     // Reentrega do mesmo job de atividades: nenhum evento novo.
-    await migrator.query(
-      `update app.import_jobs set status = 'queued', completed_at = null where id = $1`,
-      [actJob],
-    );
+    await setJobStatus(org.orgId, actJob, 'queued');
     const replay = await processImport(workerDb, {
       importJobId: actJob,
       organizationId: org.orgId,

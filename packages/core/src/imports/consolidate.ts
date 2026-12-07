@@ -654,7 +654,10 @@ async function consolidateContactRow(
              amount, currency, product_names, loss_reason_raw, opened_at, closed_at, raw)
           values (${organizationId}, ${contactId}, ${companyId}, ${deal.title},
                   ${deal.stage}, ${deal.status}, ${deal.amount}::numeric,
-                  ${deal.currency}, ${deal.productNames}, ${deal.lossReasonRaw},
+                  ${deal.currency},
+                  (select coalesce(array_agg(x), '{}'::text[])
+                   from jsonb_array_elements_text(${JSON.stringify(deal.productNames)}::jsonb) as x),
+                  ${deal.lossReasonRaw},
                   ${deal.openedAt}::timestamptz, ${deal.closedAt}::timestamptz, '{}'::jsonb)
           returning id`),
       );

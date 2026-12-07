@@ -154,9 +154,11 @@ describe('worker de importação (PR 2.5c)', () => {
       // queued: a reentrega encontra a chave de idempotência e não repete
       // efeito algum — a mensagem é confirmada normalmente.
       await verify.execute(sql`delete from pgboss.job where id = ${jobId}`);
-      await verify.execute(
-        sql`update app.import_jobs set status = 'queued', completed_at = null where id = ${jobId}`,
-      );
+      await withTenant(verify, orgId, async (tx) => {
+        await tx.execute(
+          sql`update app.import_jobs set status = 'queued', completed_at = null where id = ${jobId}`,
+        );
+      });
       const resent = await appBoss.send(
         QUEUES.import.name,
         { importJobId: jobId, organizationId: orgId },
