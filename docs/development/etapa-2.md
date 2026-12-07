@@ -89,7 +89,7 @@ Worker (withTenant, ator sistema)
 | **2.2** | Esquema de entrada e canônico (incl. `field_observations`) com RLS e grants mínimos | Org A não lê nem altera nada da org B, nem sem contexto; toda unicidade inclui a organização | Matriz de isolamento estendida; grants por papel; `drizzle-kit check` |
 | **2.3** | Esquema de política (permissões, atestados, supressão) só com inserção | Nenhum papel faz `UPDATE`/`DELETE`; vínculos do atestado obrigatórios | Integração Postgres 17 e Supabase local |
 | **2.4** | `ingestion`: leitura em streaming, codificação, separador, mapeamento, normalização, chaves | Latin-1 com `;` lido corretamente; 50 mil linhas com memória limitada | Unidade com arquivos de exemplo; propriedades de normalização |
-| **2.5** | Pipeline: upload, filas, staging, consolidação idempotente, permissões, relatório | Reimportar não duplica; queda do worker não duplica nem perde; conflito não mescla; D5 respeitado; atestado inválido recusado | Integração com SIGKILL; importações concorrentes; reprocessamento de lote |
+| **2.5** | Pipeline: upload, filas, staging, consolidação idempotente, permissões, relatório (especificação consolidada no §12) | Reimportar não duplica; queda do worker não duplica nem perde; conflito não mescla; D5 respeitado; atestado inválido recusado | Integração com SIGKILL; importações concorrentes; reprocessamento de lote |
 | **2.6** | Telas de importação (upload, mapeamento, prévia, atestado, relatório) | Controles por papel; servidor decide | Playwright |
 | **2.7** | Elegibilidade + tela do contato + exclusão de contato (D12) | Cobertura ≥ 95% em `policy`; suprimido nunca elegível; histórico sem permissão bloqueado; exclusão mantém só o HMAC | Unidade (positivo/negativo por motivo); integração da exclusão |
 | **2.8** | Context Engine v1 determinístico + `context_snapshots` | Zero fatos sem evidência; acerto de suficiência ≥ 90%; sem histórico → `neutral` sem erro; sensíveis fora de inferências | Conjunto de referência ≥ 30 casos sintéticos no CI |
@@ -306,3 +306,242 @@ Upload e limite de 20 MB do arquivo, filas, gravação em `import_rows` e no mod
 - `resolveMapping` no servidor é a validação definitiva; seus códigos de erro (§11.3) são exibidos ao usuário. Coluna `sensitive` bloqueia a importação.
 - Depois do mapeamento válido: **declaração do responsável** (PR 2.5, tabela `import_declarations`), independente do **atestado de permissão de contato** (PR 2.3), que é uma etapa separada e opcional.
 
+
+## 12. PR 2.5 — pipeline de importação (especificação consolidada)
+
+> Estado na consolidação: PRs 2.2, 2.3 e 2.4 integrados à `main` (`7e809384`). Este §12 é a **fonte de verdade do PR 2.5**. Ele consolida o que já está decidido em §3–§5, §7, §9, §10, §11, [`security.md`](../architecture/security.md) §4.4 e [`data-model.md`](../architecture/data-model.md) §2 — **não cria decisões novas**. Pontos sem decisão registrada estão listados no §12.15 como pendências, nunca preenchidos por inferência. Em caso de divergência entre este §12 e as seções originais, prevalecem D1–D13, A1–A14 e o §10.
+
+### 12.1 Arquitetura do pipeline
+
+```
+[Web — sessão + withMember + permissão de importação (D6)]
+  1. cria data_source/mapping_profile (ou reutiliza) e o import_job (status uploading)
+  2. recebe as partes do arquivo ──────────────► import_files (≤ 4 MiB/parte, no banco, sob RLS)
+  3. ao completar: confere os limites (D3) e o SHA-256 calculado de forma
+     incremental sobre as partes, no servidor (§12.2)
+     e grava file_sha256/byte_size no import_job ──► status queued
+  4. registra a declaração do responsável ─────► import_declarations (§12.9)
+  5. (opcional, owner/admin reautenticado) ────► permission_attestations (§10.2)
+  6. enfileira { importJobId, organizationId } ─► fila retorna-import (pg-boss)
+
+[Worker — papel retorna_worker, withTenant, ator sistema]
+  7. recarrega o import_job dentro do contexto da organização (§12.10) ──► status processing
+  8. lê as partes em streaming e roda o módulo ingestion (PR 2.4)
+     erros estruturais (§11.3) ──► job failed, com motivo; nada é consolidado
+  9. grava o staging linha a linha ─────────────► import_rows (pending, com raw/normalized/erros)
+ 10. consolida por lotes idempotentes (§12.11):
+     identidade (D4) → records (D5) → eventos → permissões por evidência (§12.8)
+     cada linha sai de pending para o estado final na mesma transação do efeito
+ 11. grava stats e o relatório por linha ───────► status completed (+ completed_at) e auditoria
+
+[Expurgo — tarefa administrativa explícita, §12.13]
+ 12. 30 dias após a conclusão: apaga partes e staging; a origem permanente permanece
+```
+
+- Componentes: rotas web em `apps/web` (upload e comandos do job); serviços em `packages/core` (`ingestion` já entregue; `records`, `history` e `policy` neste PR); handler do worker em `apps/worker`; definição da fila em `packages/config` (§12.3). Nenhum componente novo de infraestrutura.
+- O processamento é **assíncrono e fora do request** (`security.md` §7): a rota de upload nunca consolida.
+
+### 12.2 Upload em partes, SHA-256 e limites
+
+- **Partes:** enviadas por rotas da própria aplicação, com sessão verificada e `withMember`; cada parte é gravada em `import_files` pela web (`INSERT` é só da web, §12.10). O banco já garante `part_number` e o tamanho de cada parte: **≤ 4 MiB**, com `octet_length(content) = byte_size` (migração 0006). Parte acima de 4 MiB é recusada pelo banco e pela rota.
+- **Arquivo completo:** ao receber a última parte, a web calcula o **SHA-256 no servidor** e grava `file_sha256` e `byte_size` no `import_job`. Hash informado pelo cliente nunca é aceito como prova: divergência entre o hash calculado e qualquer hash declarado invalida a conclusão do upload.
+- **Hash em streaming:** o cálculo é **incremental**, parte a parte, na ordem (`part_number`): cada parte de até 4 MiB alimenta a função de hash e é liberada em seguida. O arquivo inteiro **nunca** é montado nem carregado de uma vez na memória do processo web — a memória de trabalho é a de uma parte mais os buffers do cálculo. O mesmo vale para a leitura pelo worker, que já é em streaming (§11, A14) — com a ressalva do próprio A14: buffers de decodificação e do fluxo fazem parte do consumo, e o limite não é apresentado como garantia absoluta de memória.
+- **Limite de 20 MB (D3):** o limite do arquivo inteiro é da aplicação (`data-model.md` §2). A web soma os `byte_size` das partes recebidas e recusa novas partes quando o total excederia 20 MB; na conclusão, `byte_size` acima do limite impede a transição para `queued` e o job vai a `failed` com motivo registrado. A constante `maxFileBytes` já existe no módulo `ingestion` (PR 2.4) e é a mesma para web e worker.
+- **Limite de 100 mil linhas (D3):** verificado pelo worker na leitura (§11.3 já trata "mais de 100 mil linhas" como erro estrutural). Arquivo acima do limite → job `failed`, nenhuma linha consolidada.
+- **Reimportação do mesmo arquivo:** `file_sha256` igual ao de um job anterior da mesma organização gera **aviso** ao usuário antes de enfileirar (§7); não impede a importação, e a idempotência (§12.11) garante que nada duplica.
+- **Ciclo de vida do `import_job`** (estados já definidos no esquema): `uploading → queued → processing → completed | failed`; `canceled` apenas por ação do usuário na web antes do processamento. Quem move cada transição está na matriz (§12.10); a regra estrita de `completed` (zero linhas pendentes) está no §12.11. `stats` (contadores do relatório, §12.12) e `completed_at` são gravados só pelo worker.
+
+### 12.3 Fila `retorna-import`
+
+- Definição em `packages/config/src/queues.ts`, no mesmo padrão da fila `ops-example`: **só dados**; a fila é criada pelo papel de migração; **o worker não cria filas** (`migrate`/`createSchema` desligados, como já é hoje).
+- Nome: `retorna-import`. Opções (expiração, tentativas, atraso, backoff) seguem o padrão da fila existente e são fixadas na implementação, sem decisão nova de produto.
+- **Payload mínimo:** o id do job (`importJobId`) e o `organizationId` como **localizador** — o mesmo padrão do aceite de convite (§1.1 de `security.md`): o valor vem de fora, não autoriza nada por si e tudo é revalidado dentro do contexto (§12.10). Nenhum dado pessoal, nenhum conteúdo do arquivo e nenhuma credencial viajam na fila.
+- **Premissa do produtor (explícita):** publicar na fila é ato **exclusivo do backend**. Só processos com as credenciais de banco dos papéis de execução enfileiram (a web, como `retorna_app`, via `boss.send` nas próprias rotas — grants no §12.10). O cliente **não** tem acesso ao banco nem à fila: não há cliente Supabase no navegador (`security.md` §2.0) e nenhuma rota aceita payload de fila do usuário. Ao enfileirar, o backend compõe o par (`importJobId`, `organizationId`) a partir do **contexto de membro já validado** (`withMember`) e do registro do job criado nesse contexto — nunca de campos livres enviados pelo cliente.
+- Entrega do pg-boss é *at-least-once*: reentrega é esperada e absorvida pela idempotência (§12.11), nunca tratada como erro.
+
+### 12.4 Staging em `import_rows`
+
+- O worker lê as partes de `import_files` em streaming (memória limitada, §11 A14) e executa o pipeline puro do PR 2.4: detecção de codificação/separador, mapeamento resolvido (`resolveMapping`), normalização e validações.
+- Cada registro de dados vira uma linha em `import_rows` com `row_number` (§11.3), `raw` (só colunas `standard`/`restricted`, minimização do §11.3), `normalized`, `errors` e o estado inicial `pending`. Linhas vazias viram `skipped` já na leitura.
+- A gravação do staging é retomável: único (`import_job_id`, `row_number`) impede duplicar linhas se a leitura for refeita após uma queda (§12.11).
+- Erro estrutural (§11.3) interrompe a importação **antes** de qualquer consolidação: job `failed`, motivo registrado em `stats`, e as linhas já encenadas permanecem apenas como evidência até o expurgo — nenhum efeito canônico é gravado.
+
+### 12.5 Consolidação
+
+Por linha `pending`, na ordem do arquivo, chamando os serviços do `core` dentro da transação restrita à organização:
+
+1. **Identidade (D4, §12.6):** resolve contato/empresa/negócio pelas chaves exatas; conflito encerra a linha como `conflict`, sem gravar efeito parcial da identidade.
+2. **Registros (`records`, D5, §12.7):** cria ou atualiza `contacts`, `companies`, `contact_channels`, `deals` a partir do `CanonicalCandidate`, sempre via observações.
+3. **Eventos (`history`):** atividades viram `timeline_events` com a `dedup_key` do PR 2.4 (contato já resolvido); eventos nunca são alterados (D5).
+4. **Valores restritos (D13):** gravados separados dos dados do contato, fora de inferência e priorização; o contato recebe `has_sensitive_data` (§8).
+5. **Permissões (`policy`, §12.8):** evidência por linha ou atestado geram `communication_permissions`; sem evidência válida, nenhum registro é criado.
+6. **Fecho da linha:** `import_rows.status` final (`committed`, `invalid`, `conflict`, `duplicate_in_file`) e as referências (`contact_id`, `company_id`, `deal_id`) são gravados **na mesma transação** dos efeitos (regra do §7). Linha `invalid` (erro de linha do §11.3) não grava efeito canônico.
+
+### 12.6 Deduplicação contra o banco e conflitos (D4)
+
+- Ordem das chaves exatas: **id externo da fonte → e-mail normalizado → telefone E.164**; empresas por CNPJ ou nome normalizado idêntico. Sem correspondência aproximada.
+- As chaves consultam `external_refs` (único por organização, fonte, tipo e id externo) e `contact_channels` (único por organização, canal e valor normalizado) — as unicidades do banco são a última barreira (§7).
+- **Conflito:** chaves da mesma linha apontando para registros diferentes, ou id externo diferente para a mesma identidade → a linha é `conflict`, **nada é mesclado**, e o relatório registra as chaves e os registros envolvidos (§12.12). Conflito nunca é resolvido automaticamente nem por "última escrita".
+- Mesmo contato em várias linhas (ex.: outro negócio) não é duplicidade: é a mesma identidade com efeitos complementares, como já definido no §11.3.
+- Dentro do arquivo, valem as regras do PR 2.4 (`duplicate_in_file`, `conflict` intra-arquivo); o PR 2.5 acrescenta apenas a comparação com o que já está persistido.
+
+### 12.7 D5 e `field_observations`
+
+- Todo valor recebido vira uma linha em `field_observations` (só inserção): entidade, campo, valor, origem (`import_job_id`, `source_row_number`, `import_row_id`), `observed_at` = **data de referência** declarada da base (`import_jobs.reference_date`, quando houver) ou a data do próprio dado, e `assumptions` (fuso/DDI/moeda, D7 e §11.3).
+- O valor canônico só muda quando a nova observação tem `observed_at` **igual ou posterior** à do valor vigente; observação **sem data não substitui** valor com data. O campo `applied` registra se a observação virou o valor canônico.
+- Observação repetida (mesma origem, campo, valor e data) é ignorada (§7) — reimportar o mesmo arquivo não infla o histórico.
+- Divergência sem aplicação (dado mais antigo recebido depois) **não é erro**: fica no histórico de observações e conta no relatório como "ignorada por dado mais recente já existente" (§4, passo 6).
+- Eventos da linha do tempo **nunca** mudam por reimportação (D5); evento repetido é absorvido pela `dedup_key`.
+
+### 12.8 Permissões e evidências de autorização (D6)
+
+- **Quem importa:** `owner`, `admin`, `operator` (D6), verificado no serviço via `withMember` — nunca só na interface.
+- **Evidência por linha:** colunas mapeadas de evidência (origem e data da autorização, §11.3) normalizadas pelo PR 2.4 viram `communication_permissions` com `source = csv_import`, `import_job_id` e `source_row_number` permanentes. Evidência incompleta é descartada com aviso (§11.3) e a linha consolida **sem** permissão.
+- **Atestado:** quando existe `permission_attestations` válido para o job (vínculos do §10.2, gravado pela web com reautenticação ≤ 10 min, papéis `owner`/`admin`), as permissões derivadas apontam `attestation_id` para ele. Atestado inválido ou divergente é recusado pelo banco (§10.7) — o worker só lê atestados já gravados; ele nunca os cria nem os valida por conta própria.
+- **Obrigações do serviço que grava permissões** (sem garantia por FK — §10.6):
+  - **I8:** permissão com `attestation_id` só pode usar canal presente em `permission_attestations.channels` do atestado referenciado; o serviço confere a lista antes de inserir e recusa canal fora dela.
+  - **I5:** concessão após revogação exige evidência **nova e posterior** à revogação vigente do mesmo destino/finalidade; o serviço consulta a cadeia (§10.3) na mesma transação e recusa evidência anterior ou igual.
+- Sem evidência válida, os contatos entram **sem permissão**: podem ser analisados, não contatados (§4, passo 4). Ausência de histórico ou de relacionamento não autoriza nada (§2, regra 4).
+
+### 12.9 `import_declarations` — declaração do responsável
+
+- **O que é:** a declaração formal de quem importa, registrada depois do mapeamento válido e antes do enfileiramento (§11.5). É **independente** do atestado de permissão de contato (§10.2): a declaração cobre a responsabilidade sobre a base e suas classificações; o atestado cobre a autorização de contato e é uma etapa separada e opcional.
+- **Por que existe:** a classificação de dados sensíveis é por coluna e depende de declaração (§8): cabeçalho neutro em coluna de categoria especial não é detectável pela máquina. A declaração é o registro auditável de que o responsável classificou todas as colunas, respondeu aos alertas e justificou os descartes.
+- **Conteúdo mínimo** (desenho da tabela; a migração é do PR de implementação, §12.18):
+  - vínculo com a organização, o `import_job` e o `file_sha256` do arquivo, no mesmo padrão de FK composta do atestado — hash divergente do job é recusado;
+  - declarante: usuário autenticado da transação e seu papel efetivo (papéis de importação, D6);
+  - referência ao mapeamento declarado (`mapping_profile_id` e o `column_map` efetivamente usado, com as classificações e as `alertJustifications`);
+  - versão e hash do texto da declaração aceita (mesmo padrão do atestado, §10.2);
+  - `declared_at` = horário do banco.
+- **Regras:** somente inserção; grava **só a web** (o worker apenas lê, se precisar exibir no relatório). Sem declaração registrada, o job não sai de `uploading` para `queued`. A declaração **não** concede permissão de contato e **não** substitui evidência de autorização (§12.8).
+- **Trava do texto provisório:** as versões de texto **aprovadas** (produto + jurídico) são uma lista de configuração do servidor (`packages/config`), e o serviço da web só registra declaração cuja `declaration_text_version` esteja nessa lista. O texto provisório **não** entra na lista: enquanto não houver versão aprovada, o registro da declaração é recusado e o job permanece em `uploading` — o uso real fica impedido pelo fluxo, não por convenção. Aprovar um texto é ato externo ao código: incluir a versão (e o hash correspondente) na lista, com registro da aprovação.
+
+### 12.10 Matriz de privilégios web × worker
+
+Matriz **real**, extraída das migrações 0007 e 0009 (papéis `retorna_app` = web, `retorna_worker` = worker). Nenhum dos dois papéis tem `DELETE` nesta etapa, e nenhum tem `BYPASSRLS`.
+
+| Tabela | Web (`retorna_app`) | Worker (`retorna_worker`) |
+|---|---|---|
+| `data_sources` | SELECT, INSERT, UPDATE (`name`, `config`, `updated_at`) | SELECT |
+| `mapping_profiles` | SELECT, INSERT, UPDATE (`name`, `column_map`, `updated_at`) | SELECT |
+| `import_jobs` | SELECT, INSERT, UPDATE (`status`, `updated_at`) | SELECT, UPDATE (`status`, `stats`, `row_count`, `completed_at`, `updated_at`) |
+| `import_files` | SELECT, INSERT | SELECT |
+| `import_rows` | SELECT | SELECT, INSERT, UPDATE |
+| `external_refs` | SELECT | SELECT, INSERT |
+| `companies`, `contacts`, `contact_channels`, `deals` | SELECT | SELECT, INSERT, UPDATE |
+| `timeline_events`, `field_observations` | SELECT | SELECT, INSERT |
+| `permission_attestations` | SELECT, INSERT | SELECT |
+| `communication_permissions` | SELECT | SELECT, INSERT |
+| `suppression_entries` | SELECT | SELECT, INSERT |
+| `import_declarations` (nova, §12.9) | SELECT, INSERT | SELECT |
+
+- **Exclusivo da web:** criar fontes, mapeamentos e jobs; enviar partes; declarar (§12.9); atestar (§10.2); cancelar um job ainda não processado (`UPDATE status` da web serve a esse comando — o worker não recebe comandos de usuário). A web **não** grava staging, registros canônicos, eventos, observações nem permissões.
+- **Exclusivo do worker:** staging, consolidação, registros canônicos, eventos, observações, permissões derivadas de evidência e os contadores/resultado do job (`stats`, `row_count`, `completed_at`). O worker **não** cria jobs, não altera mapeamentos nem fontes, não atesta e não declara.
+- **Sobreposição delimitada:** `import_jobs.status` é atualizável pelos dois papéis porque o ciclo de vida tem donos por transição (§12.2): a web move `uploading → queued` e `→ canceled`; o worker move `queued → processing → completed | failed`. Nenhum dos dois apaga o job.
+- **Como o worker valida a autorização e o escopo do job** (`withTenant` em si só define o contexto da transação e não verifica nada além do formato — `packages/db/src/tenant.ts`; a segurança vem da combinação abaixo, que é o padrão já usado no aceite de convite):
+  1. o payload da fila contém `importJobId` e `organizationId` (§12.3) — são apontadores, não credenciais: o `organizationId` serve apenas para **abrir** o contexto da transação;
+  2. dentro desse contexto, o handler **recarrega o `import_job`** (§3). A RLS forçada só enxerga jobs da organização do contexto: se o `importJobId` for de outra organização, o job **não existe** para essa transação e o processamento é recusado sem ler nem gravar nenhum dado;
+  3. o job recarregado é a única autoridade: dele saem `data_source_id`, `mapping_profile_id`/`column_map`, `file_sha256`, `reference_date` e o estado. Qualquer divergência entre payload e registro não tem efeito — o payload não carrega nenhum outro parâmetro de processamento;
+  4. job fora de `queued` (já processado, cancelado ou em andamento por outro lote) não é reprocessado — a transição para `processing` é condicional ao estado.
+  
+  **O que a RLS garante — e o que ela não garante:** a RLS **não autentica** o payload nem quem o publicou; `withTenant` apenas define o contexto. A autenticidade do produtor vem da premissa do §12.3 (publicação restrita ao backend, sob credenciais de banco que o cliente não possui) e da camada de rotas (sessão, `withMember`, CSRF). O que a RLS garante é o **confinamento**: com organização divergente da do job, o job é invisível e nada acontece; e nenhum payload — legítimo ou não — faz o worker ler ou gravar dados fora da organização do job recarregado, porque todas as tabelas estão sob RLS forçada e FKs compostas. Um payload hipoteticamente injetado no nível do banco com um par válido de outra organização não produziria acesso cruzado: no máximo dispararia o processamento legítimo daquele job, na sua própria organização, ainda sujeito à transição condicional de estado (§12.10, item 4) e à idempotência (§12.11). Não se afirma, portanto, que a RLS sozinha impeça a publicação forjada — ela impede que qualquer publicação, forjada ou não, tenha efeito fora da organização do job.
+- **Isolamento entre organizações:** todas as tabelas têm RLS forçada com `organization_id` e FKs compostas entre registros da mesma organização (padrão dos PRs 2.2/2.3); o papel do worker não tem `BYPASSRLS`; um job, portanto, só enxerga e só grava dados da própria organização — para processar dados de outra, seria preciso um job **daquela** organização, criado pela web dela.
+- **Privilégio mínimo do worker:** os grants acima são o teto. O worker não tem `INSERT` em `import_files` (não pode forjar arquivo), não tem `UPDATE` em eventos/observações/atestados (são só inserção ou leitura), não tem grant algum em tabelas de tenancy além do necessário ao contexto e não executa migrações nem cria filas (§12.3).
+- **I5 e I8** não têm garantia de banco (recursão e lista de canais, §10.6): são obrigações do serviço de permissões, executadas na mesma transação da gravação e cobertas por teste (§12.14). É o único ponto da matriz em que a garantia é de aplicação, e está registrado como tal.
+- **Permissões sobre a fila (schema `pgboss`, grants do script de migração):** o schema e as filas são criados pelo papel de migração, que concede: `retorna_worker` — SELECT, INSERT, UPDATE, DELETE nas tabelas do schema; `retorna_app` — **SELECT e INSERT** (é o que permite à web enfileirar via `boss.send`, já exercido no teste de integração do worker da Etapa 0); nenhum outro papel tem acesso, e nenhum usuário da aplicação é um papel de banco — o acesso é sempre mediado pelos processos de backend.
+
+### 12.11 Transações, idempotência, concorrência e recuperação
+
+- **Unidade de trabalho:** o lote. Cada lote roda em **uma transação** restrita à organização, aberta pelo worker com `withTenant`, e usa `runIdempotent` (`packages/db`) com chave de negócio por (job, lote): efeito já aplicado não se repete.
+- **Transição atômica de linha:** a linha só passa de `pending` para o estado final na mesma transação que grava o efeito (§7). Não existe estado "efeito gravado, linha pendente" fora de uma transação abortada — e transação abortada não grava nada.
+- **Camadas de idempotência:** (1) staging único por (job, `row_number`); (2) `runIdempotent` por lote; (3) unicidades do banco — `external_refs`, `contact_channels`, `timeline_events.dedup_key`, observações repetidas ignoradas; (4) reimportação do mesmo arquivo avisada por `file_sha256`, sem duplicar (§7).
+- **Concorrência:** importações simultâneas que tocam o mesmo contato usam trava transacional consultiva sobre as chaves de deduplicação normalizadas da linha, adquiridas **em ordem fixa** (evita impasse); violação de unicidade ou impasse vira `concurrent_modification` e o lote é tentado de novo, sem efeito parcial (§7). Jobs da mesma organização são independentes; jobs de organizações diferentes não compartilham travas nem dados.
+- **Recuperação após queda (inclusive SIGKILL):** o pg-boss reentrega o job não confirmado; na retomada, o worker relê o estado persistido: linhas em estado final são ignoradas, linhas `pending` são reprocessadas, e o staging parcial é completado pela unicidade (job, `row_number`). Resultado exigido: **nenhuma duplicação e nenhuma perda silenciosa** — toda linha termina em exatamente um estado final, e os contadores de `stats` fecham com o total de linhas do arquivo.
+- **Falha definitiva:** esgotadas as tentativas da fila, o job vai a `failed` com o motivo em `stats`; linhas já consolidadas permanecem (são fatos com origem), e o relatório parcial fica disponível. Falha nunca apaga efeito já consolidado.
+- **`completed` é um estado estrito:** um job só recebe `completed` quando **nenhuma** linha permanece `pending` — todas terminaram em exatamente um estado final. Qualquer término com linhas pendentes é `failed`, com `failure_stage` (`reading` ou `consolidation`) e o motivo em `stats`. Uma importação parcialmente consolidada **nunca** é apresentada como concluída — nem no estado do job, nem nos contadores, nem no relatório (§12.12).
+
+### 12.12 Relatório por linha e auditoria
+
+- **Por linha** (de `import_rows` + `errors`): número da linha, situação final e motivo — criada, atualizada, ignorada por dado mais recente (D5), duplicada no arquivo, inválida (com os erros de campo/linha do §11.3) ou em conflito (com as chaves e os registros envolvidos, §12.6). Células exportadas são neutralizadas contra fórmulas (§11.3).
+- **Do job** (`stats`): totais **por estado final de linha** (`committed`, `invalid`, `conflict`, `duplicate_in_file`, `skipped`) e, sempre, o total de linhas ainda `pending` — que é zero em qualquer job `completed` (§12.11). Em job `failed`, `stats` traz também `failure_stage` e o motivo, distinguindo falha na leitura (zero linhas consolidadas) de falha na consolidação (relatório parcial, com os dois grupos visíveis: o que consolidou e o que não consolidou). Completam: total de linhas, tamanho e hash do arquivo e avisos (reimportação, colunas descartadas, contatos sem permissão, limitações de reconstrução temporal dos eventos, §12.17). Sem dados pessoais nos metadados (§3).
+- **Auditoria** (`audit_log`, somente inserção): criação da importação, declaração registrada, atestado (quando houver), conclusão ou falha da importação — um evento por ação (§3), com ator correto: `user` só pela web, `system` só pelo worker (`security.md` §1.1).
+
+### 12.13 Expurgo e retenção
+
+- **Prazo provisório (D3, até PD-13):** 30 dias após a conclusão do job, expurgam-se as **partes** (`import_files`) e o **staging** (`import_rows`).
+- **Quem executa:** nenhum papel de execução tem `DELETE` nesta etapa (§12.10). O expurgo é **tarefa administrativa explícita** (papel de migração/administração, o mesmo canal das migrações — `security.md` §1), agendada e registrada em auditoria; não é atribuição da web nem do worker do pipeline.
+- **O que permanece:** `import_jobs` é permanente e sem dados pessoais; a **origem permanente** (`import_job_id` + `source_row_number` em eventos, observações e permissões) sobrevive ao expurgo — `import_row_id` vira nulo pelas FKs `SET NULL` já definidas, sem manter dados da linha (§10.7, item 13 do §10.6). Declarações e atestados são registros de auditoria e **não** entram no expurgo de 30 dias.
+- Prazos definitivos de retenção e o destino dos dados ao fim do contrato dependem de **PD-13** (§12.15); o desenho acima não presume prazo diferente do provisório.
+
+### 12.14 Testes e critérios de aceite
+
+Testes de unidade (funções puras e serviços com banco de teste), integração (Postgres 17 e Supabase local, como nos PRs anteriores) e segurança (matriz de isolamento e de privilégios). Critérios verificáveis:
+
+1. **Arquivo acima de 20 MB:** a conclusão do upload é recusada; o job não chega a `queued`; nenhuma parte além do limite é aceita.
+2. **Parte acima de 4 MiB:** recusada pela rota e pelo banco.
+3. **Integridade do SHA-256:** parte adulterada após o envio (hash recalculado incrementalmente sobre as partes diverge) invalida o upload; hash declarado pelo cliente divergente do calculado no servidor não é aceito.
+4. **Arquivo acima de 100 mil linhas:** erro estrutural; job `failed`; zero linhas consolidadas.
+5. **Reprocessamento idempotente:** processar o mesmo job duas vezes (e reimportar o mesmo arquivo em job novo) produz exatamente um conjunto de contatos, canais, negócios, eventos e observações aplicadas; contadores idênticos.
+6. **SIGKILL no worker:** matar o processo no meio de um lote e reiniciar resulta em: nenhuma duplicação, nenhuma linha perdida, toda linha em exatamente um estado final e `stats` fechando com o total do arquivo.
+7. **Importações concorrentes:** dois jobs simultâneos com linhas para o mesmo contato terminam sem duplicação e sem impasse definitivo; o lote perdedor é refeito sobre o estado novo (`concurrent_modification`).
+8. **D4:** linha cujas chaves apontam para registros diferentes termina `conflict`, sem mescla e sem efeito parcial; o relatório identifica chaves e registros. Reimportação com id externo divergente para a mesma identidade também é conflito.
+9. **D5:** reimportar base com data de referência mais antiga não altera nenhum valor canônico (fica observação com `applied = false` e conta no relatório); com data igual ou posterior, atualiza; observação sem data não substitui valor com data.
+10. **Evidência inválida ou ausente:** evidência por linha incompleta não gera permissão; canal fora de `permission_attestations.channels` é recusado pelo serviço (I8); concessão após revogação com evidência anterior à revogação é recusada (I5); contato sem evidência é importado **sem** permissão.
+11. **Isolamento entre organizações:** usuário ou worker da org A não lê nem altera jobs, arquivos, linhas ou registros da org B; job com id de outra organização é inexistente no contexto (RLS) e o processamento é recusado; a matriz de privilégios do §12.10 é verificada papel a papel (grant a mais reprova o teste).
+12. **Expurgo:** após o prazo provisório, partes e staging do job concluído são removidos pela tarefa administrativa; origem permanente, declarações, atestados e o próprio job permanecem; `import_row_id` das referências vira nulo sem perda da origem.
+13. **Declaração:** job sem `import_declarations` não transita para `queued`; declaração com hash divergente do job é recusada; declaração com versão de texto fora da lista de aprovadas (§12.9) é recusada; worker não consegue inserir declaração (sem grant).
+14. **Falha parcial:** job interrompido na consolidação com linhas pendentes termina `failed` (nunca `completed`), com `failure_stage`, contadores por estado incluindo `pending` e relatório parcial coerente com as linhas efetivamente consolidadas.
+15. Validações locais completas (formato, lint, tipos, unidade) e os quatro checks do CI verdes, como nos PRs anteriores.
+
+### 12.15 Dependências e decisões pendentes
+
+| Item | Natureza | Bloqueia o PR 2.5? |
+|---|---|---|
+| PD-13 — prazos definitivos de retenção | Jurídico | **Não.** Vale o provisório de 30 dias (D3); o expurgo é desenhado sobre o prazo configurável, não sobre o número |
+| PD-01 — base legal LGPD | Jurídico + produto | **Não.** Bloqueia só envios `live`; a importação registra a base informada pela controladora |
+| Validação jurídica das listas de termos sensíveis (§8) | Jurídico | **Não.** Listas seguem configuração versionada e provisória |
+| PD-07 — onde roda o worker | Tech lead | **Não** para o pipeline (o worker já roda local/CI desde a Etapa 0); bloqueia o deploy em staging da Etapa 5 |
+| PD-08 / PD-15 — LLM | Tech lead + jurídico | **Não.** Só afetam o PR 2.10 |
+| Texto oficial da declaração do responsável (§12.9) | Produto + jurídico | **Parcialmente:** a tabela e o fluxo não dependem do texto, mas o uso real exige uma versão aprovada na lista de configuração do servidor (§12.9); sem nenhuma versão aprovada, declarações não são registradas e jobs não avançam para `queued` |
+
+Nenhuma decisão nova é necessária para implementar o PR 2.5 dentro do que já está aprovado. Divergências encontradas na implementação voltam como proposta de ajuste a este §12, com justificativa — nunca como mudança silenciosa.
+
+### 12.16 Compatibilidade com a arquitetura atual
+
+- **ADRs respeitados:** ADR-002 (web Next.js + worker Node dedicado), ADR-003 (Postgres/Supabase + Drizzle), ADR-004 (multi-tenancy com `organization_id` + RLS), ADR-005 (fila em Postgres com pg-boss), ADR-008 (decisões determinísticas separadas de IA — o pipeline não usa IA), ADR-009 (modelo canônico independente de CRM — o CSV continua sendo só o primeiro adaptador de `SourceRecord`, §11.1).
+- **Sem infraestrutura nova:** a fila `retorna-import` usa o mesmo pg-boss, o mesmo `packages/config` e o mesmo `runIdempotent` da Etapa 0. Nenhum bucket, serviço externo ou interface genérica de conector é criado (§11.1).
+- **Esquema:** o PR 2.5 precisa de **uma** tabela nova (`import_declarations`, §12.9) e dos grants correspondentes; todo o restante do esquema já existe dos PRs 2.2/2.3. Nenhuma tabela existente muda de significado.
+- **Contratos preservados:** `SourceRecord`/`CanonicalCandidate` do PR 2.4 são consumidos sem alteração; as telas do PR 2.6 continuam devendo apenas o contrato do §11.5, acrescido da declaração (§12.9) — nenhuma tela é antecipada aqui.
+
+### 12.17 Fundação de dados e a futura Conversion Intelligence
+
+Análise de preservação — **nada é implementado nesta etapa**; o objetivo é registrar o que o pipeline já guarda, o que ele não guarda e o que fica como dependência futura, sem inventar entidades.
+
+**O que a fundação já preserva (evidência, não hipótese):**
+
+- **Histórico de estágios e resultados por oportunidade:** `deals` guarda `stage`, `status` (`open`/`won`/`lost`), `amount`, `currency`, `opened_at`, `closed_at`, `loss_reason_raw`/`loss_reason_code` e produtos como texto; `timeline_events` guarda os fatos da jornada (tipos incluem `proposal`, `stage_change`, `purchase`, `meeting`, `call`, `email`, `message`), cada um com origem permanente e data — é a matéria-prima para, no futuro, estudar **padrões observados** em jornadas que avançaram até proposta, negociação e fechamento.
+- **Evolução de valores no tempo:** `field_observations` (D5) preserva cada valor recebido com data de referência e origem, inclusive os que não foram aplicados — sem ela, só restaria o valor atual e a trajetória se perderia.
+- **Contexto e origem íntegros:** `raw` minimizado por linha, suposições registradas (fuso, DDI, moeda) e a distinção fato/inferência/desconhecido (§2) permitem auditar de onde qualquer padrão futuro foi derivado.
+- **Datas, sequência e origem dos eventos:** cada evento (`stage_change`, `proposal`, `purchase` e demais tipos) é gravado com `occurred_at` (obrigatório no esquema; atividade sem data é linha inválida já no PR 2.4, nunca um evento sem tempo), `occurred_at_assumed_tz` quando o fuso foi presumido (D7), e a origem permanente (`source`, `source_ref`, `import_job_id`, `source_row_number`). A ordem de leitura é determinística: `occurred_at`, com o número da linha na fonte como desempate — ou seja, a sequência preservada é **a que a fonte apresenta**, nem mais nem menos.
+- **Limitação registrada, nunca sequência inventada:** quando a fonte não permite reconstruir uma trajetória confiável — datas sem horário, vários eventos com o mesmo carimbo de tempo, fuso presumido —, o diagnóstico da importação (A10, exibido no relatório do job) registra a limitação explicitamente (ex.: "ordem intra-dia segue a ordem do arquivo; precisão temporal limitada à data"). Nenhum carimbo, ordem ou estágio intermediário é fabricado para completar a trajetória: o que a fonte não diz permanece **desconhecido** (§2, regra 2), e qualquer análise futura precisa tratar esses trechos como trajetória parcial.
+
+**Lacunas registradas como dependências futuras (não resolvidas aqui):**
+
+- Não existe entidade de **proposta** nem de **histórico de estágios** estruturado: proposta é um *tipo de evento* e estágio é o valor corrente do negócio, com mudanças inferíveis dos eventos `stage_change`. Se a futura Conversion Intelligence precisar de propostas como objeto (valor, itens, versões), isso exigirá decisão e migração próprias, em etapa futura.
+- **Atribuição de resultado** depende de PD-11 (Etapa 8) e dos `outcomes` (fora da Etapa 2): sem desfecho registrado, não há "jornada que converteu" validada — apenas jornadas encerradas em `won`/`lost` na base importada.
+- Padrões extraídos dessas jornadas serão, no máximo, **padrões observados** (correlações no histórico da própria empresa). Tratá-los como causa de conversão exigirá método e validação próprios, fora desta etapa; a fundação preserva os dados, não as conclusões.
+
+**Conclusão da análise:** o pipeline do PR 2.5, sem nenhum campo adicional, já preserva o necessário para a análise futura de evolução comercial (estágios, propostas como eventos, resultados e trajetória de valores), desde que a importação capture os arquivos de atividades (D2) e não apenas o cadastro. As lacunas acima ficam registradas para as etapas que forem desenhar a Conversion Intelligence — nenhuma é bloqueante para o PR 2.5.
+
+### 12.18 Plano de implementação em PRs
+
+O §6 define o PR 2.5 como uma entrega; para manter o padrão do projeto (PRs pequenos, verificáveis e com aprovação própria), a implementação se divide em quatro PRs sequenciais. Cada um exige aprovação explícita antes do merge, como nos PRs anteriores.
+
+| PR | Entrega | Critérios objetivos de aceite |
+|---|---|---|
+| **2.5a** | Esquema: tabela `import_declarations` (FK composta com hash, só inserção, RLS) + grants do §12.10; definição da fila `retorna-import` em `packages/config` | Matriz de isolamento inclui a tabela nova; declaração com hash divergente recusada; worker sem `INSERT` em declarações; `drizzle-kit check` e CI verdes |
+| **2.5b** | Web: criação do job, upload em partes, SHA-256 incremental no servidor, limites de 20 MB e de parte, declaração do responsável, enfileiramento; cancelamento pelo usuário | Critérios 1, 2, 3 e 13 do §12.14 em teste de integração; job sem declaração não enfileira; declaração com versão de texto fora da lista de aprovadas não enfileira; hash do cliente nunca é aceito sem recálculo |
+| **2.5c** | Worker: leitura em streaming, staging retomável, consolidação idempotente (D4, D5, eventos, restritos), relatório e `stats` | Critérios 4 a 9 e 14 do §12.14, incluindo SIGKILL e concorrência; reimportação sem duplicar; conflito sem mescla |
+| **2.5d** | Permissões na consolidação: evidência por linha, atestado, obrigações I5/I8 no serviço `policy`; expurgo administrativo de partes e staging | Critérios 10, 11 e 12 do §12.14; contato sem evidência importado sem permissão; expurgo preserva origem permanente e registros de auditoria |
+
+Fora destes PRs: telas (PR 2.6 — o 2.5b entrega só rotas e serviços), elegibilidade (2.7), Context Engine (2.8) e qualquer uso de LLM (2.10).
