@@ -141,13 +141,12 @@ async function makeJob(org: Org, csv: string): Promise<string> {
 async function attest(
   org: Org,
   jobId: string,
-  overrides: { channels?: string; rowScope?: unknown; minutesAgo?: number } = {},
+  overrides: { channels?: string; rowScope?: unknown } = {},
 ): Promise<string> {
   const sha = await inOrg(org.orgId, async (q) => {
     const r = await q(`select file_sha256 from app.import_jobs where id = $1`, [jobId]);
     return (r.rows[0] as { file_sha256: string }).file_sha256;
   });
-  const minutesAgo = overrides.minutesAgo ?? 0;
   const id = await inPool(
     appPool,
     org.orgId,
@@ -156,10 +155,9 @@ async function attest(
         `insert into app.permission_attestations
            (organization_id, import_job_id, file_sha256, row_scope, channels, purpose,
             legal_basis, source_description, evidence_refs, declaration_text_version,
-            declaration_text_sha256, attested_by, attester_role, reauthenticated_at, attested_at)
+            declaration_text_sha256, attested_by, attester_role, reauthenticated_at)
          values ($1, $2, $3, $4::jsonb, $5, 'commercial_reactivation', 'legitimate_interest',
-                 'Base propria de clientes', '["crm-export"]'::jsonb, 'v1', $6, $7, 'owner',
-                 now() - make_interval(mins => $8), now() - make_interval(mins => $8))
+                 'Base propria de clientes', '["crm-export"]'::jsonb, 'v1', $6, $7, 'owner', now())
          returning id`,
         [
           org.orgId,
@@ -169,7 +167,6 @@ async function attest(
           overrides.channels ?? '{whatsapp}',
           'a'.repeat(64),
           org.userId,
-          minutesAgo,
         ],
       );
       return (r.rows[0] as { id: string }).id;
@@ -373,8 +370,11 @@ describe('PR 2.5d — permissões na consolidação', () => {
     const org = await newOrg();
     const jobId = await makeJob(org, `${HEADER}\n${NO_EVIDENCE_ROW}\n`);
     // Mais antigo: canal phone. Mais novo: canal email. Ambos cobrem tudo.
-    const olderId = await attest(org, jobId, { channels: '{phone}', minutesAgo: 5 });
-    const newerId = await attest(org, jobId, { channels: '{email}', minutesAgo: 0 });
+    // A política de inserção exige attested_at = now(): a ordem temporal
+    // vem da sequência real das inserções (transações distintas).
+    const olderId = await attest(org, jobId, { channels: '{phone}' });
+    await new Promise((r) => setTimeout(r, 5));
+    const newerId = await attest(org, jobId, { channels: '{email}' });
     expect(newerId).not.toBe(olderId);
     const outcome = await processImport(workerDb, {
       importJobId: jobId,
