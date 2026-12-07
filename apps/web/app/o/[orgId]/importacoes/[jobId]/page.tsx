@@ -9,8 +9,10 @@ import {
   acceptanceRate,
   CATEGORY_LABELS,
   diagnosticView,
+  isJobNotFoundError,
   issueInfo,
   ROW_STATUS_LABELS,
+  showsFinalDiagnostic,
   type IssueCategory,
 } from '../../../../../lib/diagnostics-ui';
 
@@ -46,7 +48,15 @@ export default async function ImportDiagnosticsPage({
   const { user, organization } = await requireMemberPage(orgId, `/o/${orgId}/importacoes/${jobId}`);
   const db = getDb();
   const member = { organizationId: orgId, userId: user.id };
-  const diag = await getImportDiagnostics(db, member, jobId).catch(() => null);
+  // Só job_not_found vira "não encontrada". Qualquer outro erro (banco,
+  // conexão, serviço) é falha operacional e sobe para o tratamento de erros
+  // da aplicação — nunca é disfarçado de recurso inexistente.
+  let diag: Awaited<ReturnType<typeof getImportDiagnostics>> | null = null;
+  try {
+    diag = await getImportDiagnostics(db, member, jobId);
+  } catch (e) {
+    if (!isJobNotFoundError(e)) throw e;
+  }
 
   if (!diag) {
     return (
@@ -68,6 +78,7 @@ export default async function ImportDiagnosticsPage({
     ? stats.invalid + stats.conflict + stats.duplicateInFile + diag.issues.length
     : 0;
   const view = diagnosticView(diag.status, problemCount);
+  const showDiag = showsFinalDiagnostic(view);
   const rate = acceptanceRate(stats);
   const problems =
     view === 'available-clean' || view === 'available-with-problems'
@@ -130,7 +141,7 @@ export default async function ImportDiagnosticsPage({
         </Alert>
       ) : null}
 
-      {stats ? (
+      {showDiag && stats ? (
         <section aria-label="Resumo" className="mt-5">
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[
@@ -165,7 +176,7 @@ export default async function ImportDiagnosticsPage({
         </section>
       ) : null}
 
-      {diag.limitations.length > 0 ? (
+      {showDiag && diag.limitations.length > 0 ? (
         <section aria-label="Limitações" className="mt-5 grid gap-2">
           <h2 className="text-base font-bold">Limitações registradas</h2>
           {diag.limitations.map((code) => (
@@ -177,7 +188,7 @@ export default async function ImportDiagnosticsPage({
         </section>
       ) : null}
 
-      {diag.issues.length > 0 ? (
+      {showDiag && diag.issues.length > 0 ? (
         <section aria-label="Problemas por tipo" className="mt-6 grid gap-5">
           <h2 className="text-base font-bold">Diagnóstico de qualidade</h2>
           {([...byCategory.entries()] as [IssueCategory, typeof diag.issues][]).map(

@@ -254,3 +254,58 @@ describe('diagnóstico A10 (PR 2.6b)', () => {
     );
   });
 });
+
+describe('diagnóstico A10: processamento e erros (ajustes PR #18)', () => {
+  it('job em processamento com linhas já gravadas: o dado existe, mas o estado é processing', async () => {
+    const { ctx } = await makeOrg();
+    const { jobId } = await createImport(webDb, ctx, {
+      kind: 'contacts',
+      sourceName: 'processando.csv',
+    });
+    const client = await migrator.connect();
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      await client.query(`update app.import_jobs set status = 'processing' where id = $1`, [jobId]);
+      await client.query(
+        `insert into app.import_rows (organization_id, import_job_id, row_number, raw, status, errors)
+         values ($1, $2, 1, '{"nome":"X"}'::jsonb, 'pending',
+                 '[{"level":"field","code":"invalid_email","field":"email"}]'::jsonb)`,
+        [ctx.organizationId, jobId],
+      );
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+    const diag = await getImportDiagnostics(webDb, ctx, jobId);
+    // O serviço devolve o que está persistido; quem decide NÃO apresentar
+    // como diagnóstico final é a tela, a partir do estado 'processing'.
+    expect(diag.status).toBe('processing');
+    expect(diag.stats).toBeNull();
+    expect(diag.issues).toEqual([{ code: 'invalid_email', field: 'email', count: 1 }]);
+  });
+
+  it('job inexistente: ImportError com código job_not_found', async () => {
+    const { ctx } = await makeOrg();
+    await expect(getImportDiagnostics(webDb, ctx, randomUUID())).rejects.toMatchObject({
+      name: 'ImportError',
+      code: 'job_not_found',
+    });
+  });
+
+  it('erro inesperado de banco não é convertido em job_not_found', async () => {
+    const { ctx } = await makeOrg();
+    const brokenDb = createDatabase(
+      'postgres://retorna_app:x@127.0.0.1:1/none',
+      'test-core-diag-broken',
+    );
+    try {
+      const err = await getImportDiagnostics(brokenDb, ctx, randomUUID()).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(ImportError);
+    } finally {
+      await brokenDb.$client.end().catch(() => null);
+    }
+  });
+});

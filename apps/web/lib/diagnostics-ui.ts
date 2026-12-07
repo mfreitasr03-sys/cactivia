@@ -162,3 +162,27 @@ export const ROW_STATUS_LABELS: Record<string, string> = {
   conflict: 'Rejeitada (conflito)',
   duplicate_in_file: 'Duplicada no arquivo',
 };
+
+/**
+ * O diagnóstico final (resumo, limitações, agregados e linhas) só é
+ * apresentado com o processamento encerrado com sucesso. Em processamento,
+ * falha ou cancelamento, a tela mostra apenas a representação do próprio
+ * estado — nenhuma estatística parcial vira diagnóstico definitivo.
+ */
+export function showsFinalDiagnostic(view: DiagnosticView): boolean {
+  return view === 'available-clean' || view === 'available-with-problems';
+}
+
+/**
+ * Distingue "importação inexistente nesta organização" de falha operacional:
+ * só o ImportError de domínio com código job_not_found é recurso ausente;
+ * qualquer outro erro (banco, conexão, serviço) é falha e deve subir para o
+ * tratamento de erros da aplicação — nunca virar "não encontrado".
+ */
+export function isJobNotFoundError(e: unknown): boolean {
+  return (
+    e instanceof Error &&
+    e.name === 'ImportError' &&
+    (e as { code?: unknown }).code === 'job_not_found'
+  );
+}

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { acceptanceRate, diagnosticView, issueInfo } from '../lib/diagnostics-ui';
+import {
+  acceptanceRate,
+  diagnosticView,
+  isJobNotFoundError,
+  issueInfo,
+  showsFinalDiagnostic,
+} from '../lib/diagnostics-ui';
 
 describe('diagnostics-ui: catálogo de problemas', () => {
   it('classifica problemas de arquivo, validação e processamento', () => {
@@ -36,5 +42,40 @@ describe('diagnostics-ui: estados e aproveitamento', () => {
     expect(acceptanceRate({ committed: 0, totalRows: 0 })).toBeNull();
     expect(acceptanceRate({ committed: 3, totalRows: 4 })).toBe(75);
     expect(acceptanceRate({ committed: 1, totalRows: 3 })).toBe(33.3);
+  });
+});
+
+describe('diagnostics-ui: apresentação do diagnóstico final', () => {
+  it('em processamento, mesmo com problemas já gravados, nada de diagnóstico final', () => {
+    // Linhas podem já existir no staging durante o processamento; a decisão
+    // de apresentação continua sendo "só o estado", nunca o agregado.
+    const view = diagnosticView('processing', 7);
+    expect(view).toBe('processing');
+    expect(showsFinalDiagnostic(view)).toBe(false);
+    expect(showsFinalDiagnostic(diagnosticView('queued', 3))).toBe(false);
+    expect(showsFinalDiagnostic(diagnosticView('uploading', 1))).toBe(false);
+  });
+
+  it('concluído apresenta; falho e cancelado têm representação própria', () => {
+    expect(showsFinalDiagnostic(diagnosticView('completed', 0))).toBe(true);
+    expect(showsFinalDiagnostic(diagnosticView('completed', 2))).toBe(true);
+    expect(showsFinalDiagnostic(diagnosticView('failed', 0))).toBe(false);
+    expect(showsFinalDiagnostic(diagnosticView('canceled', 0))).toBe(false);
+  });
+
+  it('job_not_found é recurso ausente; erro operacional não é convertido', () => {
+    const notFound = new Error('imports: job_not_found');
+    notFound.name = 'ImportError';
+    (notFound as { code?: string }).code = 'job_not_found';
+    expect(isJobNotFoundError(notFound)).toBe(true);
+
+    const otherDomain = new Error('imports: concurrent_modification');
+    otherDomain.name = 'ImportError';
+    (otherDomain as { code?: string }).code = 'concurrent_modification';
+    expect(isJobNotFoundError(otherDomain)).toBe(false);
+
+    expect(isJobNotFoundError(new Error('ECONNREFUSED'))).toBe(false);
+    expect(isJobNotFoundError(new Error('job_not_found'))).toBe(false);
+    expect(isJobNotFoundError(null)).toBe(false);
   });
 });
