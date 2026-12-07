@@ -156,7 +156,7 @@ describe('rotas de supressão (PR 2.7a)', () => {
   });
 
   it('sem keyring configurado, a criação falha fechada (503)', async () => {
-    useTestEnv();
+    useTestEnv({ ORG_CREATION_ALLOWED_EMAILS: allowed });
     delete process.env.SUPPRESSION_HMAC_KEYS;
     delete process.env.SUPPRESSION_HMAC_CURRENT_VERSION;
     resetSuppressionKeyringForTests();

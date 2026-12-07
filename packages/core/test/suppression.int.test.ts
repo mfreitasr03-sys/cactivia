@@ -53,6 +53,23 @@ async function activeFor(db: typeof webDb, orgId: string, kind: 'email' | 'phone
   return resolveActiveSuppressions(db, orgId, ringV2, kind, value);
 }
 
+/** Consulta de verificação com o contexto da organização (RLS forçada). */
+async function queryAs<T extends Record<string, unknown>>(
+  orgId: string,
+  text: string,
+  params: unknown[],
+): Promise<T[]> {
+  const client = await migrator.connect();
+  try {
+    await client.query(`select set_config('app.organization_id', $1, false)`, [orgId]);
+    const { rows } = await client.query<T>(text, params);
+    return rows;
+  } finally {
+    await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+    client.release();
+  }
+}
+
 afterAll(async () => {
   await Promise.allSettled([webDb.$client.end(), workerDb.$client.end(), migrator.end()]);
 });
@@ -165,14 +182,16 @@ describe('serviço de supressão (PR 2.7a)', () => {
       entryId,
       'revisão humana registrada',
     );
-    const { rows } = await migrator.query<{ reviewed_by: string; created_by: string }>(
+    const rows = await queryAs<{ reviewed_by: string; created_by: string }>(
+      ctx.organizationId,
       `select reviewed_by, created_by from app.suppression_entries where id = $1`,
       [releaseId],
     );
     expect(rows[0]!.reviewed_by).toBe(ctx.userId);
     expect(rows[0]!.created_by).toBe(ctx.userId);
     // Auditoria sem destino, sem HMAC e sem chave.
-    const { rows: audits } = await migrator.query<{ metadata: Record<string, unknown> }>(
+    const audits = await queryAs<{ metadata: Record<string, unknown> }>(
+      ctx.organizationId,
       `select metadata from app.audit_log where entity_id = $1`,
       [releaseId],
     );
@@ -239,7 +258,8 @@ describe('serviço de supressão (PR 2.7a)', () => {
         suppressionReason: 'opt_out',
       }),
     ).rejects.toBeInstanceOf(SuppressionError);
-    const { rows: afterFail } = await migrator.query<{ status: string }>(
+    const afterFail = await queryAs<{ status: string }>(
+      orgId,
       `select status from app.communication_permissions where contact_channel_id = $1
         order by seq desc limit 1`,
       [channelId],
@@ -256,7 +276,8 @@ describe('serviço de supressão (PR 2.7a)', () => {
     });
     expect(ok.revoked).toBe(true);
     expect(ok.suppressionEntryId).toBeTruthy();
-    const { rows: tail } = await migrator.query<{ status: string }>(
+    const tail = await queryAs<{ status: string }>(
+      orgId,
       `select status from app.communication_permissions where contact_channel_id = $1
         order by seq desc limit 1`,
       [channelId],
@@ -266,7 +287,8 @@ describe('serviço de supressão (PR 2.7a)', () => {
     expect(coveringBlock(active, 'email', 'commercial_reactivation')?.id).toBe(
       ok.suppressionEntryId,
     );
-    const { rows: audits } = await migrator.query<{ action: string }>(
+    const audits = await queryAs<{ action: string }>(
+      orgId,
       `select action from app.audit_log where organization_id = $1 order by created_at`,
       [orgId],
     );
