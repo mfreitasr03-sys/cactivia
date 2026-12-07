@@ -127,6 +127,13 @@
       "when": 1770000000017,
       "tag": "0017_etapa2_erasure_mark_function",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1770000000018,
+      "tag": "0018_etapa2_erasure_audit_function",
+      "breakpoints": true
     }
   ]
 }

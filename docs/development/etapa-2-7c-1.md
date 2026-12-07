@@ -70,6 +70,17 @@ já gravado **na mesma transação** pelo mesmo ator — sem auditoria, sem
 marca. A sanitização é executada pela própria função. Por isso o
 `eraseContact` grava a auditoria antes do passo de negócios; qualquer
 falha posterior reverte tudo junto.
+**Integridade da auditoria (migration 0018, prova final)**: o teste de
+falsificação demonstrou que, com a política de 0005, um owner/admin via
+`retorna_app` inseria um `contact.erased` forjado e a função de marcação o
+aceitava (marca sem exclusão). Correção: a política de INSERT de
+`audit_log` exclui `action='contact.erased'` das branches de
+`retorna_app`/`retorna_worker`; o evento passa a ser gravado exclusivamente
+pela função restrita `app.record_contact_erasure_audit(...)` (SECURITY
+DEFINER), que valida membership owner/admin e a organização do contato; a
+branch do dono da função (migrador) é estreita — só esse evento, só com o
+ator do contexto. O teste de falsificação agora prova: INSERT direto
+rejeitado, marca não produzida, contato intacto.
 Consumidores inspecionados: consolidação (cria negócios sempre com
 contato/empresa), detalhe de contato (consulta por `contact_id` — o
 histórico anonimizado simplesmente não aparece sob contato algum) e a tela

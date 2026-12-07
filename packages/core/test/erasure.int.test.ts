@@ -773,18 +773,19 @@ describe('eraseContact (PR 2.7c-1)', () => {
   it('falha na auditoria reverte marca, sanitização, supressões e exclusão', async () => {
     const { ctx } = await makeOrg();
     const s = await seedPerson(ctx.organizationId, { ctx, email: 'rb@x.com', companyLessDeals: 1 });
-    // Sabotagem controlada: sem INSERT em audit_log, recordAudit falha e a
-    // transação inteira da exclusão deve reverter.
+    // Sabotagem controlada: desde a 0018 a auditoria é gravada pela função
+    // restrita (dono: migrador) — sem INSERT do migrador em audit_log, a
+    // gravação falha e a transação inteira da exclusão deve reverter.
     const { Client } = await import('pg');
     const mc = new Client({ connectionString: process.env['DATABASE_URL_MIGRATOR']! });
     await mc.connect();
     try {
-      await mc.query(`revoke insert on app.audit_log from retorna_app`);
+      await mc.query(`revoke insert on app.audit_log from retorna_migrator`);
       await expect(
         eraseContact(webDb, ctx, ring, { contactId: s.contactId, reasonCode: 'titular_request' }),
       ).rejects.toThrow();
     } finally {
-      await mc.query(`grant insert on app.audit_log to retorna_app`);
+      await mc.query(`grant insert on app.audit_log to retorna_migrator`);
       await mc.end();
     }
     await withOrg(ctx.organizationId, async (c) => {
@@ -794,6 +795,59 @@ describe('eraseContact (PR 2.7c-1)', () => {
       expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
       const { rows } = await c.query(`select anonymized_by_erasure, title from app.deals`);
       expect(rows[0]).toMatchObject({ anonymized_by_erasure: false, title: 'Avulso' });
+    });
+  });
+
+  it('falsificação: auditoria forjada NÃO autoriza a marca fora do eraseContact', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'forge@x.com',
+      companyLessDeals: 1,
+    });
+    const { sql } = await import('drizzle-orm');
+    const dealId = await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(`select id from app.deals limit 1`);
+      return rows[0]!.id;
+    });
+    // Passo 1: owner, pelo papel web real, tenta INSERIR um contact.erased
+    // forjado, com exatamente os campos que a função procura.
+    let forgedInsertOk = true;
+    try {
+      await withMember(webDb, ctx, async (tx) => {
+        await tx.execute(sql`
+          insert into app.audit_log
+            (organization_id, actor_type, actor_id, action, entity_type, entity_id, metadata)
+          values (${ctx.organizationId}, 'user', ${ctx.userId}, 'contact.erased', 'contact',
+                  ${s.contactId}, ${JSON.stringify({ reasonCode: 'titular_request', counts: {}, suppressionsEnsured: 3 })}::jsonb)`);
+      });
+    } catch {
+      forgedInsertOk = false;
+    }
+    // Passo 2: se o insert passou, tenta chamar a função na sequência.
+    let markOk = false;
+    if (forgedInsertOk) {
+      try {
+        await withMember(webDb, ctx, async (tx) => {
+          await tx.execute(sql`select app.mark_deal_anonymized_by_erasure(${dealId}::uuid)`);
+        });
+        markOk = true;
+      } catch {
+        markOk = false;
+      }
+    }
+    // A garantia: a falsificação não pode produzir a marca.
+    expect(forgedInsertOk).toBe(false);
+    expect(markOk).toBe(false);
+    await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query(
+        `select anonymized_by_erasure, title, contact_id from app.deals`,
+      );
+      expect(rows[0]).toMatchObject({ anonymized_by_erasure: false, title: 'Avulso' });
+      expect(rows[0]!.contact_id).toBe(s.contactId); // contato intacto
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
     });
   });
 

@@ -2,7 +2,6 @@ import { performance } from 'node:perf_hooks';
 import { sql } from 'drizzle-orm';
 import { withMember, type Database, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
-import { recordAudit } from '../audit';
 import type { MemberCtx } from '../imports';
 import { ensureErasureSuppressions, SuppressionError, type ErasureIdentities } from './suppression';
 import { requireKeyring } from './suppression-hmac';
@@ -295,23 +294,15 @@ export async function eraseContact(
         checkDeadline();
 
         // 2) Auditoria estruturada, sem PII, na mesma transação — ANTES dos
-        // negócios: a função restrita de marcação (migration 0017) exige o
-        // evento contact.erased já gravado nesta transação, pelo mesmo ator.
-        // Se qualquer passo posterior falhar, tudo reverte junto.
-        await recordAudit(tx, {
-          organizationId: ctx.organizationId,
-          actor: { type: 'user', id: ctx.userId },
-          action: 'contact.erased',
-          entityType: 'contact',
-          entityId: input.contactId,
-          metadata: {
-            reasonCode: input.reasonCode,
-            ...(input.requestRef ? { requestRef: input.requestRef } : {}),
-            counts,
-            suppressionsEnsured: ensured,
-          },
-        });
-
+        // negócios: gravada EXCLUSIVAMENTE pela função restrita
+        // record_contact_erasure_audit (migration 0018) — a política de
+        // audit_log rejeita INSERT direto de contact.erased pelos papéis
+        // da aplicação, então o evento não é forjável por SQL direto. A
+        // função de marcação (0017) exige esse evento nesta transação.
+        await tx.execute(sql`
+          select app.record_contact_erasure_audit(
+            ${input.contactId}::uuid, ${input.reasonCode},
+            ${input.requestRef ?? null}, ${JSON.stringify(counts)}::jsonb, ${ensured})`);
         // 3) Negócios: desvínculo + expurgo de conteúdo pessoal (D-2).
         // Com empresa: preservado e sanitizado por UPDATE direto (colunas
         // concedidas). Sem empresa: preservado como histórico anonimizado
