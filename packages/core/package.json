@@ -10,7 +10,8 @@
     "./tenancy": "./src/tenancy/index.ts",
     "./audit": "./src/audit/index.ts",
     "./imports": "./src/imports/index.ts",
-    "./ingestion": "./src/ingestion/index.ts"
+    "./ingestion": "./src/ingestion/index.ts",
+    "./records": "./src/records/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
