@@ -195,22 +195,32 @@ describe('contatos importados (PR 2.6c)', () => {
       const perm = async (
         channelId: string,
         status: string,
-        extra: { expiresAt?: string; supersedesId?: string } = {},
+        extra: { expiresAt?: string; supersedesId?: string; capturedAt?: string } = {},
       ) => {
         const { rows } = await c.query<{ id: string }>(
           `insert into app.communication_permissions
              (organization_id, contact_channel_id, channel, purpose, legal_basis, status,
               source, evidence, captured_at, expires_at, supersedes_id, revocation_source)
            values ($1, $2, 'email', 'commercial_reactivation', 'consent', $3, 'csv_import',
-                   '{"kind":"csv_row"}'::jsonb, '2026-01-10T10:00:00Z', $4, $5,
+                   '{"kind":"csv_row"}'::jsonb, $6, $4, $5,
                    case when $3 = 'revoked' then 'subscriber_request' end) returning id`,
-          [orgId, channelId, status, extra.expiresAt ?? null, extra.supersedesId ?? null],
+          [
+            orgId,
+            channelId,
+            status,
+            extra.expiresAt ?? null,
+            extra.supersedesId ?? null,
+            extra.capturedAt ?? '2026-01-10T10:00:00Z',
+          ],
         );
         return rows[0]!.id;
       };
       const rootRev = await perm(chRev, 'granted');
       await perm(chRev, 'revoked', { supersedesId: rootRev });
-      await perm(chExp, 'granted', { expiresAt: '2020-01-01T00:00:00Z' });
+      await perm(chExp, 'granted', {
+        capturedAt: '2019-06-01T10:00:00Z',
+        expiresAt: '2020-01-01T00:00:00Z',
+      });
       return ids;
     });
 
