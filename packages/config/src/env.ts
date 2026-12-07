@@ -57,13 +57,21 @@ export const appEnvSchema = base
     ORG_CREATION_ALLOWED_EMAILS: emailList,
     /** Exigir MFA (aal2) de owner/admin. Só "true" após existir cadastro e recuperação de MFA. */
     AUTH_REQUIRE_MFA_FOR_ADMINS: explicitBoolean,
+    /** Chaves HMAC de supressão (PR 2.7a): opcionais no esquema; sem elas o
+     * serviço de supressão falha fechado. Validadas por parseSuppressionKeyring. */
+    SUPPRESSION_HMAC_KEYS: z.string().min(1).optional(),
+    SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
     if (env.APP_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {
       ctx.addIssue({ code: 'custom', path: ['APP_BASE_URL'], message: 'produção exige https' });
     }
   });
-export const workerEnvSchema = base.extend({ DATABASE_URL_WORKER: postgresUrl });
+export const workerEnvSchema = base.extend({
+  DATABASE_URL_WORKER: postgresUrl,
+  SUPPRESSION_HMAC_KEYS: z.string().min(1).optional(),
+  SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1).optional(),
+});
 export const migratorEnvSchema = base.extend({ DATABASE_URL_MIGRATOR: postgresUrl });
 
 export type AppEnv = z.infer<typeof appEnvSchema>;

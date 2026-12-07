@@ -1,0 +1,312 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createDatabase } from '@retorna/db';
+import { parseSuppressionKeyring } from '@retorna/config';
+import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
+import {
+  coveringBlock,
+  createSuppressionBlock,
+  createSuppressionBlockSystem,
+  releaseSuppressionBlock,
+  resolveActiveSuppressions,
+  revokePermissionWithSuppression,
+  SuppressionError,
+} from '../src/policy';
+import { urls } from './env';
+
+/**
+ * Etapa 2, PR 2.7a: serviço de supressão e HMAC. Keyring de teste com duas
+ * versões; blocos pela web (papel app, migração 0013) e pelo sistema
+ * (papel worker); revogação atômica com supressão.
+ */
+
+const webDb = createDatabase(urls.app, 'test-core-suppression-web');
+const workerDb = createDatabase(
+  process.env['DATABASE_URL_WORKER']!,
+  'test-core-suppression-worker',
+);
+const migrator = new pg.Pool({ connectionString: urls.migrator });
+
+const K1 = Buffer.alloc(32, 11).toString('base64');
+const K2 = Buffer.alloc(32, 22).toString('base64');
+const ringV1 = parseSuppressionKeyring(`v1:${K1},v2:${K2}`, 'v1');
+const ringV2 = parseSuppressionKeyring(`v1:${K1},v2:${K2}`, 'v2');
+
+let seq = 0;
+async function makeOrg() {
+  seq++;
+  const user: AuthenticatedUser = {
+    id: randomUUID(),
+    email: `supp-${seq}-${randomUUID()}@example.com`,
+  };
+  const org = await createOrganization(
+    webDb,
+    user,
+    { name: `Org Supressão ${seq}`, timezone: 'America/Sao_Paulo' },
+    { allowedEmails: [user.email] },
+  );
+  return { user, ctx: { organizationId: org.organizationId, userId: user.id } };
+}
+
+async function activeFor(db: typeof webDb, orgId: string, kind: 'email' | 'phone', value: string) {
+  return resolveActiveSuppressions(db, orgId, ringV2, kind, value);
+}
+
+/** Consulta de verificação com o contexto da organização (RLS forçada). */
+async function queryAs<T extends Record<string, unknown>>(
+  orgId: string,
+  text: string,
+  params: unknown[],
+): Promise<T[]> {
+  const client = await migrator.connect();
+  try {
+    await client.query(`select set_config('app.organization_id', $1, false)`, [orgId]);
+    const { rows } = await client.query<T>(text, params);
+    return rows;
+  } finally {
+    await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+    client.release();
+  }
+}
+
+afterAll(async () => {
+  await Promise.allSettled([webDb.$client.end(), workerDb.$client.end(), migrator.end()]);
+});
+
+describe('serviço de supressão (PR 2.7a)', () => {
+  it('block pela web + resolução por canal/finalidade e alcance all', async () => {
+    const { ctx } = await makeOrg();
+    const { entryId } = await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'phone',
+      value: '+55 11 98765-0001',
+      channel: 'whatsapp',
+      purpose: 'commercial_reactivation',
+      reason: 'opt_out',
+      source: 'manual',
+    });
+    expect(entryId).toBeTruthy();
+    const active = await activeFor(webDb, ctx.organizationId, 'phone', '+5511987650001');
+    expect(active).toHaveLength(1);
+    expect(coveringBlock(active, 'whatsapp', 'commercial_reactivation')?.id).toBe(entryId);
+    expect(coveringBlock(active, 'phone', 'commercial_reactivation')).toBeNull();
+    expect(coveringBlock(active, 'whatsapp', 'service_followup')).toBeNull();
+
+    await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'phone',
+      value: '+5511987650001',
+      channel: 'all',
+      purpose: 'all',
+      reason: 'legal',
+      source: 'manual',
+      scopeJustification: 'determinação legal registrada',
+    });
+    const after = await activeFor(webDb, ctx.organizationId, 'phone', '+5511987650001');
+    expect(after).toHaveLength(2);
+    expect(coveringBlock(after, 'phone', 'service_followup')).not.toBeNull();
+  });
+
+  it('release encerra só o block referenciado; segundo release é recusado', async () => {
+    const { ctx } = await makeOrg();
+    const a = await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'email',
+      value: 'um@x.com',
+      channel: 'email',
+      purpose: 'commercial_reactivation',
+      reason: 'opt_out',
+      source: 'manual',
+    });
+    const b = await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'email',
+      value: 'um@x.com',
+      channel: 'email',
+      purpose: 'service_followup',
+      reason: 'complaint',
+      source: 'manual',
+    });
+    await releaseSuppressionBlock(webDb, ctx, a.entryId, 'titular pediu reconsideração');
+    const active = await activeFor(webDb, ctx.organizationId, 'email', 'um@x.com');
+    // O release vira a cauda da cadeia de A; B continua vigente sozinho.
+    expect(active).toHaveLength(2);
+    expect(active.find((e) => e.effect === 'release')).toBeTruthy();
+    expect(coveringBlock(active, 'email', 'commercial_reactivation')).toBeNull();
+    expect(coveringBlock(active, 'email', 'service_followup')?.id).toBe(b.entryId);
+    await expect(releaseSuppressionBlock(webDb, ctx, a.entryId, 'de novo')).rejects.toBeInstanceOf(
+      SuppressionError,
+    );
+  });
+
+  it('versão antiga continua reconhecida após rotação da atual; isolamento entre orgs', async () => {
+    const a = await makeOrg();
+    const b = await makeOrg();
+    const { entryId } = await createSuppressionBlock(webDb, a.ctx, ringV1, {
+      valueKind: 'email',
+      value: 'rotacao@x.com',
+      channel: 'email',
+      purpose: 'commercial_reactivation',
+      reason: 'opt_out',
+      source: 'manual',
+    });
+    const active = await activeFor(webDb, a.ctx.organizationId, 'email', 'rotacao@x.com');
+    expect(active.find((e) => e.id === entryId)?.keyVersion).toBe('v1');
+    const other = await activeFor(webDb, b.ctx.organizationId, 'email', 'rotacao@x.com');
+    expect(other).toEqual([]);
+    await expect(
+      releaseSuppressionBlock(webDb, b.ctx, entryId, 'tentativa cruzada'),
+    ).rejects.toMatchObject({ code: 'entry_not_found' });
+  });
+
+  it('sem keyring, tudo falha fechado; payload não falsifica revisor', async () => {
+    const { ctx } = await makeOrg();
+    await expect(
+      createSuppressionBlock(webDb, ctx, null, {
+        valueKind: 'email',
+        value: 'sem@x.com',
+        channel: 'email',
+        purpose: 'commercial_reactivation',
+        reason: 'opt_out',
+        source: 'manual',
+      }),
+    ).rejects.toMatchObject({ code: 'keys_unavailable' });
+    const { entryId } = await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'email',
+      value: 'revisor@x.com',
+      channel: 'email',
+      purpose: 'commercial_reactivation',
+      reason: 'opt_out',
+      source: 'manual',
+    });
+    const { entryId: releaseId } = await releaseSuppressionBlock(
+      webDb,
+      ctx,
+      entryId,
+      'revisão humana registrada',
+    );
+    const rows = await queryAs<{ reviewed_by: string; created_by: string }>(
+      ctx.organizationId,
+      `select reviewed_by, created_by from app.suppression_entries where id = $1`,
+      [releaseId],
+    );
+    expect(rows[0]!.reviewed_by).toBe(ctx.userId);
+    expect(rows[0]!.created_by).toBe(ctx.userId);
+    // Auditoria sem destino, sem HMAC e sem chave.
+    const audits = await queryAs<{ metadata: Record<string, unknown> }>(
+      ctx.organizationId,
+      `select metadata from app.audit_log where entity_id = $1`,
+      [releaseId],
+    );
+    expect(JSON.stringify(audits)).not.toContain('revisor@x.com');
+  });
+
+  it('concorrência: dois releases simultâneos do mesmo block — só um vence', async () => {
+    const { ctx } = await makeOrg();
+    const { entryId } = await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'phone',
+      value: '+5511987650002',
+      channel: 'phone',
+      purpose: 'commercial_reactivation',
+      reason: 'opt_out',
+      source: 'manual',
+    });
+    const results = await Promise.allSettled([
+      releaseSuppressionBlock(webDb, ctx, entryId, 'release A'),
+      releaseSuppressionBlock(webDb, ctx, entryId, 'release B'),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('revogação + supressão atômicas; falha na supressão desfaz a revogação', async () => {
+    const { ctx } = await makeOrg();
+    const orgId = ctx.organizationId;
+    const channelId = await (async () => {
+      const client = await migrator.connect();
+      try {
+        await client.query(`select set_config('app.organization_id', $1, false)`, [orgId]);
+        const { rows: c } = await client.query<{ id: string }>(
+          `insert into app.contacts (organization_id, full_name, universe)
+           values ($1, 'Revoga', 'lead') returning id`,
+          [orgId],
+        );
+        const { rows: ch } = await client.query<{ id: string }>(
+          `insert into app.contact_channels (organization_id, contact_id, channel, value_normalized)
+           values ($1, $2, 'email', 'revoga@x.com') returning id`,
+          [orgId, c[0]!.id],
+        );
+        await client.query(
+          `insert into app.communication_permissions
+             (organization_id, contact_channel_id, channel, purpose, legal_basis, status,
+              source, evidence, captured_at)
+           values ($1, $2, 'email', 'commercial_reactivation', 'consent', 'granted',
+                   'csv_import', '{"kind":"csv_row"}'::jsonb, '2026-01-10T10:00:00Z')`,
+          [orgId, ch[0]!.id],
+        );
+        return ch[0]!.id;
+      } finally {
+        await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+        client.release();
+      }
+    })();
+
+    // Falha deliberada: canal 'all' sem justificativa → nada é gravado.
+    await expect(
+      revokePermissionWithSuppression(workerDb, ringV2, {
+        organizationId: orgId,
+        contactChannelId: channelId,
+        purpose: 'commercial_reactivation',
+        revocationSource: 'subscriber_request',
+        suppressionChannel: 'all',
+        suppressionReason: 'opt_out',
+      }),
+    ).rejects.toBeInstanceOf(SuppressionError);
+    const afterFail = await queryAs<{ status: string }>(
+      orgId,
+      `select status from app.communication_permissions where contact_channel_id = $1
+        order by seq desc limit 1`,
+      [channelId],
+    );
+    expect(afterFail[0]!.status).toBe('granted');
+
+    const ok = await revokePermissionWithSuppression(workerDb, ringV2, {
+      organizationId: orgId,
+      contactChannelId: channelId,
+      purpose: 'commercial_reactivation',
+      revocationSource: 'subscriber_request',
+      suppressionChannel: 'email',
+      suppressionReason: 'opt_out',
+    });
+    expect(ok.revoked).toBe(true);
+    expect(ok.suppressionEntryId).toBeTruthy();
+    const tail = await queryAs<{ status: string }>(
+      orgId,
+      `select status from app.communication_permissions where contact_channel_id = $1
+        order by seq desc limit 1`,
+      [channelId],
+    );
+    expect(tail[0]!.status).toBe('revoked');
+    const active = await activeFor(workerDb, orgId, 'email', 'revoga@x.com');
+    expect(coveringBlock(active, 'email', 'commercial_reactivation')?.id).toBe(
+      ok.suppressionEntryId,
+    );
+    const audits = await queryAs<{ action: string }>(
+      orgId,
+      `select action from app.audit_log where organization_id = $1 order by created_at`,
+      [orgId],
+    );
+    expect(audits.map((a) => a.action)).toContain('permission.revoked');
+    expect(audits.map((a) => a.action)).toContain('suppression.block_created');
+  });
+
+  it('block de sistema (worker) é reconhecido na resolução web', async () => {
+    const { ctx } = await makeOrg();
+    await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+      valueKind: 'phone',
+      value: '+5511987650003',
+      channel: 'whatsapp',
+      purpose: 'commercial_reactivation',
+      reason: 'opt_out',
+      source: 'whatsapp_inbound',
+    });
+    const active = await activeFor(webDb, ctx.organizationId, 'phone', '+5511987650003');
+    expect(active).toHaveLength(1);
+  });
+});
