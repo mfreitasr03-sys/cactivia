@@ -1,10 +1,10 @@
-# Visão do produto — RETORNA
+# Visão do produto — CactivIA
 
 > Status: **proposta para aprovação** · Fonte: briefing "RETORNA — Prompt 01"
 
 ## O que é
 
-O RETORNA é uma plataforma B2B SaaS de **reativação de receita** (*Revenue Reactivation Platform*), oferecida no modelo **SaaS + Managed Recovery Operations**.
+A CactivIA é uma plataforma B2B SaaS de **reativação de receita** (*Revenue Reactivation Platform*), oferecida no modelo **SaaS + Managed Recovery Operations**.
 
 Ele identifica oportunidades comerciais esquecidas ou interrompidas na base de uma empresa, reconstrói o histórico de relacionamento de cada registro, entende em que ponto a negociação parou e usa agentes de IA para retomar a conversa, identificar interesse, qualificar a oportunidade e entregá-la ao time comercial.
 
@@ -14,7 +14,7 @@ Ele identifica oportunidades comerciais esquecidas ou interrompidas na base de u
 - **Não é um disparador de mensagens em massa.** Não basta filtrar "sem atividade há X dias" e enviar.
 - **Não é um gerador de mensagens criativas.** O agente nunca inventa fatos, motivos de perda ou acontecimentos comerciais.
 
-O RETORNA opera **sobre** os dados dos CRMs existentes, como uma camada especializada de inteligência e execução de recuperação comercial.
+A CactivIA opera **sobre** os dados dos CRMs existentes, como uma camada especializada de inteligência e execução de recuperação comercial.
 
 ## Proposta central
 

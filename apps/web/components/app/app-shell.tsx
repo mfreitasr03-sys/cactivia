@@ -35,7 +35,7 @@ export function AppShell({
     <div className="min-h-dvh">
       <header className="border-b border-linha bg-superficie">
         <div className="mx-auto flex max-w-5xl items-center gap-4 px-5 pt-4 pb-3">
-          <a href="/" aria-label="RETORNA, início">
+          <a href="/" aria-label="CactivIA, início">
             <Brand />
           </a>
           {org ? (

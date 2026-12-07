@@ -4,7 +4,7 @@
 
 ## 1. Contexto
 
-O público do RETORNA são empresas recontatando **clientes da própria base** e **leads com relacionamento ou interação comercial prévia**. Esse é o contexto central da operação, mas **não** equivale a autorização automática: opt-in no WhatsApp, base legal (PD-01), supressão e políticas da Meta continuam sendo verificados contato a contato.
+O público da CactivIA são empresas recontatando **clientes da própria base** e **leads com relacionamento ou interação comercial prévia**. Esse é o contexto central da operação, mas **não** equivale a autorização automática: opt-in no WhatsApp, base legal (PD-01), supressão e políticas da Meta continuam sendo verificados contato a contato.
 
 ## 2. Modelo de conversa
 
@@ -33,7 +33,7 @@ A janela é controlada **por contato e por número remetente**, a partir do `tim
 
 A restrição de templates **não elimina** a escolha contextual/parcial/neutra; ela muda **onde** a inteligência atua:
 
-1. **Seleção do template.** Cada template aprovado é registrado no RETORNA com metadados: estratégia compatível (`contextual`, `partial_contextual`, `neutral`), universo, tipo de interrupção (ex.: `proposal_no_response`, `inactive_customer`), objetivo e idioma. O agente escolhe entre os templates **aprovados e ativos** compatíveis com o `ContextPackage`.
+1. **Seleção do template.** Cada template aprovado é registrado na CactivIA com metadados: estratégia compatível (`contextual`, `partial_contextual`, `neutral`), universo, tipo de interrupção (ex.: `proposal_no_response`, `inactive_customer`), objetivo e idioma. O agente escolhe entre os templates **aprovados e ativos** compatíveis com o `ContextPackage`.
 2. **Preenchimento de parâmetros.** Cada parâmetro tem um **tipo semântico** declarado (ex.: `first_name`, `company_name`, `product_of_interest`, `last_interaction_period`, `proposal_reference`, `free_context_phrase`). O preenchimento:
    - usa apenas **fatos** do `ContextPackage` (estratégia parcial) ou fatos + inferências utilizáveis (contextual);
    - respeita limites do parâmetro (tamanho máximo, sem quebras de linha, formato) e as regras da Meta;
@@ -51,21 +51,21 @@ Exemplo (ilustrativo):
 
 ## 4. Gestão de templates
 
-- **Ciclo de vida** espelhado da Meta: `draft` (só no RETORNA) → `submitted` → `pending` → `approved` / `rejected`; após aprovação pode ir a `paused` ou `disabled` por qualidade. O status é **sincronizado** por webhook de status de template + reconciliação periódica.
-- **Categorias** da Meta e uso no RETORNA:
+- **Ciclo de vida** espelhado da Meta: `draft` (só na CactivIA) → `submitted` → `pending` → `approved` / `rejected`; após aprovação pode ir a `paused` ou `disabled` por qualidade. O status é **sincronizado** por webhook de status de template + reconciliação periódica.
+- **Categorias** da Meta e uso na CactivIA:
 
-  | Categoria | Finalidade segundo a Meta | Uso no RETORNA |
+  | Categoria | Finalidade segundo a Meta | Uso na CactivIA |
   |---|---|---|
   | `marketing` | Promoção, ofertas, reengajamento, retomada comercial | **Categoria padrão para reativação** e retomada de negociação |
   | `utility` | Informação sobre transação, conta ou pedido já existente, sem conteúdo promocional | Apenas avisos operacionais ligados a algo em curso (ex.: confirmação de reunião agendada no handoff). **Nunca** para reativação |
   | `authentication` | Códigos de verificação | Não usado |
 
-  A categoria final é a definida pela Meta, mesmo que difira da solicitada; o RETORNA usa a categoria aprovada para custo e validação. Usar `utility` para conteúdo comercial viola a política e é bloqueado pelo send gate (regra 11c).
+  A categoria final é a definida pela Meta, mesmo que difira da solicitada; a CactivIA usa a categoria aprovada para custo e validação. Usar `utility` para conteúdo comercial viola a política e é bloqueado pelo send gate (regra 11c).
 - **Restrições consideradas:** conteúdo sujeito às políticas comerciais e de mensagens da Meta; parâmetros com limite de tamanho e sem quebras de linha; templates de marketing sujeitos a limites de frequência por destinatário aplicados pela própria Meta (mensagem pode não ser entregue, com código de erro específico — tratada como não retentável no mesmo dia); possível pausa ou desativação por baixa qualidade.
-- **Versões**: template aprovado é imutável no RETORNA. Mudança de texto = nova versão (novo nome/versão na Meta), com histórico. Mensagens enviadas guardam a versão exata.
+- **Versões**: template aprovado é imutável na CactivIA. Mudança de texto = nova versão (novo nome/versão na Meta), com histórico. Mensagens enviadas guardam a versão exata.
 - **Aprovação interna** antes da submissão: a empresa cliente aprova o texto (mesmo fluxo de modelos neutros, RF-41).
 - **Uso**: somente templates `approved` e não pausados entram na seleção. Mudança de status para `paused`/`disabled`/`rejected` retira o template imediatamente das cadências; envios pendentes caem no fallback ou ficam bloqueados.
-- **Criação** pode ser feita no RETORNA (submissão via API) ou importada da conta existente do cliente (sincronização).
+- **Criação** pode ser feita na CactivIA (submissão via API) ou importada da conta existente do cliente (sincronização).
 
 ## 5. Políticas e validações (send gate, além das regras gerais)
 
@@ -75,7 +75,7 @@ Exemplo (ilustrativo):
 4. Mensagem iniciada pela empresa (cadência/campanha) → sempre template `approved`, com ou sem janela aberta; mensagem livre → só dentro da janela e vinculada a mensagem recebida da mesma conversa (§5.0).
 5. Template com categoria compatível com o objetivo (ex.: não usar utility para conteúdo promocional).
 6. Limite de mensagens iniciadas pelo negócio (*messaging limit* do número) e limites próprios da organização/campanha.
-7. Qualidade do número: em qualidade baixa, o RETORNA **reduz** automaticamente o volume de templates de marketing e alerta; política configurável para pausar.
+7. Qualidade do número: em qualidade baixa, a CactivIA **reduz** automaticamente o volume de templates de marketing e alerta; política configurável para pausar.
 8. Opt-out por palavra-chave/resposta ou botão de descadastro → supressão imediata (já previsto em `autonomy-engine.md` §5).
 9. Horários aplicados conforme o tipo de mensagem (§2 e seção 5.1).
 
@@ -137,33 +137,33 @@ Validado na documentação oficial da Meta para desenvolvedores (WhatsApp Busine
 
 ### 8.1 Cenários
 
-| | 1. Número de teste da Meta | 2. Número próprio do RETORNA | 3. Número da empresa cliente |
+| | 1. Número de teste da Meta | 2. Número próprio da CactivIA | 3. Número da empresa cliente |
 |---|---|---|---|
-| Dono da WABA | Conta de teste criada pela Meta no app do RETORNA | Portfólio empresarial do RETORNA | Portfólio empresarial do **cliente** |
-| Papel do RETORNA perante a Meta | Desenvolvedor | Desenvolvedor direto (dados próprios) | **Provedor (Tech Provider)** — app usado por outra empresa |
-| Business Verification do RETORNA | Não | Não para começar; necessária de qualquer forma para o cenário 3 | **Sim** — pré-requisito do App Review |
+| Dono da WABA | Conta de teste criada pela Meta no app da CactivIA | Portfólio empresarial da CactivIA | Portfólio empresarial do **cliente** |
+| Papel da CactivIA perante a Meta | Desenvolvedor | Desenvolvedor direto (dados próprios) | **Provedor (Tech Provider)** — app usado por outra empresa |
+| Business Verification da CactivIA | Não | Não para começar; necessária de qualquer forma para o cenário 3 | **Sim** — pré-requisito do App Review |
 | App Review | Não | Não (dados da própria empresa) | **Sim** |
 | Advanced Access | Não | Não | **Sim**: `whatsapp_business_management` e `whatsapp_business_messaging` |
 | Access verification (Tech Provider) | Não | Não | **Sim** (`whatsapp_business_management` está entre as permissões sujeitas a ela) |
-| Limitações | Até 5 destinatários verificados; só para desenvolvimento | Mensagens saem **em nome do RETORNA**, não do cliente | Nenhuma além das regras normais do canal |
-| Uso no RETORNA | Desenvolvimento, CI manual, vídeos do App Review | Demonstrações comerciais e testes internos; **nunca** para falar com clientes de terceiros | Piloto e produção |
+| Limitações | Até 5 destinatários verificados; só para desenvolvimento | Mensagens saem **em nome da CactivIA**, não do cliente | Nenhuma além das regras normais do canal |
+| Uso na CactivIA | Desenvolvimento, CI manual, vídeos do App Review | Demonstrações comerciais e testes internos; **nunca** para falar com clientes de terceiros | Piloto e produção |
 
-Sem Advanced Access, chamadas do app do RETORNA sobre WABAs que não pertencem ao RETORNA são rejeitadas (erro 200). Por isso:
+Sem Advanced Access, chamadas do app da CactivIA sobre WABAs que não pertencem à CactivIA são rejeitadas (erro 200). Por isso:
 
-- **A conexão assistida/manual não elimina esses requisitos.** Compartilhar um token ou adicionar o RETORNA como parceiro na WABA do cliente não substitui App Review e Advanced Access quando a chamada parte do app do RETORNA.
+- **A conexão assistida/manual não elimina esses requisitos.** Compartilhar um token ou adicionar a CactivIA como parceiro na WABA do cliente não substitui App Review e Advanced Access quando a chamada parte do app da CactivIA.
 - Usuários com papel de desenvolvedor/admin no app conseguem testar sem Advanced Access; isso serve **apenas para testes** e não será usado com conta real de cliente.
-- Usar o número próprio do RETORNA (cenário 2) para falar com os clientes de um cliente fere o isolamento definido e confunde o remetente — **descartado**.
+- Usar o número próprio da CactivIA (cenário 2) para falar com os clientes de um cliente fere o isolamento definido e confunde o remetente — **descartado**.
 
 ### 8.2 Decisão
 
-- **PD-20 (revisada):** o piloto usa **conexão assistida** de uma WABA do próprio cliente (cliente dono da conta, do número e do pagamento), **condicionada à conclusão da PD-22**. O fluxo assistido é operacional (a equipe RETORNA conduz a conexão junto com o cliente), não um atalho de permissões.
-- **PD-22 (revisada, bloqueante):** o RETORNA precisa concluir, nesta ordem: Business Verification → App Review com Advanced Access para `whatsapp_business_messaging` e `whatsapp_business_management` (exige vídeos de envio de mensagem e de criação de template, que serão gravados com o número de teste) → access verification como Tech Provider. Só então conecta WABA de cliente.
+- **PD-20 (revisada):** o piloto usa **conexão assistida** de uma WABA do próprio cliente (cliente dono da conta, do número e do pagamento), **condicionada à conclusão da PD-22**. O fluxo assistido é operacional (a equipe CactivIA conduz a conexão junto com o cliente), não um atalho de permissões.
+- **PD-22 (revisada, bloqueante):** a CactivIA precisa concluir, nesta ordem: Business Verification → App Review com Advanced Access para `whatsapp_business_messaging` e `whatsapp_business_management` (exige vídeos de envio de mensagem e de criação de template, que serão gravados com o número de teste) → access verification como Tech Provider. Só então conecta WABA de cliente.
 - **Contingência (se a PD-22 atrasar):** conectar o cliente por um **BSP/Technology Partner oficial da Meta** que já tenha as aprovações, através de um adapter adicional da porta `WhatsAppChannel` (PD-05). **Condicionada à validação do adapter:** BSP listado como parceiro oficial da Meta; contrato e papéis LGPD definidos; testes de contrato do adapter cobrindo templates, janela, webhooks de status/cobrança/qualidade e opt-out; mesmas regras do send gate. Não muda o domínio; muda custo e contrato.
-- **Não adotado sem validação:** o cliente criar o próprio app Meta e entregar o token ao RETORNA ("desenvolvedor direto" operado por terceiro). A documentação não trata esse arranjo; fica fora até validação com a Meta e o jurídico.
+- **Não adotado sem validação:** o cliente criar o próprio app Meta e entregar o token à CactivIA ("desenvolvedor direto" operado por terceiro). A documentação não trata esse arranjo; fica fora até validação com a Meta e o jurídico.
 - Embedded Signup vem com a mesma aprovação de Tech Provider e passa a ser o fluxo padrão após o piloto.
 
 ### 8.3 Regras invariáveis
-- Um número pertence a **uma única organização**; `phone_number_id` é único globalmente no RETORNA (restrição no banco).
+- Um número pertence a **uma única organização**; `phone_number_id` é único globalmente na CactivIA (restrição no banco).
 - Credenciais nunca são compartilhadas entre organizações; tokens com escopo mínimo, guardados no cofre da organização.
 - Webhooks roteados pelo `phone_number_id`/WABA; evento sem dono conhecido é descartado e alertado.
 - Desconectar a conta revoga o token e pausa o canal.

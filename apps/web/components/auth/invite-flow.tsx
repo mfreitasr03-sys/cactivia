@@ -114,7 +114,7 @@ export function InviteFlow() {
           Peça a quem convidou um novo link. Se você já faz parte de uma organização, é só entrar.
         </p>
         <a href="/" className={buttonClasses('secundario')}>
-          Ir para o RETORNA
+          Ir para a CactivIA
         </a>
       </div>
     );
