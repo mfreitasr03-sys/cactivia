@@ -102,23 +102,111 @@ origem** (o job da linha precisa ser daquela `data_source`).
 ## Limites D4 — benchmark
 
 `packages/core/scripts/bench-erasure.ts` (`pnpm --filter @retorna/core
-bench:erasure`), PostgreSQL 16 local, operação real ponta a ponta:
+bench:erasure`) executa a operação REAL (mesmo caminho de serviço e banco,
+com assinatura Ed25519 A2) e compara as contagens devolvidas pelo mecanismo
+D4 com o esperado por categoria — linhas semeadas nunca são presumidas como
+registros afetados. Cada repetição semeia org + contato novos e
+independentes; a chave de assinatura é um par Ed25519 gerado por execução
+(`bench-k1`, nunca chave de produção).
+
+### Medição atual — PostgreSQL 17.7 local, código A2, 2026-12-07
+
+5 repetições por perfil (3 por cenário de contenção); p50/p95 por
+nearest-rank (com n=5, p95 é o near-max). Duração total da operação
+(relógio monotônico); duração por etapa não está disponível sem
+instrumentação invasiva (a exclusão é uma única instrução SQL).
+
+| Perfil | Registros afetados (contagens D4 verificadas) | p50 | p95 | Desfechos |
+| --- | --- | --- | --- | --- |
+| Típico (3 canais, 3 permissões, 20 eventos, 30 observações, 1 negócio c/ empresa, 40 staging) | 97 | 15 ms | 47 ms | 5/5 erased |
+| Pesado c/ empresa (5 canais, 10 permissões, 2.000 eventos, 2.000 observações, 20 negócios c/ empresa, 5.000 staging) | 9.035 | 4.078 ms | 4.102 ms | 5/5 erased |
+| Pesado avulso (idem, 20 negócios SEM empresa) | 9.035 | 5.153 ms | 5.638 ms | 5/5 erased |
+| External-ref (2 canais, 4 permissões, 100 eventos, 100 observações, 1+1 negócios, 10 external_ref em 2 origens, 100 staging) | 318 | 24 ms | 74 ms | 5/5 erased |
+| Alto volume (5 canais, 10 permissões, 4.000 eventos, 4.000 observações, 100+100 negócios, 500 external_ref, 11.000 staging) | 19.715 | — | — | 5/5 timeout (watchdog, ~14.920 ms) |
+| Alto volume sem refs (idem, 0 external_ref) | 19.215 | — | — | 5/5 timeout (watchdog, ~14.912 ms) |
+| Contenção breve (lock retido ~1 s e liberado) | 7 | 1.010 ms | 1.066 ms | 3/3 erased |
+| Contenção sustentada (lock retido) | — | 5.007 ms | 5.007 ms | 3/3 erasure_busy |
+
+Leituras:
+
+- **O teto de 20.000 registros NÃO está validado.** Nos dois perfis de alto
+  volume (19.715 e 19.215 registros, 98,6% e 96,1% do teto), a operação
+  estourou o watchdog em 5/5 repetições (~14,92 s) — antes mesmo do
+  `statement_timeout`. O diagnóstico sem refs também estourou, então o
+  gargalo NÃO é o laço de supressões por tupla (500 refs); o custo
+  dominante está no restante do volume (staging/eventos/observações/
+  negócios). Duração por etapa não foi medida, então a decomposição exata
+  é hipótese, não evidência.
+- **Volume validado para o caminho síncrono: 9.035 registros.** Pior p95
+  entre os pesados: 5.638 ms → margem 2,66× sobre `statementTimeoutMs`
+  (15 s) e 4,43× sobre `totalDeadlineMs` (25 s).
+- **Rollback integral comprovado nos timeouts:** nas 10 repetições de alto
+  volume, após o erro permaneceram intactos contato (1), negócios (200),
+  staging (11.000), supressões (0) e auditoria (0).
+- **Lock:** contenção breve de ~1 s resolve em ~1,01 s (folga ~5× sobre os
+  5 s); contenção sustentada é cortada em ~5,007 ms com `erasure_busy` e
+  zero efeitos (3/3). A espera "representativa" de 1 s é um cenário
+  desenhado, não dado de produção.
+- **Variância:** o pesado avulso variou 3.968–5.638 ms entre repetições
+  (o pesado c/ empresa ficou em 3.856–4.102 ms). Os números acima usam o
+  p95 conservador.
+- **Limite do ambiente de medição:** o `/tmp` local (tmpfs de 512 MB)
+  encheu ao final da execução e o servidor parou durante a limpeza final
+  do script — as 36 repetições já estavam registradas e a limpeza parcial
+  não afeta as medições. O ambiente foi reconstruído limpo em seguida
+  (erasure.int.test.ts 34/34).
+
+### Medição anterior — pré-A2, PostgreSQL 16 local
 
 | Perfil | Registros afetados | Tempo |
 | --- | --- | --- |
 | Típico (3 canais, 20 eventos, 30 observações, 40 staging) | ~55 | 23 ms |
 | Pesado (5 canais, 2.000 eventos, 2.000 observações, 20 negócios, 5.000 staging) | 9.029 | 2.705 ms |
 
-Limites fixados com margem ≥ 2× sobre o perfil pesado (extrapolação linear
-do teto de registros ≈ 6 s, bem abaixo do prazo total):
+Mantida por rastreabilidade. O típico antigo subcontava o staging (as 40
+linhas usavam identidade `b1@x.com`, que não casava com o contato); o
+pesado antigo semeava 250 permissões mas a cadeia por (destino,
+finalidade) as colapsava para ~4 — o script atual semeia 1 permissão por
+par (canal, finalidade), com contagem determinística. A medição anterior
+não sustenta mais os limites: o código mudou (A2) e a versão do PostgreSQL
+também.
+
+### Validação dos limites (evidência experimental)
 
 - `lockTimeoutMs = 5.000` — espera máxima por advisory locks por transação.
+  Disparo medido em ~5,007 ms; folga ~5× para contenção breve desenhada
+  de 1 s. **Parcialmente comprovado** (mecanismo medido; "contenção
+  representativa" sem dado de produção; o valor de 5 s em si é política).
 - `statementTimeoutMs = 15.000` — por instrução SQL (`SET LOCAL`).
+  **Comprovado até 9.035 registros** (pior p95 5.638 ms → 2,66×);
+  **não comprovado no teto** (19.715 registros estouram o watchdog antes).
 - `totalDeadlineMs = 25.000` — prazo total controlado pelo serviço
   (relógio monotônico entre fases e tentativas).
+  **Comprovado até 9.035 registros** (pior p95 5.638 ms → 4,43×);
+  **não comprovado no teto**.
 - `maxAffectedRows = 20.000` — soma de canais, permissões, eventos,
   observações, referências, negócios e linhas de staging; acima disso,
   rollback integral e `erasure_requires_async` (nenhuma supressão parcial).
+  **Não comprovado como limite síncrono seguro**: a operação falha por
+  timeout em 19.715 registros (5/5). O teto continua existindo como
+  guarda funcional (o desfecho `erasure_requires_async` e o rollback são
+  testados funcionalmente), mas o volume síncrono validado é 9.035.
+  Não alterar o limite sem autorização.
+
+### O que é evidência, teste funcional, estimativa e política
+
+- **Evidência experimental:** a tabela de medição atual acima (medição
+  direta, PostgreSQL 17.7, código A2).
+- **Testes funcionais:** teto com rollback integral (incl. estouro só por
+  `dealsAnonymized`), watchdog com cancelamento real e rollback, relógio
+  monotônico injetado (`erasure.int.test.ts`, 34 testes). Provam
+  comportamento, não capacidade operacional.
+- **Estimativas:** nenhuma usada para validar os limites atuais. A
+  extrapolação linear anterior (≈ 6 s no teto) foi refutada pela medição
+  direta (o custo é superlinear: 2,18× o volume do pesado levou >3,7× o
+  tempo).
+- **Política operacional:** o valor de 5 s do `lock_timeout` e o próprio
+  teto de 20.000 como guarda (não como volume síncrono validado).
 
 ## Fronteira única D12 — arquitetura A2 (migration 0019)
 
