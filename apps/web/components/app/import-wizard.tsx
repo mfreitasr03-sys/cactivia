@@ -21,6 +21,7 @@ import {
   ImportFlow,
   JobStateError,
   NetworkFailure,
+  StatusUnknownError,
   type FlowStep,
   type ImportFlowTransport,
 } from '../../lib/import-flow';
@@ -201,6 +202,9 @@ export function ImportWizard({
   function describeError(e: unknown): string {
     if (e instanceof CreateAmbiguousError) {
       return 'A criação da importação ficou indeterminada: o servidor pode ter criado a importação sem a resposta chegar. Para não duplicar, nenhuma nova criação será tentada. Confira a lista de importações — se ela existir lá, você pode acompanhá-la ou cancelá-la; se não existir, feche e comece de novo.';
+    }
+    if (e instanceof StatusUnknownError) {
+      return 'Não foi possível confirmar o estado da importação no servidor. Por segurança, a etapa não será repetida automaticamente — ao retomar, o estado é consultado de novo, na mesma importação.';
     }
     if (e instanceof JobStateError) {
       return `A importação terminou no estado "${statusLabel(e.jobStatus)}" e não pode continuar. Nada será retomado nem tratado como sucesso — o registro permanece na lista com o estado real.`;

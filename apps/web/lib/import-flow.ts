@@ -37,6 +37,14 @@ export class CreateAmbiguousError extends Error {
   }
 }
 
+/** Não foi possível consultar o status: repetir a etapa não é autorizado. */
+export class StatusUnknownError extends Error {
+  constructor() {
+    super('status_unknown');
+    this.name = 'StatusUnknownError';
+  }
+}
+
 /** O job está em um estado que não confirma a etapa (terminal ou incoerente). */
 export class JobStateError extends Error {
   constructor(public readonly jobStatus: string) {
@@ -165,49 +173,78 @@ export class ImportFlow {
   }
 
   /**
-   * Reconciliação estrita da finalização. Confirmada somente com
-   * `fileSha256` presente. Estado terminal sem hash (ou estado avançado sem
-   * hash, o que é incoerente) interrompe com o estado real.
-   * Retorna true quando a etapa já está confirmada no servidor.
+   * Reconciliação da finalização em três estados explícitos:
+   * - 'confirmed': `fileSha256` presente — a etapa já valeu.
+   * - 'not_completed': o servidor respondeu `uploading` sem hash — repetir
+   *   a etapa é seguro.
+   * - 'unknown': a consulta de status falhou — nada se pode afirmar, e
+   *   repetir a etapa NÃO é autorizado.
+   * Estado terminal sem hash (ou avançado sem hash, incoerente) lança
+   * JobStateError com o estado real.
    */
-  private async reconcileFinalize(jobId: string): Promise<boolean> {
-    const st = await this.transport.getStatus(jobId).catch(() => null);
-    if (!st) return false;
-    if (st.fileSha256) return true;
+  private async reconcileFinalize(
+    jobId: string,
+  ): Promise<'confirmed' | 'not_completed' | 'unknown'> {
+    let st: FlowJobStatus;
+    try {
+      st = await this.transport.getStatus(jobId);
+    } catch {
+      return 'unknown';
+    }
+    if (st.fileSha256) return 'confirmed';
     if (st.status !== 'uploading') throw new JobStateError(st.status);
-    return false;
+    return 'not_completed';
   }
 
   private async finalizeStep(jobId: string): Promise<void> {
-    if (this.finalizeAttempted && (await this.reconcileFinalize(jobId))) return;
+    if (this.finalizeAttempted) {
+      const r = await this.reconcileFinalize(jobId);
+      if (r === 'confirmed') return;
+      if (r === 'unknown') throw new StatusUnknownError();
+    }
     this.finalizeAttempted = true;
     try {
       await this.transport.finalize(jobId);
     } catch (e) {
       if (e instanceof NetworkFailure) {
         // Resposta perdida: pode ter valido — confere pela evidência.
-        if (await this.reconcileFinalize(jobId)) return;
+        const r = await this.reconcileFinalize(jobId);
+        if (r === 'confirmed') return;
+        if (r === 'unknown') throw new StatusUnknownError();
       }
       throw e;
     }
   }
 
   /**
-   * Reconciliação estrita da declaração. Confirmada somente com
-   * `hasDeclaration`. Estado diferente de `uploading` sem declaração
-   * (terminal ou enfileirado, ambos incoerentes sem ela) interrompe com o
-   * estado real — nunca se declara de novo às cegas nem se finge sucesso.
+   * Reconciliação da declaração em três estados explícitos:
+   * - 'confirmed': `hasDeclaration` verdadeiro — a etapa já valeu.
+   * - 'not_completed': o servidor respondeu `uploading` sem declaração —
+   *   repetir a etapa é seguro.
+   * - 'unknown': a consulta de status falhou — repetir NÃO é autorizado.
+   * Estado diferente de `uploading` sem declaração (terminal ou enfileirado,
+   * ambos incoerentes sem ela) lança JobStateError com o estado real.
    */
-  private async reconcileDeclare(jobId: string): Promise<boolean> {
-    const st = await this.transport.getStatus(jobId).catch(() => null);
-    if (!st) return false;
-    if (st.hasDeclaration) return true;
+  private async reconcileDeclare(
+    jobId: string,
+  ): Promise<'confirmed' | 'not_completed' | 'unknown'> {
+    let st: FlowJobStatus;
+    try {
+      st = await this.transport.getStatus(jobId);
+    } catch {
+      return 'unknown';
+    }
+    if (st.hasDeclaration) return 'confirmed';
     if (st.status !== 'uploading') throw new JobStateError(st.status);
-    return false;
+    return 'not_completed';
   }
 
   private async declareStep(jobId: string): Promise<void> {
-    if (this.declareAttempted && (await this.reconcileDeclare(jobId))) return;
+    if (this.declareAttempted) {
+      const r = await this.reconcileDeclare(jobId);
+      if (r === 'confirmed') return;
+      if (r === 'unknown') throw new StatusUnknownError();
+    }
     this.declareAttempted = true;
     try {
       await this.transport.declare(jobId, {
@@ -216,7 +253,9 @@ export class ImportFlow {
       });
     } catch (e) {
       if (e instanceof NetworkFailure) {
-        if (await this.reconcileDeclare(jobId)) return;
+        const r = await this.reconcileDeclare(jobId);
+        if (r === 'confirmed') return;
+        if (r === 'unknown') throw new StatusUnknownError();
       }
       throw e;
     }

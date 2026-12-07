@@ -5,6 +5,7 @@ import {
   ImportFlow,
   JobStateError,
   NetworkFailure,
+  StatusUnknownError,
   type FlowJobStatus,
   type ImportFlowTransport,
 } from '../lib/import-flow';
@@ -154,7 +155,8 @@ describe('import-flow: recuperação por etapa com o mesmo job', () => {
       return originalStatus();
     };
     const flow = makeFlow(t);
-    await expect(flow.run()).rejects.toBeInstanceOf(NetworkFailure);
+    // Com o status indisponível, a ambiguidade não se resolve: bloqueia.
+    await expect(flow.run()).rejects.toBeInstanceOf(StatusUnknownError);
     statusDown = false;
     await flow.run(); // a retomada confere o estado ANTES de repetir a declaração
     expect(flow.step).toBe('done');
@@ -322,5 +324,144 @@ describe('import-flow: reconciliação estrita e criação ambígua (revisão fi
     const r2 = await flow2.cancelForRestart();
     expect(r2.outcome).toBe('reset');
     if (r2.outcome === 'reset') expect(r2.via).toBe('terminal');
+  });
+});
+
+describe('import-flow: reconciliação em três estados (confirmed/not_completed/unknown)', () => {
+  /** Liga/desliga a disponibilidade do endpoint de status. */
+  function gateStatus(t: FakeTransport) {
+    const original = t.getStatus.bind(t);
+    const gate = { down: false };
+    t.getStatus = async () => {
+      if (gate.down) throw new NetworkFailure();
+      return original();
+    };
+    return gate;
+  }
+
+  it('1) status uploading confirmado permite repetir a finalização', async () => {
+    const t = new FakeTransport();
+    let first = true;
+    t.onFinalize = async (tt) => {
+      if (first) {
+        first = false;
+        throw new NetworkFailure(); // servidor NÃO finalizou: status segue uploading
+      }
+      tt.jobStatus = { ...tt.jobStatus, fileSha256: 'a'.repeat(64) };
+    };
+    const flow = makeFlow(t);
+    await expect(flow.run()).rejects.toBeInstanceOf(NetworkFailure);
+    await flow.run();
+    expect(flow.step).toBe('done');
+    expect(t.finalizeCalls).toBe(2);
+    expect(t.createCalls).toBe(1);
+  });
+
+  it('2) fileSha256 no status reconhece a finalização concluída', async () => {
+    const t = new FakeTransport();
+    t.onFinalize = async (tt) => {
+      tt.jobStatus = { ...tt.jobStatus, fileSha256: 'c'.repeat(64) };
+      throw new NetworkFailure();
+    };
+    const flow = makeFlow(t);
+    await flow.run();
+    expect(t.finalizeCalls).toBe(1);
+    expect(flow.step).toBe('done');
+  });
+
+  it('3) status uploading confirmado permite repetir a declaração', async () => {
+    const t = new FakeTransport();
+    let first = true;
+    t.onDeclare = async (tt) => {
+      if (first) {
+        first = false;
+        throw new NetworkFailure();
+      }
+      tt.jobStatus = { status: 'queued', hasDeclaration: true, fileSha256: 'a'.repeat(64) };
+    };
+    const flow = makeFlow(t);
+    await expect(flow.run()).rejects.toBeInstanceOf(NetworkFailure);
+    await flow.run();
+    expect(t.declareCalls).toBe(2);
+    expect(flow.step).toBe('done');
+  });
+
+  it('4) hasDeclaration no status reconhece a declaração concluída', async () => {
+    const t = new FakeTransport();
+    t.onDeclare = async (tt) => {
+      tt.jobStatus = { status: 'queued', hasDeclaration: true, fileSha256: 'a'.repeat(64) };
+      throw new NetworkFailure();
+    };
+    const flow = makeFlow(t);
+    await flow.run();
+    expect(t.declareCalls).toBe(1);
+    expect(flow.step).toBe('done');
+  });
+
+  it('5) status indisponível após falha de finalização bloqueia nova finalização', async () => {
+    const t = new FakeTransport();
+    const gate = gateStatus(t);
+    t.onFinalize = async () => {
+      gate.down = true; // a resposta se perdeu E o status ficou indisponível
+      throw new NetworkFailure();
+    };
+    const flow = makeFlow(t);
+    await expect(flow.run()).rejects.toBeInstanceOf(StatusUnknownError);
+    expect(flow.step).toBe('finalize');
+    // Nova tentativa com o status ainda indisponível: continua bloqueada.
+    await expect(flow.run()).rejects.toBeInstanceOf(StatusUnknownError);
+    expect(t.finalizeCalls).toBe(1);
+    expect(t.createCalls).toBe(1);
+  });
+
+  it('6) status indisponível após falha de declaração bloqueia nova declaração', async () => {
+    const t = new FakeTransport();
+    const gate = gateStatus(t);
+    t.onDeclare = async () => {
+      gate.down = true;
+      throw new NetworkFailure();
+    };
+    const flow = makeFlow(t);
+    await expect(flow.run()).rejects.toBeInstanceOf(StatusUnknownError);
+    expect(flow.step).toBe('declare');
+    await expect(flow.run()).rejects.toBeInstanceOf(StatusUnknownError);
+    expect(t.declareCalls).toBe(1);
+    expect(t.createCalls).toBe(1);
+  });
+
+  it('7) quando o status volta, o fluxo reconcilia e continua — sem repetir a etapa já confirmada', async () => {
+    const t = new FakeTransport();
+    const gate = gateStatus(t);
+    t.onFinalize = async (tt) => {
+      // O servidor finalizou, mas a resposta e o status caíram juntos.
+      tt.jobStatus = { ...tt.jobStatus, fileSha256: 'd'.repeat(64) };
+      gate.down = true;
+      throw new NetworkFailure();
+    };
+    const flow = makeFlow(t);
+    await expect(flow.run()).rejects.toBeInstanceOf(StatusUnknownError);
+    gate.down = false;
+    await flow.run(); // reconcilia: sha presente → não refinaliza; declara e conclui
+    expect(flow.step).toBe('done');
+    expect(t.finalizeCalls).toBe(1);
+    expect(t.declareCalls).toBe(1);
+    expect(t.createCalls).toBe(1);
+  });
+
+  it('7b) idem para a declaração: hasDeclaration reconcilia sem redeclarar', async () => {
+    const t = new FakeTransport();
+    const gate = gateStatus(t);
+    t.onDeclare = async (tt) => {
+      tt.jobStatus = { status: 'queued', hasDeclaration: true, fileSha256: 'a'.repeat(64) };
+      gate.down = true;
+      throw new NetworkFailure();
+    };
+    const flow = makeFlow(t);
+    await expect(flow.run()).rejects.toBeInstanceOf(StatusUnknownError);
+    gate.down = false;
+    await flow.run();
+    expect(flow.step).toBe('done');
+    expect(t.declareCalls).toBe(1);
+    expect(t.createCalls).toBe(1);
   });
 });
