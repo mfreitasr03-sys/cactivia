@@ -71,6 +71,20 @@
       "when": 1796528459530,
       "tag": "0009_etapa2_policy_rls_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796607613667,
+      "tag": "0010_etapa2_declarations",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796607623931,
+      "tag": "0011_etapa2_declarations_rls_grants",
+      "breakpoints": true
     }
   ]
 }

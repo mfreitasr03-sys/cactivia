@@ -487,6 +487,55 @@ export const importRows = appSchema.table(
   ],
 );
 
+/** Papéis que podem importar e, portanto, declarar (D6). */
+export const IMPORT_ROLES = ['owner', 'admin', 'operator'] as const;
+
+/**
+ * Declaração do responsável pela importação (PR 2.5, §12.9): registro auditável de
+ * que quem importa classificou as colunas e respondeu aos alertas. Independente do
+ * atestado de permissão (§10.2): não concede permissão de contato e não exige
+ * reautenticação. Somente inserção; RLS, política e grants na migração 0011.
+ */
+export const importDeclarations = appSchema.table(
+  'import_declarations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    importJobId: uuid('import_job_id').notNull(),
+    fileSha256: text('file_sha256').notNull(),
+    mappingProfileId: uuid('mapping_profile_id'),
+    columnMap: jsonb('column_map').notNull(),
+    declaredBy: uuid('declared_by').notNull(),
+    declarantRole: text('declarant_role').notNull(),
+    declarationTextVersion: text('declaration_text_version').notNull(),
+    declarationTextSha256: text('declaration_text_sha256').notNull(),
+    declaredAt: timestamp('declared_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('import_declarations_org_id').on(t.organizationId, t.id),
+    // Hash divergente do job é recusado pelo banco (mesmo padrão do atestado).
+    foreignKey({
+      name: 'import_declarations_job_sha_fk',
+      columns: [t.organizationId, t.importJobId, t.fileSha256],
+      foreignColumns: [importJobs.organizationId, importJobs.id, importJobs.fileSha256],
+    }),
+    foreignKey({
+      name: 'import_declarations_profile_fk',
+      columns: [t.organizationId, t.mappingProfileId],
+      foreignColumns: [mappingProfiles.organizationId, mappingProfiles.id],
+    }),
+    index('import_declarations_org_job_idx').on(t.organizationId, t.importJobId),
+    check('import_declarations_sha256', sql`${t.fileSha256} ~ '^[0-9a-f]{64}$'`),
+    check('import_declarations_column_map', sql`jsonb_typeof(${t.columnMap}) = 'object'`),
+    check('import_declarations_role', sql`${t.declarantRole} in (${list(IMPORT_ROLES)})`),
+    check(
+      'import_declarations_text_version',
+      sql`coalesce(btrim(${t.declarationTextVersion}), '') <> ''`,
+    ),
+    check('import_declarations_text_sha256', sql`${t.declarationTextSha256} ~ '^[0-9a-f]{64}$'`),
+  ],
+);
+
 export const externalRefs = appSchema.table(
   'external_refs',
   {

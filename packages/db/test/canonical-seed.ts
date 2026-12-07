@@ -235,6 +235,7 @@ export async function seedPolicy(
         }),
       );
       const attestation = await id(tx, attestationInsert(s, shaJob, sha));
+      await id(tx, declarationInsert(s, shaJob, sha));
       return { shaJob, attestation };
     },
     { userId: s.user },
@@ -271,6 +272,36 @@ export async function seedPolicy(
     );
     return { ...web, sha, permission, suppression, hmac };
   });
+}
+
+/** INSERT de declaração válida (sobrescrevível), pelo owner da semente, via web. */
+export function declarationInsert(
+  s: CanonicalSeed,
+  job: string,
+  sha: string,
+  o: Record<string, Value | SQL> = {},
+): SQL {
+  const cols: Record<string, Value | SQL> = {
+    organization_id: s.org,
+    import_job_id: job,
+    file_sha256: sha,
+    mapping_profile_id: s.profile,
+    column_map: '{"fields":{},"columns":{},"alertJustifications":{},"options":{}}',
+    declared_by: s.user,
+    declarant_role: 'owner',
+    declaration_text_version: 'v1',
+    declaration_text_sha256: 'b'.repeat(64),
+    ...o,
+  };
+  const keys = Object.keys(cols);
+  return sql`insert into app.import_declarations (${sql.raw(keys.join(', '))})
+             values (${sql.join(
+               keys.map((k) => {
+                 const v = cols[k];
+                 return v && typeof v === 'object' && !Buffer.isBuffer(v) ? (v as SQL) : sql`${v}`;
+               }),
+               sql`, `,
+             )}) returning id`;
 }
 
 /** INSERT de atestado válido (sobrescrevível); horário de reautenticação = agora. */

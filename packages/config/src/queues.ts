@@ -18,6 +18,15 @@ export const QUEUES = {
     name: 'ops-example',
     options: { expireInSeconds: 60, retryLimit: 5, retryDelay: 5, retryBackoff: true },
   },
+  /**
+   * Pipeline de importação da Etapa 2 (PR 2.5, §12.3): payload mínimo
+   * { importJobId, organizationId } — o organizationId é só localizador;
+   * a autorização é revalidada pelo worker ao recarregar o job sob RLS.
+   */
+  import: {
+    name: 'retorna-import',
+    options: { expireInSeconds: 900, retryLimit: 3, retryDelay: 10, retryBackoff: true },
+  },
 } as const satisfies Record<string, QueueDefinition>;
 
 export const PGBOSS_SCHEMA = 'pgboss';
