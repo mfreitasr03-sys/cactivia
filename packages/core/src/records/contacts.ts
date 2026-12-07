@@ -12,12 +12,14 @@ import { RecordsError } from './errors';
  */
 
 export interface ContactChannelValue {
+  id: string;
   channel: string;
   value: string;
   isValid: boolean;
 }
 
 export interface PermissionTail {
+  contactChannelId: string;
   channel: string;
   purpose: string;
   status: string;
@@ -79,7 +81,7 @@ export async function listContacts(
              c.last_interaction_at::text as "lastInteractionAt",
              c.created_at::text as "createdAt",
              (select jsonb_agg(jsonb_build_object(
-                      'channel', ch.channel, 'value', ch.value_normalized,
+                      'id', ch.id, 'channel', ch.channel, 'value', ch.value_normalized,
                       'isValid', ch.is_valid) order by ch.channel, ch.id)
                 from app.contact_channels ch where ch.contact_id = c.id) as channels,
              (select jsonb_agg(jsonb_build_object(
@@ -191,15 +193,17 @@ export async function getContactDetail(
     if (!contact) throw new RecordsError('contact_not_found');
 
     const { rows: channels } = await tx.execute<{
+      id: string;
       channel: string;
       value: string;
       isValid: boolean;
     }>(sql`
-      select channel, value_normalized as value, is_valid as "isValid"
+      select id, channel, value_normalized as value, is_valid as "isValid"
         from app.contact_channels where contact_id = ${contactId}
        order by channel, id`);
 
     const { rows: permissions } = await tx.execute<{
+      contactChannelId: string;
       channel: string;
       purpose: string;
       status: string;
@@ -211,7 +215,8 @@ export async function getContactDetail(
       importJobId: string | null;
       recordedAt: string;
     }>(sql`
-      select ch.channel, p.purpose, p.status, p.legal_basis as "legalBasis",
+      select p.contact_channel_id as "contactChannelId",
+             ch.channel, p.purpose, p.status, p.legal_basis as "legalBasis",
              p.captured_at::text as "capturedAt", p.expires_at::text as "expiresAt",
              p.source, (p.attestation_id is not null) as "hasAttestation",
              p.import_job_id as "importJobId", p.recorded_at::text as "recordedAt"

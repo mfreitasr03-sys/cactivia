@@ -254,6 +254,59 @@ describe('contatos importados (PR 2.6c)', () => {
     expect(detail.externalRefs).toHaveLength(1);
   });
 
+  it('dois destinos do mesmo tipo: permissão fica no destino certo, sem mistura de finalidades', async () => {
+    const { ctx } = await makeOrg();
+    const orgId = ctx.organizationId;
+    const seeded = await withOrgSql(orgId, async (c) => {
+      const { rows: contactRows } = await c.query<{ id: string }>(
+        `insert into app.contacts (organization_id, full_name, universe)
+         values ($1, 'Dois Destinos', 'lead') returning id`,
+        [orgId],
+      );
+      const contactId = contactRows[0]!.id;
+      const channel = async (value: string) => {
+        const { rows } = await c.query<{ id: string }>(
+          `insert into app.contact_channels (organization_id, contact_id, channel, value_normalized)
+           values ($1, $2, 'email', $3) returning id`,
+          [orgId, contactId, value],
+        );
+        return rows[0]!.id;
+      };
+      const first = await channel('primeiro@x.com');
+      const second = await channel('segundo@x.com');
+      const grant = async (channelId: string, purpose: string) => {
+        await c.query(
+          `insert into app.communication_permissions
+             (organization_id, contact_channel_id, channel, purpose, legal_basis, status,
+              source, evidence, captured_at)
+           values ($1, $2, 'email', $3, 'consent', 'granted', 'csv_import',
+                   '{"kind":"csv_row"}'::jsonb, '2026-01-10T10:00:00Z')`,
+          [orgId, channelId, purpose],
+        );
+      };
+      await grant(first, 'commercial_reactivation');
+      return { contactId, first, second, grant };
+    });
+
+    // Fase 1: só o primeiro destino tem permissão; o segundo é "sem evidência".
+    const phase1 = await getContactDetail(webDb, ctx, seeded.contactId);
+    expect(phase1.channels.map((ch) => ch.id).sort()).toEqual([seeded.first, seeded.second].sort());
+    expect(phase1.permissions).toHaveLength(1);
+    expect(phase1.permissions[0]!.contactChannelId).toBe(seeded.first);
+    expect(phase1.permissions[0]!.purpose).toBe('commercial_reactivation');
+    expect(phase1.permissions.filter((p) => p.contactChannelId === seeded.second)).toEqual([]);
+
+    // Fase 2: o segundo destino ganha outra finalidade — nada se mistura.
+    await withOrgSql(orgId, async () => {
+      await seeded.grant(seeded.second, 'service_followup');
+    });
+    const phase2 = await getContactDetail(webDb, ctx, seeded.contactId);
+    expect(phase2.permissions).toHaveLength(2);
+    const byChannel = new Map(phase2.permissions.map((p) => [p.contactChannelId, p.purpose]));
+    expect(byChannel.get(seeded.first)).toBe('commercial_reactivation');
+    expect(byChannel.get(seeded.second)).toBe('service_followup');
+  });
+
   it('isolamento: outra organização não lista nem abre o contato', async () => {
     const a = await makeOrg();
     const b = await makeOrg();

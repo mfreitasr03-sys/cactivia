@@ -58,9 +58,14 @@ export default async function ContatoDetailPage({
   }
 
   const now = new Date();
-  const permsByChannel = new Map<string, typeof detail.permissions>();
+  // Associação por DESTINO (contact_channel), nunca só pelo tipo do canal:
+  // um contato pode ter dois e-mails/telefones com permissões distintas.
+  const permsByChannelId = new Map<string, typeof detail.permissions>();
   for (const p of detail.permissions) {
-    permsByChannel.set(p.channel, [...(permsByChannel.get(p.channel) ?? []), p]);
+    permsByChannelId.set(p.contactChannelId, [
+      ...(permsByChannelId.get(p.contactChannelId) ?? []),
+      p,
+    ]);
   }
 
   return (
@@ -96,10 +101,10 @@ export default async function ContatoDetailPage({
         ) : (
           <div className="mt-3 grid gap-4">
             {detail.channels.map((ch) => {
-              const perms = permsByChannel.get(ch.channel) ?? [];
+              const perms = permsByChannelId.get(ch.id) ?? [];
               return (
                 <div
-                  key={ch.channel}
+                  key={ch.id}
                   className="rounded-[var(--radius-campo)] border border-linha bg-superficie p-4"
                 >
                   <p className="font-semibold">
