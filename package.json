@@ -24,7 +24,8 @@
     "web:dev": "pnpm --filter @retorna/web dev",
     "test:e2e": "vitest run --project e2e",
     "test:browser": "pnpm --filter @retorna/web exec playwright test",
-    "db:purge-imports": "pnpm --filter @retorna/core purge:imports"
+    "db:purge-imports": "pnpm --filter @retorna/core purge:imports",
+    "test:coverage:policy": "vitest run --project unit --project integration --coverage --coverage.provider=v8 --coverage.include='packages/core/src/policy/**' --coverage.exclude='packages/core/src/policy/index.ts' --coverage.thresholds.lines=95 --coverage.thresholds.functions=95 --coverage.thresholds.statements=95 --coverage.thresholds.branches=90 packages/core/test/policy packages/core/test/suppression.int.test.ts packages/core/test/eligibility.int.test.ts packages/core/test/import-permissions.int.test.ts apps/web/test/suppressions.int.test.ts"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -35,6 +36,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "5.1.2",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
     "prettier": "^3.10.2",

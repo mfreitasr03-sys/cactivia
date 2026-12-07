@@ -1,5 +1,11 @@
 import Link from 'next/link';
 import { getContactDetail } from '@retorna/core/records';
+import { evaluateContactEligibility } from '@retorna/core/policy';
+import { getSuppressionKeyring } from '../../../../../lib/suppression';
+import {
+  ELIGIBILITY_REASON_LABELS,
+  ELIGIBILITY_RESULT_LABELS,
+} from '../../../../../lib/contacts-ui';
 import { AppShell, PageTitle } from '../../../../../components/app/app-shell';
 import { Alert } from '../../../../../components/ui/alert';
 import { requireMemberPage } from '../../../../../lib/auth/page';
@@ -60,6 +66,30 @@ export default async function ContatoDetailPage({
   const now = new Date();
   // Associação por DESTINO (contact_channel), nunca só pelo tipo do canal:
   // um contato pode ter dois e-mails/telefones com permissões distintas.
+  // Elegibilidade (Etapa 2.7b): avaliação por destino × finalidade, no
+  // servidor, ao renderizar. É informativa — não autoriza envio.
+  const eligibility = new Map<
+    string,
+    Map<string, Awaited<ReturnType<typeof evaluateContactEligibility>>>
+  >();
+  if (detail) {
+    for (const ch of detail.channels) {
+      const byPurpose = new Map<string, Awaited<ReturnType<typeof evaluateContactEligibility>>>();
+      for (const purpose of ['commercial_reactivation', 'service_followup']) {
+        byPurpose.set(
+          purpose,
+          await evaluateContactEligibility(
+            getDb(),
+            { organizationId: orgId, userId: user.id },
+            getSuppressionKeyring(),
+            { contactChannelId: ch.id, purpose },
+          ),
+        );
+      }
+      eligibility.set(ch.id, byPurpose);
+    }
+  }
+
   const permsByChannelId = new Map<string, typeof detail.permissions>();
   for (const p of detail.permissions) {
     permsByChannelId.set(p.contactChannelId, [
@@ -94,7 +124,9 @@ export default async function ContatoDetailPage({
       <section aria-label="Canais e permissões" className="mt-6">
         <h2 className="text-base font-bold">Canais e permissões</h2>
         <p className="mt-1 text-sm text-tinta-suave">
-          Estado da permissão registrada. A decisão de elegibilidade para abordagem é da Etapa 2.7.
+          Estado da permissão registrada e, abaixo, a elegibilidade calculada pela Etapa 2.7 para
+          cada finalidade. A exibição é informativa: uma futura tentativa de envio reavalia a
+          elegibilidade no momento do envio.
         </p>
         {detail.channels.length === 0 ? (
           <p className="mt-2 text-sm">Sem canal de contato registrado para este contato.</p>
@@ -134,6 +166,22 @@ export default async function ContatoDetailPage({
                       })}
                     </ul>
                   )}
+                  <div className="mt-3 border-t border-linha pt-2">
+                    <p className="text-sm font-semibold">Elegibilidade por finalidade</p>
+                    <ul className="mt-1 grid gap-1 text-sm">
+                      {[...(eligibility.get(ch.id)?.entries() ?? [])].map(([purpose, d]) => (
+                        <li key={purpose}>
+                          <strong>{ELIGIBILITY_RESULT_LABELS[d.result] ?? d.result}</strong>
+                          {' · finalidade: '}
+                          {purpose}
+                          {' · motivo: '}
+                          {ELIGIBILITY_REASON_LABELS[d.reason] ?? d.reason}
+                          {' · avaliado em '}
+                          {fmtDate(d.evaluatedAt)}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 </div>
               );
             })}
