@@ -107,12 +107,21 @@ async function finalizedJob(org: string, user: AuthenticatedUser): Promise<strin
 }
 
 async function auditCount(org: string, jobId: string, action: string): Promise<number> {
-  const r = await migrator.query<{ n: number }>(
-    `select count(*)::int as n from app.audit_log
-      where organization_id = $1 and action = $2 and entity_id = $3`,
-    [org, action, jobId],
-  );
-  return r.rows[0]!.n;
+  // audit_log tem RLS forçado: a leitura exige o contexto da organização.
+  await migrator.query('begin');
+  try {
+    await migrator.query(`select set_config('app.organization_id', $1, true)`, [org]);
+    const r = await migrator.query<{ n: number }>(
+      `select count(*)::int as n from app.audit_log
+        where organization_id = $1 and action = $2 and entity_id = $3`,
+      [org, action, jobId],
+    );
+    await migrator.query('commit');
+    return r.rows[0]!.n;
+  } catch (e) {
+    await migrator.query('rollback');
+    throw e;
+  }
 }
 
 async function bossRow(id: string) {
