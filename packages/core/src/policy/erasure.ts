@@ -237,6 +237,12 @@ export interface ErasureHooks {
   monotonicNow?: () => number;
   /** Somente testes: substitui o prazo total de 25 s (watchdog real). */
   totalDeadlineMsOverride?: number;
+  /**
+   * Somente testes: chamado quando o watchdog solicita o cancelamento do
+   * backend da tentativa. `canceled` é o retorno de pg_cancel_backend
+   * (true = o sinal foi enviado ao backend correto).
+   */
+  onWatchdogCancel?: (info: { pid: number; canceled: boolean }) => void;
 }
 
 interface FunctionResult {
@@ -306,12 +312,30 @@ export async function eraseContact(
         await tx.execute(sql`select set_config('statement_timeout', ${String(stmtMs)}, true)`);
         const pidRows = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
         const pid = pidRows.rows[0]!.pid;
-        watchdog = setTimeout(
-          () => {
-            cancelClient.query('select pg_cancel_backend($1)', [pid]).catch(() => undefined);
-          },
-          Math.max(1, Math.floor(remainingMs())),
-        );
+        // O watchdog é o cancelador primário: dispara 100 ms ANTES do
+        // statement_timeout da tentativa, que permanece como rede de
+        // segurança. Antes, ambos usavam o mesmo instante — o
+        // statement_timeout sempre vencia (ou disputava) o cancelamento e
+        // o watchdog nunca era o mecanismo que efetivamente cancelava.
+        const watchdogDelayMs = Math.max(0, stmtMs - 100);
+        watchdog = setTimeout(() => {
+          void (async () => {
+            let canceled = false;
+            try {
+              const res = (await cancelClient.query('select pg_cancel_backend($1) as canceled', [
+                pid,
+              ])) as { rows: Array<{ canceled: boolean }> };
+              canceled = res.rows[0]?.canceled ?? false;
+            } catch {
+              // pg_cancel_backend falhou: o hook observa canceled=false.
+            }
+            try {
+              hooks.onWatchdogCancel?.({ pid, canceled });
+            } catch {
+              // Hook de teste: nunca pode derrubar o watchdog.
+            }
+          })();
+        }, watchdogDelayMs);
         const rows = await tx.execute<{ result: FunctionResult }>(sql`
           select app.erase_contact(
             ${input.contactId}::uuid, ${input.reasonCode}, ${input.requestRef ?? null},

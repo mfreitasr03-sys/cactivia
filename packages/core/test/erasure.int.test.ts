@@ -1447,8 +1447,8 @@ describe('fronteira única D12 (migration 0019)', () => {
     const { ctx } = await makeOrg();
     const s = await seedPerson(ctx.organizationId, { ctx, email: 'heavy@x.com' });
     // 2500 negócios sem empresa: a função passa um tempo real no laço de
-    // marcação (statements curtos — statement_timeout sozinho não a para;
-    // quem para é o watchdog).
+    // marcação. O trigger abaixo garante que ela ainda esteja em execução
+    // quando o watchdog disparar (20 ms), sem depender do volume.
     await withOrg(ctx.organizationId, async (c) => {
       await c.query(
         `insert into app.deals (organization_id, contact_id, title, status, amount, currency)
@@ -1456,15 +1456,89 @@ describe('fronteira única D12 (migration 0019)', () => {
         [ctx.organizationId, s.contactId],
       );
     });
-    await expect(
-      eraseContact(
-        webDb,
-        ctx,
-        ring,
-        { contactId: s.contactId, reasonCode: 'titular_request' },
-        { totalDeadlineMsOverride: 120 },
-      ),
-    ).rejects.toBeInstanceOf(ErasureTimeoutError);
+    // Barreira determinística, restrita à fixture: no primeiro UPDATE de um
+    // negócio deste contato, o trigger toma um lock consultivo de SESSÃO
+    // (sobrevive ao rollback, logo é observável depois do cancelamento) e
+    // dorme 3 s. O watchdog (1.900 ms) cancela a instrução durante o sono —
+    // nunca o statement_timeout (2.000 ms).
+    //
+    // Por que 2.000 ms e não 120 ms: com 120 ms o watchdog dispararia aos
+    // 20 ms, mas a função leva ~15–25 ms só no trabalho pré-laço
+    // (snapshots, verificação, contagens, supressões, auditoria) antes do
+    // primeiro UPDATE — a entrada no trigger disputaria o watchdog, outra
+    // corrida. Com 2.000 ms a prova é a mesma (watchdog =
+    // statement_timeout − 100 ms, em qualquer orçamento) e a entrada no
+    // trigger tem ~1,9 s de folga.
+    const LOCK_A = 202612;
+    const LOCK_B = 7;
+    const triggerFn = 'app.test_watchdog_probe';
+    const triggerName = 'test_watchdog_probe_trigger';
+    const mc = await migrator.connect();
+    try {
+      await mc.query(
+        `create or replace function ${triggerFn}() returns trigger language plpgsql as $$
+         begin
+           perform pg_advisory_lock(${LOCK_A}, ${LOCK_B});
+           perform pg_sleep(3);
+           return new;
+         end; $$`,
+      );
+      await mc.query(
+        `create trigger ${triggerName} before update on app.deals
+         for each row when (old.contact_id = '${s.contactId}'::uuid)
+         execute function ${triggerFn}()`,
+      );
+    } finally {
+      mc.release();
+    }
+    // O lock de sessão fica retido pela conexão do pool após o rollback; a
+    // chave é exclusiva deste teste e é liberada ao fim do processo.
+    const cancels: Array<{ pid: number; canceled: boolean; atMs: number }> = [];
+    const startedAt = performance.now();
+    try {
+      await expect(
+        eraseContact(
+          webDb,
+          ctx,
+          ring,
+          { contactId: s.contactId, reasonCode: 'titular_request' },
+          {
+            totalDeadlineMsOverride: 2000,
+            onWatchdogCancel: (info) => {
+              cancels.push({ ...info, atMs: performance.now() - startedAt });
+            },
+          },
+        ),
+      ).rejects.toBeInstanceOf(ErasureTimeoutError);
+    } finally {
+      // Trigger removido mesmo se o teste falhar, antes da 2ª exclusão.
+      const dc = await migrator.connect();
+      try {
+        await dc.query(`drop trigger if exists ${triggerName} on app.deals`);
+        await dc.query(`drop function if exists ${triggerFn}()`);
+      } finally {
+        dc.release();
+      }
+    }
+    const rejectedAtMs = performance.now() - startedAt;
+    // 1) O watchdog pediu o cancelamento do backend correto — e o Postgres
+    // confirmou o envio do sinal — bem antes do statement_timeout (2.000 ms).
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0]!.canceled).toBe(true);
+    expect(cancels[0]!.atMs).toBeLessThan(2000);
+    expect(rejectedAtMs).toBeLessThan(2000);
+    // 2) A instrução entrou no trigger: o lock consultivo de sessão está
+    // retido exatamente pelo backend que o watchdog cancelou.
+    const lockPid = await withOrg(ctx.organizationId, async (c) => {
+      const r = await c.query<{ pid: number | null }>(
+        `select pid from pg_locks
+          where locktype = 'advisory' and classid = $1 and objid = $2 and granted`,
+        [LOCK_A, LOCK_B],
+      );
+      return r.rows[0]?.pid ?? null;
+    });
+    expect(lockPid).toBe(cancels[0]!.pid);
+    // 3) Rollback integral: nada parcial permaneceu.
     await withOrg(ctx.organizationId, async (c) => {
       expect(
         await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
@@ -1472,7 +1546,21 @@ describe('fronteira única D12 (migration 0019)', () => {
       expect(
         await count(c, `select count(*)::int n from app.deals where anonymized_by_erasure`, []),
       ).toBe(0);
+      expect(
+        await count(
+          c,
+          `select count(*)::int n from app.deals where contact_id = $1 and title = 'Avulso'`,
+          [s.contactId],
+        ),
+      ).toBe(2500);
       expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+      expect(
+        await count(
+          c,
+          `select count(*)::int n from app.audit_log where action = 'contact.erased'`,
+          [],
+        ),
+      ).toBe(0);
     });
     // Pool e locks saudáveis: a mesma exclusão, sem o prazo curto, conclui.
     const out = await eraseContact(webDb, ctx, ring, {
