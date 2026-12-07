@@ -429,6 +429,56 @@ describe('ensureImportEnqueued: tabela de decisão das mensagens', () => {
   });
 });
 
+describe('finalização: classificação de erros (correção da revisão do PR #14)', () => {
+  it('arquivo estruturalmente inválido marca o job como failed', async () => {
+    const { jobId } = await createImport(db, ctx(orgA, ownerA), {
+      kind: 'contacts',
+      sourceName: `CSV ${randomUUID()}`,
+    });
+    await appendPart(db, ctx(orgA, ownerA), jobId, 1, Buffer.from('nome;nome\nAna;Ana\n'));
+    await expectImportError(finalizeImport(db, ctx(orgA, ownerA), jobId), 'invalid_file');
+    expect((await getImportStatus(db, ctx(orgA, ownerA), jobId)).status).toBe('failed');
+    expect(await auditCount(orgA, jobId, 'import.failed')).toBe(1);
+  });
+
+  it('erro transitório de banco propaga e o job permanece em uploading', async () => {
+    const { jobId } = await createImport(db, ctx(orgA, ownerA), {
+      kind: 'contacts',
+      sourceName: `CSV ${randomUUID()}`,
+    });
+    await appendPart(db, ctx(orgA, ownerA), jobId, 1, CSV);
+    await migrator.query(`revoke select on app.import_files from retorna_app`);
+    try {
+      const e = await finalizeImport(db, ctx(orgA, ownerA), jobId).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      expect(e).toBeInstanceOf(Error);
+      expect(e).not.toBeInstanceOf(ImportError);
+    } finally {
+      await migrator.query(`grant select on app.import_files to retorna_app`);
+    }
+    expect((await getImportStatus(db, ctx(orgA, ownerA), jobId)).status).toBe('uploading');
+    expect(await auditCount(orgA, jobId, 'import.failed')).toBe(0);
+  });
+
+  it('too_many_rows: finaliza sem contagem e sem falhar (limite é do worker)', async () => {
+    const { jobId } = await createImport(db, ctx(orgA, ownerA), {
+      kind: 'contacts',
+      sourceName: `CSV ${randomUUID()}`,
+    });
+    const big = Buffer.from('nome;email\n' + 'a;b\n'.repeat(100_001));
+    await appendPart(db, ctx(orgA, ownerA), jobId, 1, big);
+    const fin = await finalizeImport(db, ctx(orgA, ownerA), jobId);
+    expect(fin.rowCount).toBeNull();
+    expect(fin.byteSize).toBe(big.length);
+    const status = await getImportStatus(db, ctx(orgA, ownerA), jobId);
+    expect(status.status).toBe('uploading');
+    expect(status.rowCount).toBeNull();
+    expect(status.fileSha256).toBe(fin.fileSha256);
+  });
+});
+
 describe('isolamento e papéis', () => {
   it('outra organização não enxerga o job; não membro é recusado; sales não importa', async () => {
     const jobId = await finalizedJob(orgA, ownerA);

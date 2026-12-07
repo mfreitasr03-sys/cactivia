@@ -17,6 +17,7 @@ import { recordAudit } from '../audit';
 import {
   columnMapSchema,
   inspectCsv,
+  IngestionError,
   readCsvRecords,
   LIMITS,
   type ByteSource,
@@ -306,11 +307,11 @@ export async function finalizeImport(
     });
     for (let r = await records.next(); !r.done; r = await records.next()) rowCount++;
   } catch (e) {
-    const code = (e as { code?: string }).code;
-    if (code === 'too_many_rows') {
+    if (e instanceof IngestionError && e.code === 'too_many_rows') {
       // O limite estrutural de linhas é do worker (§12.2); a finalização não o antecipa.
       rowCount = null;
-    } else {
+    } else if (e instanceof IngestionError) {
+      const code = e.code;
       await mapImportDbConflicts(
         withMember(db, ctx, async (tx) => {
           const j = await lockJob(tx, jobId);
@@ -326,12 +327,16 @@ export async function finalizeImport(
               action: 'import.failed',
               entityType: 'import_job',
               entityId: jobId,
-              metadata: { failureStage: 'reading', reason: code ?? 'invalid_file' },
+              metadata: { failureStage: 'reading', reason: code },
             });
           }
         }),
       );
       throw new ImportError('invalid_file');
+    } else {
+      // Erro de infraestrutura (ex.: PostgreSQL transitório) não é erro do
+      // arquivo: propaga sem marcar o job como falho.
+      throw e;
     }
   }
 
