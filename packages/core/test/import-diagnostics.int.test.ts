@@ -267,7 +267,13 @@ describe('diagnóstico A10: processamento e erros (ajustes PR #18)', () => {
       await client.query(`select set_config('app.organization_id', $1, false)`, [
         ctx.organizationId,
       ]);
-      await client.query(`update app.import_jobs set status = 'processing' where id = $1`, [jobId]);
+      // processing exige o arquivo finalizado (check import_jobs_sha_after_upload).
+      await client.query(
+        `update app.import_jobs set status = 'processing',
+           file_sha256 = '${'a'.repeat(64)}', byte_size = 128, row_count = 1
+         where id = $1`,
+        [jobId],
+      );
       await client.query(
         `insert into app.import_rows (organization_id, import_job_id, row_number, raw, status, errors)
          values ($1, $2, 1, '{"nome":"X"}'::jsonb, 'pending',
