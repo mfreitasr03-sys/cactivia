@@ -244,7 +244,8 @@ describe('privilégios mínimos', () => {
     retorna_app: {
       data_sources: ['config', 'name', 'updated_at'],
       mapping_profiles: ['column_map', 'name', 'updated_at'],
-      import_jobs: ['status', 'updated_at'],
+      // PR 2.5b (migration 0012): + as três colunas que a web grava na finalização.
+      import_jobs: ['byte_size', 'file_sha256', 'row_count', 'status', 'updated_at'],
     },
     retorna_worker: {
       import_jobs: ['completed_at', 'row_count', 'stats', 'status', 'updated_at'],

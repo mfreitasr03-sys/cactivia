@@ -85,6 +85,13 @@
       "when": 1796607623931,
       "tag": "0011_etapa2_declarations_rls_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796611396999,
+      "tag": "0012_etapa2_import_jobs_finalize_grants",
+      "breakpoints": true
     }
   ]
 }

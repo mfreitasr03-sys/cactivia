@@ -11,6 +11,7 @@ export const WITH_TENANT_ALLOWED = [
   'apps/worker/test/**', // testes do worker
   'packages/core/src/tenancy/organizations.ts', // criação: ainda não existe membership
   'packages/core/src/tenancy/invitations.ts', // aceite: o usuário ainda não é membro
+  'packages/core/src/imports/service.ts', // PR 2.5b: ensureImportEnqueued e o backfill de auditoria também rodam em contexto de sistema (ator system), sem usuário — desenho aprovado no §12.10
 ];
 
 export default tseslint.config(

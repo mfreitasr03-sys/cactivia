@@ -1,0 +1,244 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { NextRequest, type NextResponse } from 'next/server';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useTestEnv } from './setup-env';
+
+/**
+ * Etapa 2, PR 2.5b: rotas de importação (criar, partes, finalizar, declarar,
+ * status, cancelar) com Supabase simulado e banco real — mesmo padrão de
+ * api.int.test.ts.
+ */
+interface FakeSession {
+  id: string;
+  email: string;
+  confirmed: boolean;
+  aal: 'aal1' | 'aal2';
+  revoked?: boolean;
+}
+const sessions = new Map<string, FakeSession>();
+vi.mock('@supabase/ssr', () => ({
+  createServerClient: (
+    _u: string,
+    _k: string,
+    opts: { cookies: { getAll: () => { name: string; value: string }[] } },
+  ) => {
+    const current = () =>
+      sessions.get(opts.cookies.getAll().find((c) => c.name === 'sb-test-auth-token')?.value ?? '');
+    return {
+      auth: {
+        getClaims: async () => {
+          const s = current();
+          return s
+            ? { data: { claims: { sub: s.id, email: s.email, aal: s.aal } }, error: null }
+            : { data: null, error: new Error('invalid JWT') };
+        },
+        getUser: async () => {
+          const s = current();
+          if (!s || s.revoked)
+            return { data: { user: null }, error: new Error('session_not_found') };
+          return {
+            data: {
+              user: { id: s.id, email: s.email, email_confirmed_at: s.confirmed ? 'x' : null },
+            },
+            error: null,
+          };
+        },
+      },
+    };
+  },
+}));
+
+const ORIGIN = 'http://127.0.0.1:3000';
+const allowed = `${randomUUID()}@x.test`;
+beforeEach(() => useTestEnv({ ORG_CREATION_ALLOWED_EMAILS: allowed }));
+afterAll(async () => {
+  const { stopImportPublisher } = await import('../lib/queue');
+  await stopImportPublisher();
+  const { getDb } = await import('../lib/db');
+  await getDb().$client.end();
+});
+
+function login(over: Partial<FakeSession> = {}) {
+  const s: FakeSession = {
+    id: randomUUID(),
+    email: `${randomUUID()}@x.test`,
+    confirmed: true,
+    aal: 'aal1',
+    ...over,
+  };
+  const cookie: string = randomUUID();
+  sessions.set(cookie, s);
+  return { ...s, cookie };
+}
+type User = ReturnType<typeof login>;
+
+function req(method: string, path: string, user: User | null, body?: unknown) {
+  return new NextRequest(`${ORIGIN}${path}`, {
+    method,
+    headers: {
+      origin: ORIGIN,
+      ...(body !== undefined && !Buffer.isBuffer(body)
+        ? { 'content-type': 'application/json' }
+        : {}),
+      ...(user ? { cookie: 'sb-test-auth-token=' + user.cookie } : {}),
+    },
+    ...(body !== undefined
+      ? { body: (Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body)) as BodyInit }
+      : {}),
+  });
+}
+const params = <T>(p: T) => ({ params: Promise.resolve(p) });
+async function call(res: Promise<NextResponse>) {
+  const r = await res;
+  return { status: r.status, body: await r.json() };
+}
+
+const routes = {
+  orgs: () => import('../app/api/organizations/route'),
+  create: () => import('../app/api/organizations/[orgId]/imports/route'),
+  status: () => import('../app/api/organizations/[orgId]/imports/[jobId]/route'),
+  part: () => import('../app/api/organizations/[orgId]/imports/[jobId]/parts/[partNumber]/route'),
+  finalize: () => import('../app/api/organizations/[orgId]/imports/[jobId]/finalize/route'),
+  declaration: () => import('../app/api/organizations/[orgId]/imports/[jobId]/declaration/route'),
+  cancel: () => import('../app/api/organizations/[orgId]/imports/[jobId]/cancel/route'),
+};
+
+async function ownerWithOrg() {
+  const owner = login({ email: allowed });
+  const { POST } = await routes.orgs();
+  const r = await call(
+    POST(req('POST', '/api/organizations', owner, { name: 'ACME', timezone: 'America/Sao_Paulo' })),
+  );
+  expect(r.status).toBe(201);
+  return { owner, org: r.body.organizationId as string };
+}
+
+const CSV = Buffer.from('nome;email\nAna;ana@exemplo.test\n');
+const COLUMN_MAP = {
+  version: 1,
+  fields: { name: 'nome', email: 'email' },
+  columns: { nome: 'standard', email: 'standard' },
+};
+
+describe('rotas de importação (PR 2.5b)', () => {
+  it('fluxo completo: criar → partes → finalizar → declarar → queued', async () => {
+    const { owner, org } = await ownerWithOrg();
+    const { POST: create } = await routes.create();
+    const created = await call(
+      create(
+        req('POST', `/api/organizations/${org}/imports`, owner, {
+          kind: 'contacts',
+          sourceName: 'Base CRM',
+        }),
+        params({ orgId: org }),
+      ),
+    );
+    expect(created.status).toBe(201);
+    const jobId = created.body.jobId as string;
+
+    const { PUT: putPart } = await routes.part();
+    const half = Math.ceil(CSV.length / 2);
+    const p1 = await call(
+      putPart(
+        req('PUT', `/x`, owner, CSV.subarray(0, half)),
+        params({ orgId: org, jobId, partNumber: '1' }),
+      ),
+    );
+    expect(p1.status).toBe(201);
+    const p1dup = await call(
+      putPart(
+        req('PUT', `/x`, owner, CSV.subarray(0, half)),
+        params({ orgId: org, jobId, partNumber: '1' }),
+      ),
+    );
+    expect(p1dup.status).toBe(200);
+    expect(p1dup.body.duplicate).toBe(true);
+    const p2 = await call(
+      putPart(
+        req('PUT', `/x`, owner, CSV.subarray(half)),
+        params({ orgId: org, jobId, partNumber: '2' }),
+      ),
+    );
+    expect(p2.status).toBe(201);
+
+    const { POST: finalize } = await routes.finalize();
+    const fin = await call(finalize(req('POST', `/x`, owner), params({ orgId: org, jobId })));
+    expect(fin.status).toBe(200);
+    expect(fin.body.fileSha256).toBe(createHash('sha256').update(CSV).digest('hex'));
+    expect(fin.body.rowCount).toBe(1);
+
+    const { POST: declare } = await routes.declaration();
+    const bad = await call(
+      declare(
+        req('POST', `/x`, owner, {
+          declarationTextVersion: 'v999-nao-aprovada',
+          columnMap: COLUMN_MAP,
+        }),
+        params({ orgId: org, jobId }),
+      ),
+    );
+    expect(bad.status).toBe(422);
+    expect(bad.body.error).toBe('declaration_version_not_approved');
+
+    const ok = await call(
+      declare(
+        req('POST', `/x`, owner, {
+          declarationTextVersion: 'test-v0',
+          columnMap: COLUMN_MAP,
+        }),
+        params({ orgId: org, jobId }),
+      ),
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe('queued');
+    expect(ok.body.enqueue.outcome).toBe('published');
+
+    const { GET: status } = await routes.status();
+    const st = await call(status(req('GET', `/x`, owner), params({ orgId: org, jobId })));
+    expect(st.status).toBe(200);
+    expect(st.body.status).toBe('queued');
+    expect(st.body.hasDeclaration).toBe(true);
+  });
+
+  it('isolamento: outra organização e anônimo não acessam o job', async () => {
+    const a = await ownerWithOrg();
+    const b = await ownerWithOrg();
+    const { POST: create } = await routes.create();
+    const created = await call(
+      create(
+        req('POST', `/x`, a.owner, { kind: 'contacts', sourceName: 'Base' }),
+        params({ orgId: a.org }),
+      ),
+    );
+    const jobId = created.body.jobId as string;
+    const { GET: status } = await routes.status();
+    const cross = await call(status(req('GET', `/x`, b.owner), params({ orgId: b.org, jobId })));
+    expect(cross.status).toBe(404);
+    const anon = await call(status(req('GET', `/x`, null), params({ orgId: a.org, jobId })));
+    expect(anon.status).toBe(401);
+  });
+
+  it('cancelar durante o upload e recusar parte depois disso', async () => {
+    const { owner, org } = await ownerWithOrg();
+    const { POST: create } = await routes.create();
+    const created = await call(
+      create(
+        req('POST', `/x`, owner, { kind: 'contacts', sourceName: 'Base' }),
+        params({ orgId: org }),
+      ),
+    );
+    const jobId = created.body.jobId as string;
+    const { POST: cancel } = await routes.cancel();
+    const c = await call(cancel(req('POST', `/x`, owner), params({ orgId: org, jobId })));
+    expect(c.status).toBe(200);
+    expect(c.body.status).toBe('canceled');
+    const { PUT: putPart } = await routes.part();
+    const p = await call(
+      putPart(
+        req('PUT', `/x`, owner, Buffer.from('a;b\n')),
+        params({ orgId: org, jobId, partNumber: '1' }),
+      ),
+    );
+    expect(p.status).toBe(409);
+  });
+});
