@@ -204,9 +204,11 @@ describe('import_declarations — vínculos e formato', () => {
       asApp(A.org, A.user, (tx) => tx.execute(decl({ declaration_text_sha256: 'z'.repeat(64) }))),
       /check constraint|violates check/i,
     );
+    // Papel fora da lista: a política recusa antes (papel registrado ≠ papel efetivo);
+    // o CHECK de domínio é a segunda barreira. Ambos os erros provam a recusa.
     await expectDbError(
       asApp(A.org, A.user, (tx) => tx.execute(decl({ declarant_role: 'sales' }))),
-      /check constraint|violates check/i,
+      /row-level security|check constraint|violates check/i,
     );
   });
 });
@@ -246,12 +248,18 @@ describe('import_declarations — imutabilidade e isolamento', () => {
   });
 
   it('organização B não lê declaração da organização A', async () => {
+    const idA = (await rows<{ id: string }>(asApp(A.org, A.user, (tx) => tx.execute(decl()))))[0]!
+      .id;
     const seen = await rows<{ id: string }>(
-      asWorker(B.org, (tx) => tx.execute(sql`select id from app.import_declarations`)),
+      asWorker(B.org, (tx) =>
+        tx.execute(sql`select id from app.import_declarations where id = ${idA}`),
+      ),
     );
     expect(seen).toHaveLength(0);
     const seenWeb = await rows<{ id: string }>(
-      asApp(B.org, B.user, (tx) => tx.execute(sql`select id from app.import_declarations`)),
+      asApp(B.org, B.user, (tx) =>
+        tx.execute(sql`select id from app.import_declarations where id = ${idA}`),
+      ),
     );
     expect(seenWeb).toHaveLength(0);
   });

@@ -133,6 +133,21 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
                       'consent', 'x', '["x"]', 'v1', ${'a'.repeat(64)}, ${actor}, 'owner', now()
                from j`;
   },
+  // PR 2.5a. Declaração: a web grava; a cadeia fonte → job com hash → declaração nasce
+  // na mesma instrução, então a recusa vem da RLS (como no atestado).
+  import_declarations: (org, actor) => {
+    const sha = randomSha();
+    return sql`with ds as (insert into app.data_sources (organization_id, type, name, created_by)
+                           values (${org}, 'csv', ${randomUUID()}, ${actor}) returning id),
+                    j as (insert into app.import_jobs
+                            (organization_id, data_source_id, kind, file_sha256, status, created_by)
+                          select ${org}, id, 'contacts', ${sha}, 'queued', ${actor} from ds returning id)
+               insert into app.import_declarations
+                 (organization_id, import_job_id, file_sha256, column_map, declared_by,
+                  declarant_role, declaration_text_version, declaration_text_sha256)
+               select ${org}, id, ${sha}, '{}', ${actor}, 'owner', 'v1', ${'b'.repeat(64)}
+               from j`;
+  },
   communication_permissions: (org) =>
     insert('communication_permissions', {
       organization_id: org,
