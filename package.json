@@ -23,7 +23,8 @@
     "worker:dev": "pnpm --filter @retorna/worker dev",
     "web:dev": "pnpm --filter @retorna/web dev",
     "test:e2e": "vitest run --project e2e",
-    "test:browser": "pnpm --filter @retorna/web exec playwright test"
+    "test:browser": "pnpm --filter @retorna/web exec playwright test",
+    "db:purge-imports": "pnpm --filter @retorna/core purge:imports"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

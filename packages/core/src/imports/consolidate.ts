@@ -16,6 +16,12 @@ import {
   type IdentityKeys,
   type Issue,
 } from '../ingestion';
+import {
+  applyImportPermissions,
+  attestationCoversRow,
+  type ApplyImportPermissionsResult,
+  type CoveringAttestation,
+} from '../policy';
 import { ImportError } from './errors';
 
 /**
@@ -39,9 +45,11 @@ import { ImportError } from './errors';
  *   com os contadores do estado persistido — nunca `completed` com pendências
  *   (§12.11).
  *
- * Permissões de comunicação (§12.5 passo 5, §12.8) são do PR 2.5d: aqui os
- * contatos entram SEM `communication_permissions`, e a evidência por linha
- * permanece preservada no staging.
+ * Permissões de comunicação (§12.5 passo 5, §12.8): desde o PR 2.5d, a
+ * consolidação deriva `communication_permissions` da evidência por linha ou
+ * do atestado que cobre a linha, pelo serviço `policy` (obrigações I5/I8),
+ * dentro da mesma transação. Sem evidência válida, o contato entra SEM
+ * permissão — pode ser analisado, não contatado.
  */
 
 export const IMPORT_QUEUE_SCOPE = QUEUES.import.name;
@@ -62,6 +70,8 @@ export interface ImportJobStats {
   fileSha256: string | null;
   byteSize: number | null;
   limitations: string[];
+  /** Permissões derivadas na consolidação (§12.8, PR 2.5d). */
+  permissions: { granted: number; alreadyReflected: number; blockedByRevocation: number };
 }
 
 export type ProcessImportOutcome =
@@ -107,10 +117,13 @@ async function countRowsByStatus(tx: Tx, jobId: string): Promise<Record<string, 
   return Object.fromEntries(rows.map((r) => [r.status, r.n]));
 }
 
+const NO_PERMISSIONS = { granted: 0, alreadyReflected: 0, blockedByRevocation: 0 };
+
 function statsFromCounts(
   job: JobRow,
   counts: Record<string, number>,
   limitations: string[],
+  permissions: ImportJobStats['permissions'] = NO_PERMISSIONS,
 ): ImportJobStats {
   const total = job.row_count ?? Object.values(counts).reduce((a, b) => a + b, 0);
   return {
@@ -124,6 +137,7 @@ function statsFromCounts(
     fileSha256: job.file_sha256,
     byteSize: job.byte_size,
     limitations,
+    permissions,
   };
 }
 
@@ -459,6 +473,7 @@ interface RowOutcome {
   companyId?: string | null;
   dealId?: string | null;
   extraIssues?: Issue[];
+  permissions?: ApplyImportPermissionsResult;
 }
 
 function observedAtFor(job: JobRow, candidate: CanonicalCandidate): string | null {
@@ -473,6 +488,7 @@ async function consolidateContactRow(
   rowId: string,
   rowNumber: number,
   candidate: ContactCandidate,
+  attestations: CoveringAttestation[],
 ): Promise<RowOutcome> {
   const data = candidate.contact;
   const origin: Origin = { jobId: job.id, rowNumber, rowId };
@@ -700,7 +716,42 @@ async function consolidateContactRow(
     );
   }
 
-  return { status: 'committed', contactId, companyId, dealId };
+  // Permissões (§12.8, PR 2.5d): evidência por linha ou atestado que cobre a
+  // linha geram `communication_permissions` nos canais que ESTA linha
+  // forneceu para o contato, dentro da mesma transação. Sem evidência
+  // válida, nenhum registro é criado — o contato é importado sem permissão.
+  const attestation = attestations.find((a) => attestationCoversRow(a.rowScope, rowNumber)) ?? null;
+  let permissions: ApplyImportPermissionsResult | undefined;
+  if (data.channels.length > 0 && (data.permissionEvidence || attestation)) {
+    const pairs = sql.join(
+      data.channels.map((c) => sql`(${c.channel}, ${c.value})`),
+      sql`, `,
+    );
+    const channelRows = rowsOf<{ id: string; channel: string }>(
+      await tx.execute(sql`
+        select id, channel from app.contact_channels
+        where organization_id = ${organizationId} and contact_id = ${contactId}
+          and (channel, value_normalized) in (values ${pairs})`),
+    );
+    permissions = await applyImportPermissions(tx, {
+      organizationId,
+      importJobId: job.id,
+      importRowId: rowId,
+      sourceRowNumber: rowNumber,
+      channels: channelRows.map((c) => ({ contactChannelId: c.id, channel: c.channel })),
+      rowEvidence: data.permissionEvidence
+        ? {
+            purpose: data.permissionEvidence.purpose,
+            legalBasis: data.permissionEvidence.legalBasis,
+            capturedAt: data.permissionEvidence.capturedAt,
+            evidence: data.permissionEvidence.evidence,
+          }
+        : null,
+      attestation,
+    });
+  }
+
+  return { status: 'committed', contactId, companyId, dealId, permissions };
 }
 
 async function consolidateActivityRow(
@@ -827,6 +878,30 @@ export async function processImport(
       );
       if (transition.length === 0) throw new StaleJobStateError();
 
+      // Atestados do job (§12.8): o worker só lê os já gravados pela web;
+      // nunca os cria nem os valida por conta própria.
+      const attestations: CoveringAttestation[] = rowsOf<{
+        id: string;
+        row_scope: unknown;
+        channels: string[];
+        purpose: string;
+        legal_basis: string;
+        attested_at: Date | string;
+      }>(
+        await tx.execute(sql`
+            select id, row_scope, channels, purpose, legal_basis, attested_at
+            from app.permission_attestations where import_job_id = ${importJobId}
+            order by attested_at, id`),
+      ).map((a) => ({
+        id: a.id,
+        channels: a.channels,
+        purpose: a.purpose,
+        legalBasis: a.legal_basis,
+        attestedAt: new Date(a.attested_at).toISOString(),
+        rowScope: a.row_scope,
+      }));
+      const permissionTotals = { granted: 0, alreadyReflected: 0, blockedByRevocation: 0 };
+
       const pending = rowsOf<{
         id: string;
         row_number: number;
@@ -868,6 +943,7 @@ export async function processImport(
                 row.id,
                 row.row_number,
                 candidate,
+                attestations,
               )
             : await consolidateActivityRow(
                 tx,
@@ -878,6 +954,11 @@ export async function processImport(
                 candidate,
               );
         const errors = outcome.extraIssues ? [...row.errors, ...outcome.extraIssues] : row.errors;
+        if (outcome.permissions) {
+          permissionTotals.granted += outcome.permissions.granted;
+          permissionTotals.alreadyReflected += outcome.permissions.alreadyReflected;
+          permissionTotals.blockedByRevocation += outcome.permissions.blockedByRevocation;
+        }
         await tx.execute(sql`
             update app.import_rows
             set status = ${outcome.status}, contact_id = ${outcome.contactId ?? null},
@@ -888,7 +969,10 @@ export async function processImport(
       }
 
       const counts = await countRowsByStatus(tx, importJobId);
-      const stats = statsFromCounts(job, counts, staged.limitations);
+      const limitations = [...staged.limitations];
+      if (permissionTotals.blockedByRevocation > 0)
+        limitations.push('permission_blocked_by_revocation');
+      const stats = statsFromCounts(job, counts, limitations, permissionTotals);
       // `completed` é estrito (§12.11): qualquer pendência aborta tudo.
       if (stats.pending !== 0) throw new StaleJobStateError();
       await tx.execute(sql`
