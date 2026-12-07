@@ -1,3 +1,11 @@
+-- Correção F1 (PR #23, auditoria 2.7c-2, M1): o journal tinha `when`
+-- não-monotônico (0017–0020 sintéticos, menores que o `when` real de
+-- 0016) e o migrador do drizzle-orm 0.45.4 só aplica entradas com `when`
+-- maior que o `max(created_at)` registrado — em banco existente,
+-- 0017–0020 eram ignoradas silenciosamente por `db:migrate`. Os `when`
+-- de 0017–0020 foram corrigidos no journal e as instruções abaixo foram
+-- tornadas re-executáveis (IF NOT EXISTS / IF EXISTS) para que a
+-- re-execução pós-correção não falhe em bancos já resetados.
 -- PR 2.7c-1 (fronteira única D12, arquitetura A2 aprovada): a exclusão de
 -- contato passa a ter UM único ponto de entrada executável pela aplicação —
 -- app.erase_contact(...) — com prova de autorização por assinatura Ed25519
@@ -16,7 +24,7 @@ BEGIN
   END IF;
 END $$;
 --> statement-breakpoint
-CREATE TABLE ops.erasure_signing_keys (
+CREATE TABLE IF NOT EXISTS ops.erasure_signing_keys (
   key_id text PRIMARY KEY,
   public_key bytea NOT NULL,
   status text NOT NULL DEFAULT 'current',
@@ -26,10 +34,12 @@ CREATE TABLE ops.erasure_signing_keys (
   CONSTRAINT erasure_signing_keys_status CHECK (status IN ('current', 'previous', 'retired'))
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX erasure_signing_keys_one_current
+CREATE UNIQUE INDEX IF NOT EXISTS erasure_signing_keys_one_current
   ON ops.erasure_signing_keys (status) WHERE status = 'current';
 --> statement-breakpoint
 REVOKE ALL ON ops.erasure_signing_keys FROM PUBLIC;
+--> statement-breakpoint
+DROP POLICY IF EXISTS suppression_entries_insert_migrator ON app.suppression_entries;
 --> statement-breakpoint
 CREATE POLICY suppression_entries_insert_migrator ON app.suppression_entries FOR INSERT
   TO retorna_migrator
@@ -302,12 +312,12 @@ REVOKE UPDATE (contact_id, title, loss_reason_raw, raw, updated_at) ON app.deals
 --> statement-breakpoint
 REVOKE UPDATE (name, name_normalized, updated_at) ON app.companies FROM retorna_app;
 --> statement-breakpoint
-DROP POLICY contacts_delete_web ON app.contacts;
+DROP POLICY IF EXISTS contacts_delete_web ON app.contacts;
 --> statement-breakpoint
-DROP POLICY import_rows_delete_web ON app.import_rows;
+DROP POLICY IF EXISTS import_rows_delete_web ON app.import_rows;
 --> statement-breakpoint
-DROP POLICY deals_delete_web ON app.deals;
+DROP POLICY IF EXISTS deals_delete_web ON app.deals;
 --> statement-breakpoint
-DROP POLICY deals_update_web ON app.deals;
+DROP POLICY IF EXISTS deals_update_web ON app.deals;
 --> statement-breakpoint
-DROP POLICY companies_update_web ON app.companies;
+DROP POLICY IF EXISTS companies_update_web ON app.companies;

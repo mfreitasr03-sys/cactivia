@@ -372,3 +372,26 @@ grants/policies, `ERASURE_LIMITS`, timeouts.
 
 **Dependências:** nenhuma externa. Depende apenas de D12 mergeado
 (2.7c-1) e das vars de env do worker no deploy.
+
+## Correção do journal de migrations (F1, auditoria 2.7c-2, M1)
+
+- **Defeito:** o journal (`packages/db/migrations/meta/_journal.json`)
+  tinha `when` não-monotônico — 0017–0020 com valores sintéticos
+  (1770000000017–20), menores que o `when` real de 0016
+  (1796649809764). O migrador do `drizzle-orm@0.45.4` só aplica
+  entradas com `when` maior que o `max(created_at)` registrado e
+  nunca compara hashes: em banco existente com 0016, `db:migrate`
+  retornava sucesso mas ignorava 0017–0020 silenciosamente.
+- **Correção (nesta etapa, sem alterar D12):** `when` de 0017–0020
+  ajustado para valores reais estritamente crescentes
+  (1796687364141–1796687364144, na ordem do journal), todos maiores
+  que 1796649809764; e as instruções não-idempotentes de
+  `0019_etapa2_erasure_single_entry.sql` tornadas re-executáveis
+  (`CREATE TABLE`/`CREATE UNIQUE INDEX` com `IF NOT EXISTS`,
+  `DROP POLICY IF EXISTS` antes do `CREATE POLICY`,
+  5× `DROP POLICY IF EXISTS`), para que a re-execução pós-correção
+  não falhe em bancos já resetados. Nenhuma outra entrada do journal
+  foi tocada; `prevId`/`id` inalterados.
+- **Prova:** banco existente (só 0000–0016) recebe 0017–0020 via
+  `db:migrate`; banco resetado re-executa 0017–0020 sem erro no
+  1º `migrate` e é no-op no 2º; `db:reset` aplica as 21 migrations.
