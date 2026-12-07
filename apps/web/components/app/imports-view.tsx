@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import type { ImportListItem } from '@retorna/core/imports';
 import { Alert } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -138,6 +139,7 @@ export function ImportsView({
                 <th className="px-4 py-3 font-semibold">Estado</th>
                 <th className="px-4 py-3 font-semibold">Registros</th>
                 <th className="px-4 py-3 font-semibold">Resultado</th>
+                <th className="px-4 py-3 font-semibold">Diagnóstico</th>
               </tr>
             </thead>
             <tbody>
@@ -161,6 +163,14 @@ export function ImportsView({
                       : j.status === 'failed'
                         ? 'Falhou — nenhum resultado parcial vale como concluído'
                         : '—'}
+                  </td>
+                  <td className="px-4 py-3">
+                    <Link
+                      className="text-petroleo underline"
+                      href={`/o/${orgId}/importacoes/${j.jobId}`}
+                    >
+                      Ver diagnóstico
+                    </Link>
                   </td>
                 </tr>
               ))}
