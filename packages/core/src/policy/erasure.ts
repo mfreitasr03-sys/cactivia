@@ -3,36 +3,52 @@ import { sql } from 'drizzle-orm';
 import { withMember, type Database, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
 import type { MemberCtx } from '../imports';
-import { ensureErasureSuppressions, SuppressionError, type ErasureIdentities } from './suppression';
-import { requireKeyring } from './suppression-hmac';
+import { SuppressionError, type ErasureIdentities } from './suppression';
+import {
+  requireKeyring,
+  suppressionHmac,
+  suppressionHmacExternalRef,
+  suppressionHmacsAllVersions,
+  suppressionHmacsExternalRefAllVersions,
+} from './suppression-hmac';
+import {
+  buildErasureCanonical,
+  loadErasureSigner,
+  type ErasureIdentityTuple,
+} from './erasure-signing';
 
 /**
- * Exclusão de contato (D12, PR 2.7c-1) — núcleo transacional.
+ * Exclusão de contato (D12, PR 2.7c-1) — invólucro da fronteira única.
  *
- * Contrato (docs de decisão da Etapa 2.7c):
- * - Só owner/admin; organização sempre do contexto autenticado (withMember).
- * - Antes de apagar, garante block 'erasure' (all/all) para TODOS os
- *   identificadores conhecidos: e-mail, telefone/WhatsApp (identidade
- *   compartilhada 'phone') e cada referência externa (identidade
- *   'external_ref' com a origem no domínio HMAC). Sem valor em claro fora
- *   do banco canônico: blocks guardam só HMAC.
- * - Protocolo de locks (B2): pré-leitura fora da transação → transação
- *   independente → locks consultivos na MESMA ordem/formato da
- *   consolidação → releitura → conjuntos divergentes = rollback integral
- *   e, no máximo, UMA segunda transação independente. Nenhum lock é
- *   adquirido depois da releitura. lock_timeout → 'erasure_busy' sem
- *   retry. Divergência persistente → 'erasure_unstable' sem alterações.
- * - Limites (D4, benchmark em docs/development/etapa-2-7c-1.md): contagem
- *   prévia dentro da transação; acima do teto, rollback integral e
- *   'erasure_requires_async' — nenhuma supressão parcial, nenhum marcador.
- * - Negócios: desvínculo + expurgo de texto livre (D-2); sem empresa, o
- *   negócio é preservado como histórico anonimizado (marca técnica
- *   anonymized_by_erasure, protegida por CHECK + grant + política).
- *   Companies nunca é
- *   alterado por este fluxo: a identificação de MEI/empresa individual e o
- *   destino de companies.name/document aguardam a decisão J-1 (pendente).
- * - Auditoria estruturada 'contact.erased' na mesma transação, sem
- *   justificativa livre e sem PII.
+ * A operação transacional vive INTEIRAMENTE no banco, em
+ * app.erase_contact(...) (migration 0019): é o único objeto executável
+ * por retorna_app para exclusão — as funções auxiliares (auditoria e
+ * marcação) tiveram o EXECUTE revogado e os DMLs diretos exclusivos da
+ * exclusão foram revogados do papel web. Nenhum efeito parcial é
+ * alcançável por SQL direto.
+ *
+ * Autorização criptográfica (A2): este serviço lê as identidades do
+ * contato, calcula os HMACs de supressão com o keyring (a chave HMAC
+ * nunca sai do servidor) e ASSINA o canônico da operação com a chave
+ * privada Ed25519 do servidor. O banco reconstrói o canônico a partir do
+ * seu próprio snapshot e verifica a assinatura com a chave pública
+ * (pgsodium) antes de qualquer efeito: omitir, trocar ou adulterar
+ * qualquer identificador, HMAC, ator, motivo ou requestRef invalida a
+ * operação.
+ *
+ * Protocolo B2: no máximo DUAS tentativas, cada uma uma invocação
+ * independente de withMember chamando a função (que faz snapshot →
+ * locks → releitura → comparação internamente). Divergência entre o
+ * conjunto assinado e o snapshot do banco → 'erasure_unstable' sem
+ * efeitos; a segunda tentativa relê e reassina tudo.
+ *
+ * Orçamento de tempo (D4): prazo total monotônico de 25 s
+ * (performance.now). Cada tentativa limita lock_timeout e
+ * statement_timeout ao orçamento restante, e um watchdog cancela
+ * ativamente o backend (pg_cancel_backend) se o prazo expirar no meio
+ * da tentativa — a conexão de controle é reservada ANTES da transação,
+ * para estar disponível mesmo com o pool ocupado. Esgotamento do
+ * orçamento e 57014 são ERROS OPERACIONAIS (exceções), não desfechos.
  */
 
 export const ERASURE_ROLES = ['owner', 'admin'] as const;
@@ -51,6 +67,22 @@ export class ErasureError extends Error {
   constructor(public readonly code: 'forbidden' | 'invalid_input') {
     super(`erasure: ${code}`);
     this.name = 'ErasureError';
+  }
+}
+
+/** Erro operacional: orçamento de tempo esgotado ou statement cancelado. */
+export class ErasureTimeoutError extends Error {
+  constructor(message = 'erasure: total deadline exceeded') {
+    super(message);
+    this.name = 'ErasureTimeoutError';
+  }
+}
+
+/** Erro operacional: chave de assinatura ausente no servidor (falha fechada). */
+export class ErasureSigningError extends Error {
+  constructor() {
+    super('erasure: signing key unavailable');
+    this.name = 'ErasureSigningError';
   }
 }
 
@@ -78,16 +110,6 @@ export type ErasureOutcome =
   | { status: 'erasure_busy' }
   | { status: 'erasure_unstable' }
   | { status: 'erasure_requires_async'; counts: ErasureCounts };
-
-class ErasureAbort extends Error {
-  constructor(
-    public readonly kind: 'unstable' | 'requires_async',
-    public readonly counts?: ErasureCounts,
-  ) {
-    super(`erasure abort: ${kind}`);
-    this.name = 'ErasureAbort';
-  }
-}
 
 interface IdentitySnapshot {
   companyId: string | null;
@@ -125,19 +147,6 @@ function identitiesOf(snap: IdentitySnapshot): ErasureIdentities {
   };
 }
 
-/** Chaves de lock no formato EXATO da consolidação (§12.11). */
-function lockKeysOf(ids: ErasureIdentities): string[] {
-  const keys = new Set<string>();
-  for (const e of ids.emails) keys.add(`email:${e}`);
-  for (const p of ids.phones) keys.add(`phone:${p}`);
-  for (const r of ids.externalRefs) keys.add(`ext:${r.dataSourceId}:${r.externalId}`);
-  return [...keys].sort();
-}
-
-function sameSet(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i]);
-}
-
 async function assertErasureRole(tx: Tx, userId: string): Promise<void> {
   const { rows } = await tx.execute<{ role: string }>(sql`
     select role from app.memberships where user_id = ${userId} and status = 'active'`);
@@ -147,29 +156,77 @@ async function assertErasureRole(tx: Tx, userId: string): Promise<void> {
   }
 }
 
-/** Condição SQL de uma linha de staging pertencer a qualquer identificador. */
-function stagingIdentityCondition(ids: ErasureIdentities) {
-  const parts: ReturnType<typeof sql>[] = [];
-  const idPaths = [sql`normalized->'identity'`, sql`normalized->'activity'->'contactRef'`];
-  for (const path of idPaths) {
-    for (const e of ids.emails) {
-      parts.push(sql`(${path}->'emails') @> ${JSON.stringify([e])}::jsonb`);
-    }
-    for (const p of ids.phones) {
-      parts.push(sql`(${path}->'phones') @> ${JSON.stringify([p])}::jsonb`);
-    }
-    for (const r of ids.externalRefs) {
-      parts.push(
-        sql`(${path}->>'externalId' = ${r.externalId} and exists (
-              select 1 from app.import_jobs j
-               where j.id = import_rows.import_job_id
-                 and j.data_source_id = ${r.dataSourceId}))`,
-      );
-    }
+/** Tuplas assinadas: identificador + HMAC atual + HMACs de todas as versões. */
+function tuplesOf(
+  orgId: string,
+  ring: SuppressionKeyring,
+  ids: ErasureIdentities,
+): ErasureIdentityTuple[] {
+  const hex = (b: Buffer) => b.toString('hex');
+  const tuples: ErasureIdentityTuple[] = [];
+  for (const email of ids.emails) {
+    tuples.push({
+      kind: 'email',
+      origin: '',
+      value: email,
+      hmac: hex(suppressionHmac(ring, orgId, 'email', email, ring.currentVersion)),
+      allHmacs: suppressionHmacsAllVersions(ring, orgId, 'email', email)
+        .map((c) => hex(c.hmac))
+        .sort(),
+    });
   }
-  if (parts.length === 0) return sql`false`;
-  return sql.join(parts, sql` or `);
+  for (const phone of ids.phones) {
+    tuples.push({
+      kind: 'phone',
+      origin: '',
+      value: phone,
+      hmac: hex(suppressionHmac(ring, orgId, 'phone', phone, ring.currentVersion)),
+      allHmacs: suppressionHmacsAllVersions(ring, orgId, 'phone', phone)
+        .map((c) => hex(c.hmac))
+        .sort(),
+    });
+  }
+  for (const ref of ids.externalRefs) {
+    tuples.push({
+      kind: 'external_ref',
+      origin: ref.dataSourceId,
+      value: ref.externalId,
+      hmac: hex(
+        suppressionHmacExternalRef(
+          ring,
+          orgId,
+          ref.dataSourceId,
+          ref.externalId,
+          ring.currentVersion,
+        ),
+      ),
+      allHmacs: suppressionHmacsExternalRefAllVersions(
+        ring,
+        orgId,
+        ref.dataSourceId,
+        ref.externalId,
+      )
+        .map((b) => hex(b))
+        .sort(),
+    });
+  }
+  return tuples;
 }
+
+function pgCode(e: unknown): string | undefined {
+  let code = (e as { code?: string }).code;
+  let cause = (e as { cause?: unknown }).cause;
+  while (!code && cause && typeof cause === 'object') {
+    code = (cause as { code?: string }).code;
+    cause = (cause as { cause?: unknown }).cause;
+  }
+  return code;
+}
+
+type CancelClient = {
+  query(text: string, values: unknown[]): Promise<unknown>;
+  release(): void;
+};
 
 export interface ErasureHooks {
   /** Somente testes: executado após cada pré-leitura, fora de transação. */
@@ -178,6 +235,15 @@ export interface ErasureHooks {
   maxAffectedRowsOverride?: number;
   /** Somente testes: fonte monotônica injetável (padrão: performance.now). */
   monotonicNow?: () => number;
+  /** Somente testes: substitui o prazo total de 25 s (watchdog real). */
+  totalDeadlineMsOverride?: number;
+}
+
+interface FunctionResult {
+  outcome: string;
+  counts?: ErasureCounts;
+  suppressionsEnsured?: number;
+  filePurge?: 'pending' | 'not_applicable';
 }
 
 export async function eraseContact(
@@ -194,191 +260,91 @@ export async function eraseContact(
   if (input.requestRef !== undefined && !/^[A-Za-z0-9._:-]{1,100}$/.test(input.requestRef)) {
     throw new ErasureError('invalid_input');
   }
-  // Prazo total medido EXCLUSIVAMENTE com relógio monotônico
-  // (performance.now): imune a ajustes do relógio civil do sistema.
+  const signer = loadErasureSigner();
+  if (!signer) throw new ErasureSigningError();
+
+  // Prazo total medido EXCLUSIVAMENTE com relógio monotônico.
   const monotonicNow = hooks.monotonicNow ?? (() => performance.now());
+  const deadlineMs = hooks.totalDeadlineMsOverride ?? ERASURE_LIMITS.totalDeadlineMs;
   const startedAt = monotonicNow();
-  const checkDeadline = () => {
-    if (monotonicNow() - startedAt > ERASURE_LIMITS.totalDeadlineMs) {
-      throw new ErasureAbort('requires_async');
-    }
-  };
+  const remainingMs = () => deadlineMs - (monotonicNow() - startedAt);
 
   for (let attempt = 1; attempt <= 2; attempt++) {
-    // Pré-leitura FORA da transação de escrita (transação de leitura própria).
+    // Pré-leitura FORA da transação da tentativa (leitura própria).
     const pre = await withMember(db, ctx, async (tx) => {
       await assertErasureRole(tx, ctx.userId);
       return readIdentity(tx, input.contactId);
     });
     if (!pre) return { status: 'contact_not_found' };
     await hooks.afterPreRead?.(attempt);
-    const preIds = identitiesOf(pre);
-    const preKeys = lockKeysOf(preIds);
 
+    const tuples = tuplesOf(ctx.organizationId, ring, identitiesOf(pre));
+    const canonical = buildErasureCanonical({
+      organizationId: ctx.organizationId,
+      contactId: input.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: input.reasonCode,
+      requestRef: input.requestRef,
+      signingKeyId: signer.keyId,
+      suppressionVersion: ring.currentVersion,
+      tuples,
+    });
+    const signature = signer.sign(canonical);
+
+    const remaining = remainingMs();
+    if (remaining <= 0) throw new ErasureTimeoutError();
+    const lockMs = Math.max(1, Math.min(ERASURE_LIMITS.lockTimeoutMs, Math.floor(remaining)));
+    const stmtMs = Math.max(1, Math.min(ERASURE_LIMITS.statementTimeoutMs, Math.floor(remaining)));
+
+    // Conexão de controle do watchdog: reservada ANTES da transação, para
+    // o cancelamento não disputar conexão com o pool ocupado.
+    const cancelClient: CancelClient = await db.$client.connect();
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await withMember(db, ctx, async (tx) => {
-        await tx.execute(
-          sql`select set_config('lock_timeout', ${String(ERASURE_LIMITS.lockTimeoutMs)}, true)`,
+      const result = await withMember(db, ctx, async (tx) => {
+        await tx.execute(sql`select set_config('lock_timeout', ${String(lockMs)}, true)`);
+        await tx.execute(sql`select set_config('statement_timeout', ${String(stmtMs)}, true)`);
+        const pidRows = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+        const pid = pidRows.rows[0]!.pid;
+        watchdog = setTimeout(
+          () => {
+            cancelClient.query('select pg_cancel_backend($1)', [pid]).catch(() => undefined);
+          },
+          Math.max(1, Math.floor(remainingMs())),
         );
-        await tx.execute(
-          sql`select set_config('statement_timeout', ${String(ERASURE_LIMITS.statementTimeoutMs)}, true)`,
-        );
-        for (const key of preKeys) {
-          await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`import:${key}`}))`);
-        }
-        // Releitura já com TODOS os locks: nenhum lock novo depois daqui.
-        const now = await readIdentity(tx, input.contactId);
-        if (!now) throw new ErasureAbort('unstable');
-        const nowIds = identitiesOf(now);
-        if (!sameSet(preKeys, lockKeysOf(nowIds))) throw new ErasureAbort('unstable');
-        checkDeadline();
-
-        // Contagem prévia: acima do teto, nada é escrito.
-        const stagingCond = stagingIdentityCondition(nowIds);
-        const countsRows = await tx.execute<{
-          permissions: number;
-          timelineEvents: number;
-          observations: number;
-          deals: number;
-          dealsAnonymized: number;
-          orphanDealIds: string[];
-          staging: number;
-        }>(sql`
-          select
-            (select count(*)::int from app.communication_permissions p
-              where p.contact_channel_id in (
-                select id from app.contact_channels where contact_id = ${input.contactId})) as permissions,
-            (select count(*)::int from app.timeline_events where contact_id = ${input.contactId}) as "timelineEvents",
-            (select count(*)::int from app.field_observations where contact_id = ${input.contactId}) as observations,
-            (select count(*)::int from app.deals where contact_id = ${input.contactId} and company_id is not null) as deals,
-            (select count(*)::int from app.deals where contact_id = ${input.contactId} and company_id is null) as "dealsAnonymized",
-        (select coalesce(array_agg(id), '{}'::uuid[]) from app.deals where contact_id = ${input.contactId} and company_id is null) as "orphanDealIds",
-            (select count(*)::int from app.import_rows
-              where contact_id = ${input.contactId}
-                 or (normalized is not null and (${stagingCond}))) as staging`);
-        const c = countsRows.rows[0]!;
-        const counts: ErasureCounts = {
-          channels: now.channels.length,
-          permissions: c.permissions,
-          timelineEvents: c.timelineEvents,
-          observations: c.observations,
-          externalRefs: now.externalRefs.length,
-          dealsDetached: c.deals,
-          dealsAnonymized: c.dealsAnonymized,
-          stagingRows: c.staging,
-        };
-        // Total = registros efetivamente removidos ou alterados, sem dupla
-        // contagem: negócios com empresa (desvinculados) e sem empresa
-        // (removidos) são conjuntos disjuntos.
-        const total =
-          counts.channels +
-          counts.permissions +
-          counts.timelineEvents +
-          counts.observations +
-          counts.externalRefs +
-          counts.dealsDetached +
-          counts.dealsAnonymized +
-          counts.stagingRows;
-        if (total > (hooks.maxAffectedRowsOverride ?? ERASURE_LIMITS.maxAffectedRows)) {
-          throw new ErasureAbort('requires_async', counts);
-        }
-
-        // 1) Supressões garantidas ANTES de qualquer remoção.
-        const ensured = await ensureErasureSuppressions(
-          tx,
-          ctx.organizationId,
-          ring,
-          ctx.userId,
-          nowIds,
-        );
-        checkDeadline();
-
-        // 2) Auditoria estruturada, sem PII, na mesma transação — ANTES dos
-        // negócios: gravada EXCLUSIVAMENTE pela função restrita
-        // record_contact_erasure_audit (migration 0018) — a política de
-        // audit_log rejeita INSERT direto de contact.erased pelos papéis
-        // da aplicação, então o evento não é forjável por SQL direto. A
-        // função de marcação (0017) exige esse evento nesta transação.
-        await tx.execute(sql`
-          select app.record_contact_erasure_audit(
-            ${input.contactId}::uuid, ${input.reasonCode},
-            ${input.requestRef ?? null}, ${JSON.stringify(counts)}::jsonb, ${ensured})`);
-        // 3) Negócios: desvínculo + expurgo de conteúdo pessoal (D-2).
-        // Com empresa: preservado e sanitizado por UPDATE direto (colunas
-        // concedidas). Sem empresa: preservado como histórico anonimizado
-        // EXCLUSIVAMENTE pela função restrita do banco — a web não tem
-        // grant de UPDATE sobre anonymized_by_erasure.
-        if (c.deals > 0) {
-          await tx.execute(sql`
-            update app.deals
-               set contact_id = null, title = null, loss_reason_raw = null,
-                   raw = '{}'::jsonb, updated_at = now()
-             where contact_id = ${input.contactId} and company_id is not null`);
-        }
-        for (const dealId of c.orphanDealIds) {
-          await tx.execute(sql`select app.mark_deal_anonymized_by_erasure(${dealId}::uuid)`);
-        }
-
-        // 4) Staging da pessoa: vinculado e órfão por identidade.
-        let filesPending = 0;
-        if (c.staging > 0) {
-          const del = await tx.execute<{ importJobId: string }>(sql`
-            delete from app.import_rows
-             where contact_id = ${input.contactId}
-                or (normalized is not null and (${stagingCond}))
-             returning import_job_id as "importJobId"`);
-          const jobIds = [...new Set(del.rows.map((r) => r.importJobId))];
-          if (jobIds.length > 0) {
-            const files = await tx.execute<{ n: number }>(sql`
-              select count(*)::int as n from app.import_files
-               where import_job_id in (${sql.join(
-                 jobIds.map((j) => sql`${j}`),
-                 sql`, `,
-               )})`);
-            filesPending = files.rows[0]!.n;
-          }
-        }
-
-        // 5) Contato: cascatas removem canais, permissões, eventos,
-        // observações e referências externas.
-        await tx.execute(sql`delete from app.contacts where id = ${input.contactId}`);
-        checkDeadline();
-
-        return {
-          status: 'erased' as const,
-          counts,
-          suppressionsEnsured: ensured,
-          filePurge: filesPending > 0 ? ('pending' as const) : ('not_applicable' as const),
-        };
+        const rows = await tx.execute<{ result: FunctionResult }>(sql`
+          select app.erase_contact(
+            ${input.contactId}::uuid, ${input.reasonCode}, ${input.requestRef ?? null},
+            ${signer.keyId}, ${ring.currentVersion},
+            ${JSON.stringify(tuples)}::jsonb, ${'\\x' + signature.toString('hex')}::bytea,
+            ${hooks.maxAffectedRowsOverride ?? ERASURE_LIMITS.maxAffectedRows}) as result`);
+        return rows.rows[0]!.result;
       });
+      if (result.outcome === 'erased') {
+        return {
+          status: 'erased',
+          counts: result.counts!,
+          suppressionsEnsured: result.suppressionsEnsured!,
+          filePurge: result.filePurge!,
+        };
+      }
+      if (result.outcome === 'contact_not_found') return { status: 'contact_not_found' };
+      if (result.outcome === 'erasure_requires_async') {
+        return { status: 'erasure_requires_async', counts: result.counts! };
+      }
+      // erasure_unstable: divergência — no máximo UMA segunda tentativa.
+      if (attempt === 2) return { status: 'erasure_unstable' };
+      if (remainingMs() <= 0) throw new ErasureTimeoutError();
+      continue;
     } catch (e) {
-      if (e instanceof ErasureAbort) {
-        if (e.kind === 'requires_async') {
-          return {
-            status: 'erasure_requires_async',
-            counts: e.counts ?? {
-              channels: 0,
-              permissions: 0,
-              timelineEvents: 0,
-              observations: 0,
-              externalRefs: 0,
-              dealsDetached: 0,
-              dealsAnonymized: 0,
-              stagingRows: 0,
-            },
-          };
-        }
-        if (attempt === 2) return { status: 'erasure_unstable' };
-        continue;
-      }
-      let code = (e as { code?: string }).code;
-      let cause = (e as { cause?: unknown }).cause;
-      while (!code && cause && typeof cause === 'object') {
-        code = (cause as { code?: string }).code;
-        cause = (cause as { cause?: unknown }).cause;
-      }
+      const code = pgCode(e);
       if (code === '55P03') return { status: 'erasure_busy' };
+      if (code === '57014') throw new ErasureTimeoutError('erasure: statement canceled (57014)');
+      if (code === '42501') throw new ErasureError('forbidden');
       throw e;
+    } finally {
+      if (watchdog) clearTimeout(watchdog);
+      cancelClient.release();
     }
   }
   return { status: 'erasure_unstable' };

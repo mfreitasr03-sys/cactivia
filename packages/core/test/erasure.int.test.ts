@@ -1,11 +1,24 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, sign as edSign } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createDatabase, withMember } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
-import { eraseContact, ErasureError, ERASURE_LIMITS } from '../src/policy';
+import {
+  buildErasureCanonical,
+  eraseContact,
+  ErasureError,
+  ErasureTimeoutError,
+  ERASURE_LIMITS,
+  privateKeyFromSeed,
+  publicKeyFromSeed,
+  suppressionHmac,
+  suppressionHmacExternalRef,
+  suppressionHmacsAllVersions,
+  suppressionHmacsExternalRefAllVersions,
+  type ErasureIdentityTuple,
+} from '../src/policy';
 import { urls } from './env';
 
 /**
@@ -31,6 +44,27 @@ const migrator = new pg.Pool({ connectionString: urls.migrator });
 
 const K1 = Buffer.alloc(32, 41).toString('base64');
 const ring = parseSuppressionKeyring(`v1:${K1}`, 'v1');
+
+// Chave de assinatura D12 dos testes: par gerado aqui; a PÚBLICA é
+// registrada via migrador em ops.erasure_signing_keys. A privada fica só
+// no ambiente do processo de teste (como no servidor).
+const TEST_SIGN_SEED = randomBytes(32);
+process.env['ERASURE_SIGNING_KEY_ID'] = 'test-k1';
+process.env['ERASURE_SIGNING_PRIVATE_KEY'] = TEST_SIGN_SEED.toString('base64');
+
+beforeAll(async () => {
+  const c = await migrator.connect();
+  try {
+    await c.query(`delete from ops.erasure_signing_keys`);
+    await c.query(
+      `insert into ops.erasure_signing_keys (key_id, public_key, status)
+       values ('test-k1', $1, 'current')`,
+      [publicKeyFromSeed(TEST_SIGN_SEED)],
+    );
+  } finally {
+    c.release();
+  }
+});
 
 let seq = 0;
 async function makeOrg(role: 'owner' | 'operator' = 'owner') {
@@ -461,7 +495,8 @@ describe('eraseContact (PR 2.7c-1)', () => {
       await holder.query('rollback').catch(() => null);
       holder.release();
     }
-  });
+    // A espera é o próprio lock_timeout (5 s) + folga de execução.
+  }, 15_000);
 
   it('duas exclusões concorrentes do mesmo contato: uma apaga, outra não encontra — sem deadlock', async () => {
     const { ctx } = await makeOrg();
@@ -576,15 +611,18 @@ describe('eraseContact (PR 2.7c-1)', () => {
       return calls <= 1 ? 0 : ERASURE_LIMITS.totalDeadlineMs + 1;
     };
     const t0 = Date.now();
-    const out = await eraseContact(
-      webDb,
-      ctx,
-      ring,
-      { contactId: s.contactId, reasonCode: 'titular_request' },
-      { monotonicNow: fakeNow },
-    );
+    // Orçamento esgotado = ERRO OPERACIONAL (decisão da fronteira única),
+    // não mais desfecho tipado: a exclusão nem começa.
+    await expect(
+      eraseContact(
+        webDb,
+        ctx,
+        ring,
+        { contactId: s.contactId, reasonCode: 'titular_request' },
+        { monotonicNow: fakeNow },
+      ),
+    ).rejects.toBeInstanceOf(ErasureTimeoutError);
     expect(Date.now() - t0).toBeLessThan(20_000); // não esperou o prazo real
-    expect(out.status).toBe('erasure_requires_async');
     await withOrg(ctx.organizationId, async (c) => {
       expect(
         await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
@@ -732,7 +770,7 @@ describe('eraseContact (PR 2.7c-1)', () => {
     });
   });
 
-  it('função restrita: sem auditoria na transação, a marca é recusada (erasure_audit_missing)', async () => {
+  it('funções auxiliares não são executáveis por retorna_app: marcação direta é recusada', async () => {
     const { ctx } = await makeOrg();
     const s = await seedPerson(ctx.organizationId, { ctx, email: 'fn@x.com', companyLessDeals: 1 });
     const { sql } = await import('drizzle-orm');
@@ -740,17 +778,17 @@ describe('eraseContact (PR 2.7c-1)', () => {
       const { rows } = await c.query<{ id: string }>(`select id from app.deals limit 1`);
       return rows[0]!.id;
     });
-    // Owner autenticado, negócio elegível — mas nenhum contact.erased nesta
-    // transação: a função recusa.
+    // Desde a 0019 o EXECUTE foi revogado: nem com auditoria na transação
+    // a web alcança a função — só app.erase_contact(...) executa a marca.
     await expect(
       withMember(webDb, ctx, async (tx) =>
         tx.execute(sql`select app.mark_deal_anonymized_by_erasure(${dealId}::uuid)`),
       ),
-    ).rejects.toSatisfy((e: unknown) => errText(e).includes('erasure_audit_missing'));
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('permission denied'));
     void s;
   });
 
-  it('função restrita: usuário sem membership owner/admin não executa (erasure_forbidden)', async () => {
+  it('funções auxiliares não são executáveis por retorna_app: operator também é recusado', async () => {
     const op = await makeOrg('operator');
     const s = await seedPerson(op.ctx.organizationId, {
       ctx: op.ctx,
@@ -766,7 +804,7 @@ describe('eraseContact (PR 2.7c-1)', () => {
       withMember(webDb, op.ctx, async (tx) =>
         tx.execute(sql`select app.mark_deal_anonymized_by_erasure(${dealId}::uuid)`),
       ),
-    ).rejects.toSatisfy((e: unknown) => errText(e).includes('erasure_forbidden'));
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('permission denied'));
     void s;
   });
 
@@ -884,6 +922,605 @@ describe('eraseContact (PR 2.7c-1)', () => {
       expect(
         await count(c, `select count(*)::int n from app.contacts where id = $1`, [other.contactId]),
       ).toBe(1);
+    });
+  });
+});
+
+describe('fronteira única D12 (migration 0019)', () => {
+  async function tuplesFor(orgId: string, contactId: string): Promise<ErasureIdentityTuple[]> {
+    return withOrg(orgId, async (c) => {
+      const ch = await c.query<{ channel: string; v: string }>(
+        `select channel, value_normalized as v from app.contact_channels where contact_id = $1`,
+        [contactId],
+      );
+      const rf = await c.query<{ ds: string; eid: string }>(
+        `select data_source_id as ds, external_id as eid from app.external_refs
+          where contact_id = $1 and entity_type = 'contact'`,
+        [contactId],
+      );
+      const hex = (b: Buffer) => b.toString('hex');
+      const tuples: ErasureIdentityTuple[] = [];
+      for (const row of ch.rows.filter((r) => r.channel === 'email')) {
+        tuples.push({
+          kind: 'email',
+          origin: '',
+          value: row.v,
+          hmac: hex(suppressionHmac(ring!, orgId, 'email', row.v, ring!.currentVersion)),
+          allHmacs: suppressionHmacsAllVersions(ring!, orgId, 'email', row.v)
+            .map((x) => hex(x.hmac))
+            .sort(),
+        });
+      }
+      const phones = [...new Set(ch.rows.filter((r) => r.channel !== 'email').map((r) => r.v))];
+      for (const v of phones) {
+        tuples.push({
+          kind: 'phone',
+          origin: '',
+          value: v,
+          hmac: hex(suppressionHmac(ring!, orgId, 'phone', v, ring!.currentVersion)),
+          allHmacs: suppressionHmacsAllVersions(ring!, orgId, 'phone', v)
+            .map((x) => hex(x.hmac))
+            .sort(),
+        });
+      }
+      for (const r of rf.rows) {
+        tuples.push({
+          kind: 'external_ref',
+          origin: r.ds,
+          value: r.eid,
+          hmac: hex(suppressionHmacExternalRef(ring!, orgId, r.ds, r.eid, ring!.currentVersion)),
+          allHmacs: suppressionHmacsExternalRefAllVersions(ring!, orgId, r.ds, r.eid)
+            .map((b) => hex(b))
+            .sort(),
+        });
+      }
+      return tuples;
+    });
+  }
+
+  function signTuples(
+    seed: Buffer,
+    args: {
+      organizationId: string;
+      contactId: string;
+      actorUserId: string;
+      reasonCode: string;
+      requestRef?: string;
+      keyId: string;
+      tuples: ErasureIdentityTuple[];
+    },
+  ): Buffer {
+    return edSign(
+      null,
+      buildErasureCanonical({
+        organizationId: args.organizationId,
+        contactId: args.contactId,
+        actorUserId: args.actorUserId,
+        reasonCode: args.reasonCode,
+        requestRef: args.requestRef,
+        signingKeyId: args.keyId,
+        suppressionVersion: ring!.currentVersion,
+        tuples: args.tuples,
+      }),
+      privateKeyFromSeed(seed),
+    );
+  }
+
+  async function callErase(
+    ctx: { organizationId: string; userId: string },
+    args: {
+      contactId: string;
+      reasonCode?: string;
+      requestRef?: string;
+      keyId?: string;
+      tuples: ErasureIdentityTuple[];
+      signature: Buffer;
+    },
+  ): Promise<{ outcome: string; counts?: unknown }> {
+    const { sql: dsql } = await import('drizzle-orm');
+    return withMember(webDb, ctx, async (tx) => {
+      const rows = await tx.execute<{ result: { outcome: string; counts?: unknown } }>(dsql`
+        select app.erase_contact(
+          ${args.contactId}::uuid, ${args.reasonCode ?? 'titular_request'},
+          ${args.requestRef ?? null}, ${args.keyId ?? 'test-k1'}, ${ring!.currentVersion},
+          ${JSON.stringify(args.tuples)}::jsonb,
+          ${'\\x' + args.signature.toString('hex')}::bytea, 20000) as result`);
+      return rows.rows[0]!.result;
+    });
+  }
+
+  it('chamada direta com assinatura válida apaga: Node assina, PostgreSQL verifica', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'direto@x.com',
+      externalId: 'CRM-1',
+    });
+    const tuples = await tuplesFor(ctx.organizationId, s.contactId);
+    const signature = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: s.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples,
+    });
+    const out = await callErase(ctx, { contactId: s.contactId, tuples, signature });
+    expect(out.outcome).toBe('erased');
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(0);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(2);
+    });
+  });
+
+  it('assinatura de outra chave é rejeitada (invalid_signature), sem efeitos', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'wrong@x.com' });
+    const tuples = await tuplesFor(ctx.organizationId, s.contactId);
+    const signature = signTuples(randomBytes(32), {
+      organizationId: ctx.organizationId,
+      contactId: s.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples,
+    });
+    await expect(callErase(ctx, { contactId: s.contactId, tuples, signature })).rejects.toSatisfy(
+      (e: unknown) => errText(e).includes('invalid_signature'),
+    );
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+    });
+  });
+
+  it('adulterar o HMAC de uma tupla invalida a assinatura', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'tamper@x.com' });
+    const tuples = await tuplesFor(ctx.organizationId, s.contactId);
+    const signature = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: s.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples,
+    });
+    const forged = tuples.map((t) => ({ ...t, hmac: 'ff'.repeat(32) }));
+    await expect(
+      callErase(ctx, { contactId: s.contactId, tuples: forged, signature }),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('invalid_signature'));
+  });
+
+  it('tupla omitida ou extra: conjunto divergente retorna erasure_unstable, sem efeitos', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'omit@x.com',
+      whatsapp: '+5511911112222',
+    });
+    const tuples = await tuplesFor(ctx.organizationId, s.contactId);
+    const omitted = tuples.filter((t) => t.kind !== 'phone');
+    const sigOmit = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: s.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples: omitted,
+    });
+    const out = await callErase(ctx, {
+      contactId: s.contactId,
+      tuples: omitted,
+      signature: sigOmit,
+    });
+    expect(out.outcome).toBe('erasure_unstable');
+    const extra: ErasureIdentityTuple[] = [
+      ...tuples,
+      {
+        kind: 'email',
+        origin: '',
+        value: 'extra@x.com',
+        hmac: 'aa'.repeat(32),
+        allHmacs: ['aa'.repeat(32)],
+      },
+    ];
+    const sigExtra = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: s.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples: extra,
+    });
+    const out2 = await callErase(ctx, {
+      contactId: s.contactId,
+      tuples: extra,
+      signature: sigExtra,
+    });
+    expect(out2.outcome).toBe('erasure_unstable');
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+    });
+  });
+
+  it('troca de contato, motivo ou ator invalida a assinatura', async () => {
+    const { ctx } = await makeOrg();
+    const a = await seedPerson(ctx.organizationId, { ctx, email: 'swap-a@x.com' });
+    const b = await seedPerson(ctx.organizationId, { ctx, email: 'swap-b@x.com' });
+    const tuplesA = await tuplesFor(ctx.organizationId, a.contactId);
+    const sigA = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: a.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples: tuplesA,
+    });
+    // Assinado para A (canônico com o id de A), apresentado para B com as
+    // tuplas do próprio B: os conjuntos batem, mas a assinatura não cobre B.
+    const tuplesB = await tuplesFor(ctx.organizationId, b.contactId);
+    const sigForAWithB = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: a.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples: tuplesB,
+    });
+    await expect(
+      callErase(ctx, { contactId: b.contactId, tuples: tuplesB, signature: sigForAWithB }),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('invalid_signature'));
+    // Assinado com um motivo, chamado com outro.
+    await expect(
+      callErase(ctx, {
+        contactId: a.contactId,
+        reasonCode: 'legal_order',
+        tuples: tuplesA,
+        signature: sigA,
+      }),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('invalid_signature'));
+    // Assinado por um ator, executado por outro owner da mesma organização.
+    const other = await makeOrg();
+    const otherEmail = await withOrg(other.ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ email: string }>(
+        `select email from app.memberships where user_id = $1`,
+        [other.ctx.userId],
+      );
+      return rows[0]!.email;
+    });
+    await withOrg(ctx.organizationId, async (c) => {
+      await c.query(
+        `insert into app.memberships (organization_id, user_id, email, role, status)
+         values ($1, $2, $3, 'owner', 'active')`,
+        [ctx.organizationId, other.ctx.userId, otherEmail],
+      );
+    });
+    const ctxOther = { organizationId: ctx.organizationId, userId: other.ctx.userId };
+    await expect(
+      callErase(ctxOther, { contactId: a.contactId, tuples: tuplesA, signature: sigA }),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('invalid_signature'));
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(await count(c, `select count(*)::int n from app.contacts`, [])).toBe(2);
+    });
+  });
+
+  it('alteração de requestRef invalida a assinatura', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'ref@x.com' });
+    const tuples = await tuplesFor(ctx.organizationId, s.contactId);
+    const signature = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: s.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      requestRef: 'REQ-1',
+      keyId: 'test-k1',
+      tuples,
+    });
+    await expect(
+      callErase(ctx, { contactId: s.contactId, requestRef: 'REQ-2', tuples, signature }),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('invalid_signature'));
+    const out = await callErase(ctx, {
+      contactId: s.contactId,
+      requestRef: 'REQ-1',
+      tuples,
+      signature,
+    });
+    expect(out.outcome).toBe('erased');
+  });
+
+  it('rotação: chave anterior verifica na janela; aposentada é recusada', async () => {
+    const { ctx } = await makeOrg();
+    const seedA = randomBytes(32);
+    const seedB = randomBytes(32);
+    const mc = await migrator.connect();
+    const setKey = async (keyId: string, seed: Buffer, status: string) => {
+      await mc.query(
+        `insert into ops.erasure_signing_keys (key_id, public_key, status) values ($1, $2, $3)
+         on conflict (key_id) do update set public_key = excluded.public_key, status = excluded.status`,
+        [keyId, publicKeyFromSeed(seed), status],
+      );
+    };
+    try {
+      await mc.query(
+        `update ops.erasure_signing_keys set status = 'previous' where key_id = 'test-k1'`,
+      );
+      await setKey('rot-a', seedA, 'current');
+      const s1 = await seedPerson(ctx.organizationId, { ctx, email: 'rot1@x.com' });
+      const t1 = await tuplesFor(ctx.organizationId, s1.contactId);
+      const sig1 = signTuples(seedA, {
+        organizationId: ctx.organizationId,
+        contactId: s1.contactId,
+        actorUserId: ctx.userId,
+        reasonCode: 'titular_request',
+        keyId: 'rot-a',
+        tuples: t1,
+      });
+      expect(
+        (
+          await callErase(ctx, {
+            contactId: s1.contactId,
+            keyId: 'rot-a',
+            tuples: t1,
+            signature: sig1,
+          })
+        ).outcome,
+      ).toBe('erased');
+      // Rotação: A vira previous, B vira current — A ainda verifica.
+      await mc.query(
+        `update ops.erasure_signing_keys set status = 'previous' where key_id = 'rot-a'`,
+      );
+      await setKey('rot-b', seedB, 'current');
+      const s2 = await seedPerson(ctx.organizationId, { ctx, email: 'rot2@x.com' });
+      const t2 = await tuplesFor(ctx.organizationId, s2.contactId);
+      const sig2 = signTuples(seedA, {
+        organizationId: ctx.organizationId,
+        contactId: s2.contactId,
+        actorUserId: ctx.userId,
+        reasonCode: 'titular_request',
+        keyId: 'rot-a',
+        tuples: t2,
+      });
+      expect(
+        (
+          await callErase(ctx, {
+            contactId: s2.contactId,
+            keyId: 'rot-a',
+            tuples: t2,
+            signature: sig2,
+          })
+        ).outcome,
+      ).toBe('erased');
+      // Aposentada: nem a chave é encontrada.
+      await mc.query(
+        `update ops.erasure_signing_keys set status = 'retired', retired_at = now() where key_id = 'rot-a'`,
+      );
+      const s3 = await seedPerson(ctx.organizationId, { ctx, email: 'rot3@x.com' });
+      const t3 = await tuplesFor(ctx.organizationId, s3.contactId);
+      const sig3 = signTuples(seedA, {
+        organizationId: ctx.organizationId,
+        contactId: s3.contactId,
+        actorUserId: ctx.userId,
+        reasonCode: 'titular_request',
+        keyId: 'rot-a',
+        tuples: t3,
+      });
+      await expect(
+        callErase(ctx, { contactId: s3.contactId, keyId: 'rot-a', tuples: t3, signature: sig3 }),
+      ).rejects.toSatisfy((e: unknown) => errText(e).includes('signing_key_unavailable'));
+    } finally {
+      await mc.query(`delete from ops.erasure_signing_keys where key_id in ('rot-a', 'rot-b')`);
+      await mc.query(
+        `update ops.erasure_signing_keys set status = 'current' where key_id = 'test-k1'`,
+      );
+      mc.release();
+    }
+  });
+
+  it('replay da mesma requisição assinada não apaga um estado diferente', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'replay@x.com' });
+    const tuples = await tuplesFor(ctx.organizationId, s.contactId);
+    const signature = signTuples(TEST_SIGN_SEED, {
+      organizationId: ctx.organizationId,
+      contactId: s.contactId,
+      actorUserId: ctx.userId,
+      reasonCode: 'titular_request',
+      keyId: 'test-k1',
+      tuples,
+    });
+    expect((await callErase(ctx, { contactId: s.contactId, tuples, signature })).outcome).toBe(
+      'erased',
+    );
+    const replay = await callErase(ctx, { contactId: s.contactId, tuples, signature });
+    expect(replay.outcome).toBe('contact_not_found');
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(1);
+      expect(
+        await count(
+          c,
+          `select count(*)::int n from app.audit_log where action = 'contact.erased'`,
+          [],
+        ),
+      ).toBe(1);
+    });
+  });
+
+  it('SQL direto não executa operações parciais: DELETE/UPDATE da web são recusados', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'sql@x.com',
+      companyLessDeals: 1,
+    });
+    const { sql: dsql } = await import('drizzle-orm');
+    const attempts: [string, () => Promise<unknown>][] = [
+      [
+        'delete contacts',
+        () =>
+          withMember(webDb, ctx, (tx) =>
+            tx.execute(dsql`delete from app.contacts where id = ${s.contactId}`),
+          ),
+      ],
+      [
+        'delete import_rows',
+        () =>
+          withMember(webDb, ctx, (tx) =>
+            tx.execute(dsql`delete from app.import_rows where contact_id = ${s.contactId}`),
+          ),
+      ],
+      [
+        'delete deals',
+        () =>
+          withMember(webDb, ctx, (tx) =>
+            tx.execute(dsql`delete from app.deals where contact_id = ${s.contactId}`),
+          ),
+      ],
+      [
+        'update deals',
+        () =>
+          withMember(webDb, ctx, (tx) =>
+            tx.execute(dsql`update app.deals set title = null where contact_id = ${s.contactId}`),
+          ),
+      ],
+      [
+        'record audit fn',
+        () =>
+          withMember(webDb, ctx, (tx) =>
+            tx.execute(
+              dsql`select app.record_contact_erasure_audit(${s.contactId}::uuid, 'titular_request', null, '{}'::jsonb, 0)`,
+            ),
+          ),
+      ],
+    ];
+    for (const [name, fn] of attempts) {
+      await expect(fn(), name).rejects.toSatisfy((e: unknown) =>
+        errText(e).includes('permission denied'),
+      );
+    }
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+    });
+  });
+
+  it('falha ao gravar supressões reverte a operação inteira', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'supfail@x.com' });
+    const { Client } = await import('pg');
+    const mc = new Client({ connectionString: process.env['DATABASE_URL_MIGRATOR']! });
+    await mc.connect();
+    try {
+      await mc.query(`revoke insert on app.suppression_entries from retorna_migrator`);
+      await expect(
+        eraseContact(webDb, ctx, ring, { contactId: s.contactId, reasonCode: 'titular_request' }),
+      ).rejects.toThrow();
+    } finally {
+      await mc.query(`grant insert on app.suppression_entries to retorna_migrator`);
+      await mc.end();
+    }
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(
+        await count(
+          c,
+          `select count(*)::int n from app.audit_log where action = 'contact.erased'`,
+          [],
+        ),
+      ).toBe(0);
+    });
+  });
+
+  it('watchdog cancela a operação em andamento: rollback, locks livres e pool íntegro', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'heavy@x.com' });
+    // 2500 negócios sem empresa: a função passa um tempo real no laço de
+    // marcação (statements curtos — statement_timeout sozinho não a para;
+    // quem para é o watchdog).
+    await withOrg(ctx.organizationId, async (c) => {
+      await c.query(
+        `insert into app.deals (organization_id, contact_id, title, status, amount, currency)
+         select $1, $2, 'Avulso', 'open', 10, 'BRL' from generate_series(1, 2500)`,
+        [ctx.organizationId, s.contactId],
+      );
+    });
+    await expect(
+      eraseContact(
+        webDb,
+        ctx,
+        ring,
+        { contactId: s.contactId, reasonCode: 'titular_request' },
+        { totalDeadlineMsOverride: 120 },
+      ),
+    ).rejects.toBeInstanceOf(ErasureTimeoutError);
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(
+        await count(c, `select count(*)::int n from app.deals where anonymized_by_erasure`, []),
+      ).toBe(0);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+    });
+    // Pool e locks saudáveis: a mesma exclusão, sem o prazo curto, conclui.
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+  }, 60_000);
+
+  it('timeout após divergência NÃO inicia a segunda tentativa', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'gate@x.com' });
+    // Sequência do relógio injetado: início=0; checagens da 1ª tentativa
+    // pequenas; a checagem do portão (após o unstable) salta além do prazo.
+    const seqVals = [0, 10, 10, ERASURE_LIMITS.totalDeadlineMs + 1];
+    let calls = 0;
+    const fakeNow = () => seqVals[Math.min(calls++, seqVals.length - 1)]!;
+    await expect(
+      eraseContact(
+        webDb,
+        ctx,
+        ring,
+        { contactId: s.contactId, reasonCode: 'titular_request' },
+        {
+          monotonicNow: fakeNow,
+          afterPreRead: async (attempt) => {
+            if (attempt === 1) {
+              // Divergência roteirizada: novo canal após a pré-leitura.
+              await withOrg(ctx.organizationId, async (c) => {
+                await c.query(
+                  `insert into app.contact_channels (organization_id, contact_id, channel, value_normalized)
+                   values ($1, $2, 'email', 'novo@x.com')`,
+                  [ctx.organizationId, s.contactId],
+                );
+              });
+            }
+          },
+        },
+      ),
+    ).rejects.toBeInstanceOf(ErasureTimeoutError);
+    await withOrg(ctx.organizationId, async (c) => {
+      // A 2ª tentativa nunca rodou: o canal da divergência continua lá e
+      // nada foi apagado.
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(await count(c, `select count(*)::int n from app.contact_channels`, [])).toBe(2);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
     });
   });
 });

@@ -134,6 +134,13 @@
       "when": 1770000000018,
       "tag": "0018_etapa2_erasure_audit_function",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1770000000019,
+      "tag": "0019_etapa2_erasure_single_entry",
+      "breakpoints": true
     }
   ]
 }

@@ -244,11 +244,8 @@ describe('privilégios mínimos', () => {
     retorna_app: {
       data_sources: ['config', 'name', 'updated_at'],
       mapping_profiles: ['column_map', 'name', 'updated_at'],
-      // PR 2.7c-1 (0015 + 0017): desvínculo de negócio; a marca
-      // anonymized_by_erasure NÃO é gravável por UPDATE direto (função
-      // restrita mark_deal_anonymized_by_erasure).
-      deals: ['contact_id', 'loss_reason_raw', 'raw', 'title', 'updated_at'],
-      companies: ['name', 'name_normalized', 'updated_at'],
+      // PR 2.7c-1 (0019): a web NÃO atualiza deals/companies — desvínculo,
+      // sanitização e marca vivem dentro de app.erase_contact(...).
       // PR 2.5b (migration 0012): + as três colunas que a web grava na finalização.
       import_jobs: ['byte_size', 'file_sha256', 'row_count', 'status', 'updated_at'],
     },
@@ -290,10 +287,10 @@ describe('privilégios mínimos', () => {
       const p = q.rows[0]!;
       expect(p.sel, `${role} SELECT ${t}`).toBe(true);
       expect(p.ins, `${role} INSERT ${t}`).toBe(INSERT[role]!.includes(t));
-      // PR 2.7c-1 (migration 0015): DELETE só para a web, só em contacts e
-      // import_rows, sempre atrás da política owner/admin.
+      // PR 2.7c-1 (0019): NENHUM papel de aplicação tem DELETE — a exclusão
+      // D12 é executada pela função app.erase_contact(...) (dono: migrador).
       const DELETE: Record<string, readonly string[]> = {
-        retorna_app: ['contacts', 'deals', 'import_rows'],
+        retorna_app: [],
         retorna_worker: [],
       };
       expect(p.del, `${role} DELETE ${t}`).toBe(DELETE[role]!.includes(t));

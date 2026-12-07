@@ -52,8 +52,18 @@ export {
   ERASURE_LIMITS,
   ERASURE_REASON_CODES,
   ErasureError,
+  ErasureSigningError,
+  ErasureTimeoutError,
   eraseContact,
   type ErasureCounts,
   type ErasureOutcome,
   type ErasureReasonCode,
 } from './erasure';
+export {
+  buildErasureCanonical,
+  loadErasureSigner,
+  privateKeyFromSeed,
+  publicKeyFromSeed,
+  type ErasureIdentityTuple,
+  type ErasureSigner,
+} from './erasure-signing';

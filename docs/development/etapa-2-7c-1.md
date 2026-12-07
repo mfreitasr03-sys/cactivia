@@ -21,6 +21,10 @@ partes de arquivo dos jobs alcançados.
   `contacts`, `import_rows`, `deals` e `UPDATE` de colunas específicas em
   `deals` (desvínculo) e `companies` (nome — anonimização MEI) apenas para
   `retorna_app`. Nenhum privilégio novo em `audit_log`/`suppression_entries`.
+- **0019** — fronteira única D12 (arquitetura A2): tabela
+  `ops.erasure_signing_keys`, função `app.erase_contact(...)` como único
+  ponto de entrada, revogação das funções auxiliares e do DML direto
+  exclusivo de D12 para `retorna_app` — detalhada na seção própria abaixo.
 
 ## Serviço — `packages/core/src/policy/erasure.ts`
 
@@ -115,6 +119,57 @@ do teto de registros ≈ 6 s, bem abaixo do prazo total):
 - `maxAffectedRows = 20.000` — soma de canais, permissões, eventos,
   observações, referências, negócios e linhas de staging; acima disso,
   rollback integral e `erasure_requires_async` (nenhuma supressão parcial).
+
+## Fronteira única D12 — arquitetura A2 (migration 0019)
+
+As migrations 0017/0018 tornaram a marca e a auditoria transições
+restritas, mas as duas funções auxiliares continuavam executáveis por
+`retorna_app` e podiam ser combinadas fora do fluxo integral. A migration
+0019 fecha essa fronteira com um único ponto de entrada:
+
+- **`app.erase_contact(...)`** (SECURITY DEFINER, `search_path` fixo) é a
+  única operação D12 executável por `retorna_app`. Executa atomicamente:
+  identidade/membership, snapshot e locks ordenados (B2), releitura e
+  comparação, verificação de assinatura, completude das supressões,
+  pré-contagem D4, auditoria, sanitização/desvínculo de negócios, exclusão
+  de staging e do contato, e retorno tipado.
+- **Assinatura Ed25519 (A2)**: o servidor assina um canônico com prefixo
+  de comprimento (domínio `retorna/erasure/v1`) que vincula organização,
+  contato, ator, motivo, `requestRef`, chave de assinatura, versão HMAC e
+  todas as tuplas ordenadas `(tipo, origem, valor, HMAC atual, HMACs de
+  todas as versões)`. A chave privada existe **somente** no servidor
+  (`ERASURE_SIGNING_KEY_ID`/`ERASURE_SIGNING_PRIVATE_KEY`); o PostgreSQL
+  guarda apenas chaves públicas em `ops.erasure_signing_keys` (sem
+  nenhum grant para `retorna_app`/`retorna_worker`) e verifica com
+  `pgsodium.crypto_sign_verify_detached` (pgsodium 3.1.8). A custódia da
+  chave HMAC de supressão não muda.
+- **Rotação**: no máximo uma chave `current`; a anterior (`previous`)
+  continua verificando durante a janela de rotação; `retired` falha
+  fechado (`signing_key_unavailable`). Provisionamento:
+  `packages/db/scripts/generate-erasure-key.ts` (gera o par; a privada vai
+  para o cofre/env do servidor) e `provision-erasure-key.ts` (publica a
+  pública via canal do migrador).
+- **Revogações**: EXECUTE das funções auxiliares
+  (`record_contact_erasure_audit`, `mark_deal_anonymized_by_erasure`) e o
+  DML direto exclusivo de D12 (DELETE em contacts/import_rows/deals,
+  UPDATE das colunas de deals/companies da 0015) foram revogados de
+  `retorna_app`, com as políticas web correspondentes removidas. Grants
+  do worker e do migrador preservados.
+- **B2/watchdog no wrapper** (`eraseContact`): cada tentativa é uma
+  invocação independente de `withMember` chamando a função uma única vez;
+  no máximo 2 tentativas; `lock_timeout`/`statement_timeout` derivados do
+  orçamento restante (relógio monotônico, prazo total de 25 s). Um
+  watchdog com cliente de controle **reservado antes** da transação chama
+  `pg_cancel_backend(pid)` ao esgotar o orçamento; esgotamento e `57014`
+  são erros operacionais (`ErasureTimeoutError`), nunca desfechos
+  tipados; sem segunda tentativa após o esgotamento.
+- **pgsodium no bootstrap**: a extensão não é confiável e o migrador é
+  NOSUPERUSER, portanto `CREATE EXTENSION pgsodium` roda no
+  `db:bootstrap` (canal administrativo), e a migration 0019 apenas
+  verifica a presença e falha com instrução clara se ausente.
+- **CI**: o job de integração usa a imagem pinada
+  `supabase/postgres:17.6.1.178` (mesma família do ambiente Supabase de
+  produção, com pgsodium 3.1.8), substituindo o `postgres:17` vanilla.
 
 ## Pendências herdadas
 
