@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { MembershipError, TenantContextError } from '@retorna/db';
 import { TenancyError, type TenancyErrorCode } from '@retorna/core/tenancy';
+import { ImportError, type ImportErrorCode } from '@retorna/core/imports';
 import { getDb } from './db';
 import { getEnv } from './env';
 import { AuthError } from './auth/errors';
@@ -35,9 +36,26 @@ const TENANCY_STATUS: Record<TenancyErrorCode, number> = {
   concurrent_modification: 409,
 };
 
+const IMPORT_STATUS: Record<ImportErrorCode, number> = {
+  invalid_input: 400,
+  forbidden: 403,
+  job_not_found: 404,
+  invalid_state: 409,
+  part_conflict: 409,
+  concurrent_modification: 409,
+  part_too_large: 413,
+  file_too_large: 413,
+  invalid_file: 422,
+  declaration_version_not_approved: 422,
+};
+
 /** Converte erros em respostas sem detalhes internos nem dados pessoais. */
 export function toErrorResponse(e: unknown) {
   if (e instanceof HttpError) return json({ error: e.code }, e.status);
+  if (e instanceof ImportError) {
+    const retry = e.code === 'concurrent_modification' ? { retry: true } : {};
+    return json({ error: e.code, ...retry }, IMPORT_STATUS[e.code]);
+  }
   if (e instanceof AuthError)
     return json({ error: e.code }, e.code === 'unauthenticated' ? 401 : 403);
   // Não membro ou organização inexistente/suspensa: 404, sem revelar qual.

@@ -1,0 +1,59 @@
+import { PgBoss } from 'pg-boss';
+import { sql } from 'drizzle-orm';
+import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
+import type { ImportPublisher, ImportPublisherJob } from '@retorna/core/imports';
+import { getDb } from './db';
+import { getEnv } from './env';
+
+const globalForQueue = globalThis as unknown as { retornaBoss?: Promise<PgBoss> };
+
+/**
+ * Produtor pg-boss da web (PR 2.5b): só publica. Não cria esquema nem filas e
+ * não supervisiona — criação é do papel de migração, consumo é do worker.
+ * Padrão de opções do cliente de testes do worker (apps/worker/test/helpers).
+ */
+function startBoss(): Promise<PgBoss> {
+  const env = getEnv();
+  const boss = new PgBoss({
+    connectionString: env['DATABASE_URL_APP'],
+    application_name: 'retorna-web',
+    schema: PGBOSS_SCHEMA,
+    migrate: false,
+    createSchema: false,
+    supervise: false,
+    schedule: false,
+    registerInstance: false,
+  });
+  boss.on('error', () => undefined);
+  return boss.start().then(() => boss);
+}
+
+export function getImportPublisher(): ImportPublisher {
+  globalForQueue.retornaBoss ??= startBoss();
+  const bossPromise = globalForQueue.retornaBoss;
+  return {
+    async send(queueName, data, options) {
+      const boss = await bossPromise;
+      return boss.send(queueName, data, options);
+    },
+    async getJobById(id) {
+      // Leitura direta por PK (a web tem SELECT no esquema pgboss): enxerga a
+      // mensagem em qualquer fila, o que a validação de identidade exige.
+      const { rows } = await getDb().execute<ImportPublisherJob>(sql`
+        select id, name, state, data from pgboss.job where id = ${id}`);
+      return rows[0];
+    },
+  };
+}
+
+/** Somente para testes: encerra o produtor e limpa o singleton. */
+export async function stopImportPublisher(): Promise<void> {
+  const pending = globalForQueue.retornaBoss;
+  globalForQueue.retornaBoss = undefined;
+  if (pending) {
+    const boss = await pending.catch(() => undefined);
+    await boss?.stop({ graceful: true, close: true, timeout: 10_000 }).catch(() => undefined);
+  }
+}
+
+export { QUEUES };
