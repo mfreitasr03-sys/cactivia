@@ -1,8 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { withMember, type Database } from '@retorna/db';
-import { ImportError } from './errors.js';
-import type { ImportJobStats } from './consolidate.js';
-import type { MemberCtx } from './service.js';
+import { ImportError } from './errors';
+import type { ImportJobStats } from './consolidate';
+import type { MemberCtx } from './service';
 
 /**
  * Diagnóstico A10 da importação (PR 2.6b). Somente leitura sobre o que a
@@ -75,7 +75,10 @@ export async function getImportDiagnostics(
        group by 1, 2
        order by 3 desc, 1 asc`);
 
-    const stats = job.stats;
+    // Jobs sem desfecho têm stats vazio ({}), não um ImportJobStats: só há
+    // estatísticas quando totalRows foi persistido pela consolidação/falha.
+    const envelope = job.stats && typeof job.stats.totalRows === 'number' ? job.stats : null;
+    const stats = envelope;
     return {
       jobId,
       kind: job.kind,
@@ -100,9 +103,9 @@ export async function getImportDiagnostics(
             permissions: stats.permissions,
           }
         : null,
-      failureStage: stats?.failure_stage ?? null,
-      limitations: stats?.limitations ?? [],
-      detailPurged: Boolean(stats?.purged),
+      failureStage: envelope?.failure_stage ?? null,
+      limitations: envelope?.limitations ?? [],
+      detailPurged: Boolean(envelope?.purged),
       issues: issueRows.map((r) => ({ code: r.code, field: r.field, count: r.n })),
     };
   });
