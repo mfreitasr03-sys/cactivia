@@ -139,6 +139,15 @@ async function recordPendingPurgeAudits(db: Database, organizationId: string): P
   let recorded = 0;
   for (const job of marked) {
     const done = await withTenant(db, organizationId, async (tx) => {
+      // Trava da linha do job: duas execuções concorrentes do passo 2 se
+      // serializam aqui — quem chega depois enxerga o evento já gravado e
+      // não duplica (a coluna selecionada é uma das que o worker pode
+      // atualizar, requisito do FOR UPDATE com grants por coluna).
+      const locked = rowsOf<{ stats: unknown }>(
+        await tx.execute(sql`
+          select stats from app.import_jobs where id = ${job.id} for update`),
+      );
+      if (locked.length === 0) return false;
       const existing = rowsOf<{ n: number }>(
         await tx.execute(sql`
           select count(*)::int as n from app.audit_log

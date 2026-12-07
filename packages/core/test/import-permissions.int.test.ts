@@ -141,23 +141,26 @@ async function makeJob(org: Org, csv: string): Promise<string> {
 async function attest(
   org: Org,
   jobId: string,
-  overrides: { channels?: string; rowScope?: unknown } = {},
-): Promise<void> {
+  overrides: { channels?: string; rowScope?: unknown; minutesAgo?: number } = {},
+): Promise<string> {
   const sha = await inOrg(org.orgId, async (q) => {
     const r = await q(`select file_sha256 from app.import_jobs where id = $1`, [jobId]);
     return (r.rows[0] as { file_sha256: string }).file_sha256;
   });
-  await inPool(
+  const minutesAgo = overrides.minutesAgo ?? 0;
+  const id = await inPool(
     appPool,
     org.orgId,
     async (q) => {
-      await q(
+      const r = await q(
         `insert into app.permission_attestations
            (organization_id, import_job_id, file_sha256, row_scope, channels, purpose,
             legal_basis, source_description, evidence_refs, declaration_text_version,
-            declaration_text_sha256, attested_by, attester_role, reauthenticated_at)
+            declaration_text_sha256, attested_by, attester_role, reauthenticated_at, attested_at)
          values ($1, $2, $3, $4::jsonb, $5, 'commercial_reactivation', 'legitimate_interest',
-                 'Base propria de clientes', '["crm-export"]'::jsonb, 'v1', $6, $7, 'owner', now())`,
+                 'Base propria de clientes', '["crm-export"]'::jsonb, 'v1', $6, $7, 'owner',
+                 now() - make_interval(mins => $8), now() - make_interval(mins => $8))
+         returning id`,
         [
           org.orgId,
           jobId,
@@ -166,11 +169,14 @@ async function attest(
           overrides.channels ?? '{whatsapp}',
           'a'.repeat(64),
           org.userId,
+          minutesAgo,
         ],
       );
+      return (r.rows[0] as { id: string }).id;
     },
     org.userId,
   );
+  return id;
 }
 
 const EVIDENCE_ROW =
@@ -361,6 +367,30 @@ describe('PR 2.5d — permissões na consolidação', () => {
       expect(out2.stats.permissions.alreadyReflected).toBe(2);
     }
     expect(await countWhere(org.orgId, `app.communication_permissions`)).toBe(2);
+  });
+
+  it('atestados sobrepostos: o mais antigo prevalece deterministicamente', async () => {
+    const org = await newOrg();
+    const jobId = await makeJob(org, `${HEADER}\n${NO_EVIDENCE_ROW}\n`);
+    // Mais antigo: canal phone. Mais novo: canal email. Ambos cobrem tudo.
+    const olderId = await attest(org, jobId, { channels: '{phone}', minutesAgo: 5 });
+    const newerId = await attest(org, jobId, { channels: '{email}', minutesAgo: 0 });
+    expect(newerId).not.toBe(olderId);
+    const outcome = await processImport(workerDb, {
+      importJobId: jobId,
+      organizationId: org.orgId,
+    });
+    expect(outcome.status).toBe('completed');
+    const perms = await inOrg(org.orgId, async (q) => {
+      const r = await q(
+        `select channel, attestation_id from app.communication_permissions order by channel`,
+      );
+      return r.rows;
+    });
+    // Só o canal do atestado mais antigo, vinculado a ele.
+    expect(perms).toHaveLength(1);
+    expect(perms[0]!.channel).toBe('phone');
+    expect(perms[0]!.attestation_id).toBe(olderId);
   });
 
   it('organização divergente não processa nem concede', async () => {

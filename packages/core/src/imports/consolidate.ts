@@ -890,7 +890,8 @@ export async function processImport(
       }>(
         await tx.execute(sql`
             select id, row_scope, channels, purpose, legal_basis, attested_at
-            from app.permission_attestations where import_job_id = ${importJobId}`),
+            from app.permission_attestations where import_job_id = ${importJobId}
+            order by attested_at, id`),
       ).map((a) => ({
         id: a.id,
         channels: a.channels,

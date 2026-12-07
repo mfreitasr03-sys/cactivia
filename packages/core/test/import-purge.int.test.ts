@@ -251,6 +251,26 @@ describe('PR 2.5d — expurgo administrativo de partes e staging', () => {
     ).toBe(1);
   });
 
+  it('duas execuções concorrentes registram um único evento de auditoria', async () => {
+    const org = await newOrg();
+    const jobId = await completedJob(org);
+    await ageJob(org.orgId, jobId, 31);
+    // Marcador criado sem auditoria; o passo 2 roda em paralelo nas duas.
+    await purgeExpiredImportData(migratorDb, org.orgId);
+    const [r1, r2] = await Promise.all([
+      purgeExpiredImportData(migratorDb, org.orgId, { auditDb: workerDb }),
+      purgeExpiredImportData(migratorDb, org.orgId, { auditDb: workerDb }),
+    ]);
+    expect(r1.auditsRecorded + r2.auditsRecorded).toBe(1);
+    expect(
+      await count(
+        org.orgId,
+        `app.audit_log where action = 'import.data_purged' and entity_id = $1`,
+        [jobId],
+      ),
+    ).toBe(1);
+  });
+
   it('job dentro do prazo é preservado integralmente', async () => {
     const org = await newOrg();
     const jobId = await completedJob(org);
