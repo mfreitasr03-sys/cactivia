@@ -16,6 +16,17 @@ import { urls } from './env';
 
 const webDb = createDatabase(urls.app, 'test-core-erasure-web');
 const workerDb = createDatabase(process.env['DATABASE_URL_WORKER']!, 'test-core-erasure-worker');
+
+/** Texto completo do erro, desembrulhando a cadeia de causas do drizzle. */
+function errText(e: unknown): string {
+  const parts: string[] = [];
+  let cur: unknown = e;
+  while (cur instanceof Error) {
+    parts.push(cur.message);
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return parts.join(' | ');
+}
 const migrator = new pg.Pool({ connectionString: urls.migrator });
 
 const K1 = Buffer.alloc(32, 41).toString('base64');
@@ -639,12 +650,15 @@ describe('eraseContact (PR 2.7c-1)', () => {
     // Operator não tem política de UPDATE em deals: a linha nem é visível
     // para escrita — 0 linhas afetadas, marca intacta.
     const { sql } = await import('drizzle-orm');
-    const r = await withMember(webDb, op.ctx, async (tx) =>
-      tx.execute<{ id: string }>(sql`
-        update app.deals set anonymized_by_erasure = true, contact_id = null
-         where contact_id = ${s.contactId} returning id`),
-    );
-    expect(r.rows).toHaveLength(0);
+    // Desde a migration 0017, a web não tem grant da coluna: o UPDATE direto
+    // é recusado para qualquer papel web, inclusive owner/admin.
+    await expect(
+      withMember(webDb, op.ctx, async (tx) =>
+        tx.execute<{ id: string }>(sql`
+          update app.deals set anonymized_by_erasure = true, contact_id = null
+           where contact_id = ${s.contactId} returning id`),
+      ),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('permission denied'));
     // E a web não tem INSERT em deals: marcar na criação é impossível.
     await expect(
       withMember(webDb, op.ctx, async (tx) =>
@@ -677,6 +691,110 @@ describe('eraseContact (PR 2.7c-1)', () => {
     expect(detail.deals.total).toBe(2); // só os negócios do outro contato
     const list = await listContacts(webDb, ctx, { page: 1, pageSize: 10 });
     expect(list.total).toBe(1);
+  });
+
+  it('marca protegida pelo banco: UPDATE direto é recusado para web (owner/operator) e worker', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'prot@x.com',
+      companyLessDeals: 1,
+    });
+    const { sql } = await import('drizzle-orm');
+    // Owner via papel web: sem grant da coluna, o UPDATE direto é recusado.
+    await expect(
+      withMember(webDb, ctx, async (tx) =>
+        tx.execute(sql`
+          update app.deals set anonymized_by_erasure = true, contact_id = null
+           where contact_id = ${s.contactId}`),
+      ),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('permission denied'));
+    // Worker: idem, com cliente dedicado no papel real.
+    const { Client } = await import('pg');
+    const wc = new Client({ connectionString: process.env['DATABASE_URL_WORKER']! });
+    await wc.connect();
+    try {
+      await wc.query('begin');
+      await wc.query(`select set_config('app.organization_id', $1, true)`, [ctx.organizationId]);
+      await expect(
+        wc.query(
+          `update app.deals set anonymized_by_erasure = true, contact_id = null where contact_id = $1`,
+          [s.contactId],
+        ),
+      ).rejects.toSatisfy((e: unknown) => errText(e).includes('permission denied'));
+      await wc.query('rollback');
+    } finally {
+      await wc.end();
+    }
+    await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query(`select anonymized_by_erasure from app.deals`);
+      expect(rows.every((d) => d.anonymized_by_erasure === false)).toBe(true);
+    });
+  });
+
+  it('função restrita: sem auditoria na transação, a marca é recusada (erasure_audit_missing)', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'fn@x.com', companyLessDeals: 1 });
+    const { sql } = await import('drizzle-orm');
+    const dealId = await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(`select id from app.deals limit 1`);
+      return rows[0]!.id;
+    });
+    // Owner autenticado, negócio elegível — mas nenhum contact.erased nesta
+    // transação: a função recusa.
+    await expect(
+      withMember(webDb, ctx, async (tx) =>
+        tx.execute(sql`select app.mark_deal_anonymized_by_erasure(${dealId}::uuid)`),
+      ),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('erasure_audit_missing'));
+    void s;
+  });
+
+  it('função restrita: usuário sem membership owner/admin não executa (erasure_forbidden)', async () => {
+    const op = await makeOrg('operator');
+    const s = await seedPerson(op.ctx.organizationId, {
+      ctx: op.ctx,
+      email: 'fn2@x.com',
+      companyLessDeals: 1,
+    });
+    const { sql } = await import('drizzle-orm');
+    const dealId = await withOrg(op.ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(`select id from app.deals limit 1`);
+      return rows[0]!.id;
+    });
+    await expect(
+      withMember(webDb, op.ctx, async (tx) =>
+        tx.execute(sql`select app.mark_deal_anonymized_by_erasure(${dealId}::uuid)`),
+      ),
+    ).rejects.toSatisfy((e: unknown) => errText(e).includes('erasure_forbidden'));
+    void s;
+  });
+
+  it('falha na auditoria reverte marca, sanitização, supressões e exclusão', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx.organizationId, { ctx, email: 'rb@x.com', companyLessDeals: 1 });
+    // Sabotagem controlada: sem INSERT em audit_log, recordAudit falha e a
+    // transação inteira da exclusão deve reverter.
+    const { Client } = await import('pg');
+    const mc = new Client({ connectionString: process.env['DATABASE_URL_MIGRATOR']! });
+    await mc.connect();
+    try {
+      await mc.query(`revoke insert on app.audit_log from retorna_app`);
+      await expect(
+        eraseContact(webDb, ctx, ring, { contactId: s.contactId, reasonCode: 'titular_request' }),
+      ).rejects.toThrow();
+    } finally {
+      await mc.query(`grant insert on app.audit_log to retorna_app`);
+      await mc.end();
+    }
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(1);
+      expect(await count(c, `select count(*)::int n from app.suppression_entries`, [])).toBe(0);
+      const { rows } = await c.query(`select anonymized_by_erasure, title from app.deals`);
+      expect(rows[0]).toMatchObject({ anonymized_by_erasure: false, title: 'Avulso' });
+    });
   });
 
   it('sem keyring, falha fechada antes de tocar em qualquer dado', async () => {

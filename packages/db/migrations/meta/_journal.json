@@ -120,6 +120,13 @@
       "when": 1796649809764,
       "tag": "0016_etapa2_deals_anonymized_mark",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1770000000017,
+      "tag": "0017_etapa2_erasure_mark_function",
+      "breakpoints": true
     }
   ]
 }

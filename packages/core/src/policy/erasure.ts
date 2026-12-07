@@ -242,6 +242,7 @@ export async function eraseContact(
           observations: number;
           deals: number;
           dealsAnonymized: number;
+          orphanDealIds: string[];
           staging: number;
         }>(sql`
           select
@@ -252,6 +253,7 @@ export async function eraseContact(
             (select count(*)::int from app.field_observations where contact_id = ${input.contactId}) as observations,
             (select count(*)::int from app.deals where contact_id = ${input.contactId} and company_id is not null) as deals,
             (select count(*)::int from app.deals where contact_id = ${input.contactId} and company_id is null) as "dealsAnonymized",
+        (select coalesce(array_agg(id), '{}'::uuid[]) from app.deals where contact_id = ${input.contactId} and company_id is null) as "orphanDealIds",
             (select count(*)::int from app.import_rows
               where contact_id = ${input.contactId}
                  or (normalized is not null and (${stagingCond}))) as staging`);
@@ -292,11 +294,29 @@ export async function eraseContact(
         );
         checkDeadline();
 
-        // 2) Negócios: desvínculo + expurgo de conteúdo pessoal (D-2).
-        // Com empresa: preservado e sanitizado. Sem empresa: preservado
-        // como histórico anonimizado, com a marca técnica D12 — o CHECK
-        // deals_owner só admite negócio sem contato e sem empresa com a
-        // marca, e a marca só é gravável pela política owner/admin.
+        // 2) Auditoria estruturada, sem PII, na mesma transação — ANTES dos
+        // negócios: a função restrita de marcação (migration 0017) exige o
+        // evento contact.erased já gravado nesta transação, pelo mesmo ator.
+        // Se qualquer passo posterior falhar, tudo reverte junto.
+        await recordAudit(tx, {
+          organizationId: ctx.organizationId,
+          actor: { type: 'user', id: ctx.userId },
+          action: 'contact.erased',
+          entityType: 'contact',
+          entityId: input.contactId,
+          metadata: {
+            reasonCode: input.reasonCode,
+            ...(input.requestRef ? { requestRef: input.requestRef } : {}),
+            counts,
+            suppressionsEnsured: ensured,
+          },
+        });
+
+        // 3) Negócios: desvínculo + expurgo de conteúdo pessoal (D-2).
+        // Com empresa: preservado e sanitizado por UPDATE direto (colunas
+        // concedidas). Sem empresa: preservado como histórico anonimizado
+        // EXCLUSIVAMENTE pela função restrita do banco — a web não tem
+        // grant de UPDATE sobre anonymized_by_erasure.
         if (c.deals > 0) {
           await tx.execute(sql`
             update app.deals
@@ -304,18 +324,11 @@ export async function eraseContact(
                    raw = '{}'::jsonb, updated_at = now()
              where contact_id = ${input.contactId} and company_id is not null`);
         }
-        if (c.dealsAnonymized > 0) {
-          await tx.execute(sql`
-            update app.deals
-               set contact_id = null, title = null, loss_reason_raw = null,
-                   raw = '{}'::jsonb, anonymized_by_erasure = true, updated_at = now()
-             where contact_id = ${input.contactId} and company_id is null`);
+        for (const dealId of c.orphanDealIds) {
+          await tx.execute(sql`select app.mark_deal_anonymized_by_erasure(${dealId}::uuid)`);
         }
 
-        // Companies NÃO é alterado: identificar MEI por coincidência de
-        // nome não é evidência suficiente — J-1 segue pendente (jurídico).
-
-        // 3) Staging da pessoa: vinculado e órfão por identidade.
+        // 4) Staging da pessoa: vinculado e órfão por identidade.
         let filesPending = 0;
         if (c.staging > 0) {
           const del = await tx.execute<{ importJobId: string }>(sql`
@@ -335,25 +348,10 @@ export async function eraseContact(
           }
         }
 
-        // 4) Contato: cascatas removem canais, permissões, eventos,
+        // 5) Contato: cascatas removem canais, permissões, eventos,
         // observações e referências externas.
         await tx.execute(sql`delete from app.contacts where id = ${input.contactId}`);
         checkDeadline();
-
-        // 5) Auditoria estruturada, sem PII, na mesma transação.
-        await recordAudit(tx, {
-          organizationId: ctx.organizationId,
-          actor: { type: 'user', id: ctx.userId },
-          action: 'contact.erased',
-          entityType: 'contact',
-          entityId: input.contactId,
-          metadata: {
-            reasonCode: input.reasonCode,
-            ...(input.requestRef ? { requestRef: input.requestRef } : {}),
-            counts,
-            suppressionsEnsured: ensured,
-          },
-        });
 
         return {
           status: 'erased' as const,

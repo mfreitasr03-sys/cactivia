@@ -244,15 +244,10 @@ describe('privilégios mínimos', () => {
     retorna_app: {
       data_sources: ['config', 'name', 'updated_at'],
       mapping_profiles: ['column_map', 'name', 'updated_at'],
-      // PR 2.7c-1 (migration 0015): desvínculo de negócio e anonimização MEI.
-      deals: [
-        'anonymized_by_erasure',
-        'contact_id',
-        'loss_reason_raw',
-        'raw',
-        'title',
-        'updated_at',
-      ],
+      // PR 2.7c-1 (0015 + 0017): desvínculo de negócio; a marca
+      // anonymized_by_erasure NÃO é gravável por UPDATE direto (função
+      // restrita mark_deal_anonymized_by_erasure).
+      deals: ['contact_id', 'loss_reason_raw', 'raw', 'title', 'updated_at'],
       companies: ['name', 'name_normalized', 'updated_at'],
       // PR 2.5b (migration 0012): + as três colunas que a web grava na finalização.
       import_jobs: ['byte_size', 'file_sha256', 'row_count', 'status', 'updated_at'],
@@ -263,7 +258,23 @@ describe('privilégios mínimos', () => {
       companies: [ALL],
       contacts: [ALL],
       contact_channels: [ALL],
-      deals: [ALL],
+      // PR 2.7c-1 (0017): worker sem a coluna da marca D12.
+      deals: [
+        'amount',
+        'closed_at',
+        'company_id',
+        'contact_id',
+        'currency',
+        'loss_reason_code',
+        'loss_reason_raw',
+        'opened_at',
+        'product_names',
+        'raw',
+        'stage',
+        'status',
+        'title',
+        'updated_at',
+      ],
     },
   };
 

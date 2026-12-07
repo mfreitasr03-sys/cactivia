@@ -56,6 +56,20 @@ implica contato já removido. A marca só é gravável pela web sob a política
 `deals_update_web` (owner/admin, migration 0015) com grant de coluna
 específico (0016); a web não tem INSERT em `deals`, e nenhum outro fluxo a
 define. Contagem `dealsAnonymized` no limite D4, sem dupla contagem.
+**Proteção da marca (migration 0017, validação final)**: o diagnóstico em
+PostgreSQL real mostrou que owner/admin (papel web) e worker conseguiam
+marcar diretamente, sem sanitização e sem auditoria. Correção: a web perde
+o grant de UPDATE da coluna e o worker perde o UPDATE amplo de `deals`
+(recebe só as colunas da consolidação); a transição passa a ser
+exclusivamente a função `app.mark_deal_anonymized_by_erasure(uuid)`
+(SECURITY DEFINER, search_path fixo, EXECUTE só para `retorna_app`), que
+valida membership ativa owner/admin na organização do negócio (âncora
+`app.current_user_id()`, a mesma de todas as políticas RLS), exige negócio
+sem empresa ainda vinculado e exige o evento `contact.erased` do contato
+já gravado **na mesma transação** pelo mesmo ator — sem auditoria, sem
+marca. A sanitização é executada pela própria função. Por isso o
+`eraseContact` grava a auditoria antes do passo de negócios; qualquer
+falha posterior reverte tudo junto.
 Consumidores inspecionados: consolidação (cria negócios sempre com
 contato/empresa), detalhe de contato (consulta por `contact_id` — o
 histórico anonimizado simplesmente não aparece sob contato algum) e a tela
