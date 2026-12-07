@@ -270,9 +270,10 @@ describe('listagem de importações (PR 2.6a)', () => {
     const listB = await call(list(req('GET', `/x`, b.owner), params({ orgId: b.org })));
     expect((listB.body.jobs as { jobId: string }[]).map((j) => j.jobId)).toEqual([b1]);
 
-    // Quem não é membro da organização não lista nada dela.
+    // Quem não é membro da organização não lista nada dela (404, sem revelar
+    // a existência da organização — mesma convenção do status por job).
     const cross = await call(list(req('GET', `/x`, b.owner), params({ orgId: a.org })));
-    expect(cross.status).toBe(403);
+    expect(cross.status).toBe(404);
 
     const anon = await call(list(req('GET', `/x`, null), params({ orgId: a.org })));
     expect(anon.status).toBe(401);
