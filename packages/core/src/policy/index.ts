@@ -16,15 +16,19 @@ export {
   findActiveSuppressions,
   releaseSuppressionBlock,
   resolveActiveSuppressions,
+  ensureErasureSuppressions,
   revokePermissionWithSuppression,
   type CreateBlockInput,
+  type ErasureIdentities,
   type SuppressionEntry,
 } from './suppression';
 export {
   hmacEquals,
   normalizeSuppressionValue,
   suppressionHmac,
+  suppressionHmacExternalRef,
   suppressionHmacsAllVersions,
+  suppressionHmacsExternalRefAllVersions,
   valueKindForChannel,
   type SuppressionValueKind,
 } from './suppression-hmac';
@@ -44,3 +48,12 @@ export {
   type PermissionTail,
   type StableRead,
 } from './eligibility';
+export {
+  ERASURE_LIMITS,
+  ERASURE_REASON_CODES,
+  ErasureError,
+  eraseContact,
+  type ErasureCounts,
+  type ErasureOutcome,
+  type ErasureReasonCode,
+} from './erasure';

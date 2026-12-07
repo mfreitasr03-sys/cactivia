@@ -244,6 +244,9 @@ describe('privilégios mínimos', () => {
     retorna_app: {
       data_sources: ['config', 'name', 'updated_at'],
       mapping_profiles: ['column_map', 'name', 'updated_at'],
+      // PR 2.7c-1 (migration 0015): desvínculo de negócio e anonimização MEI.
+      deals: ['contact_id', 'loss_reason_raw', 'raw', 'title', 'updated_at'],
+      companies: ['name', 'name_normalized', 'updated_at'],
       // PR 2.5b (migration 0012): + as três colunas que a web grava na finalização.
       import_jobs: ['byte_size', 'file_sha256', 'row_count', 'status', 'updated_at'],
     },
@@ -269,7 +272,13 @@ describe('privilégios mínimos', () => {
       const p = q.rows[0]!;
       expect(p.sel, `${role} SELECT ${t}`).toBe(true);
       expect(p.ins, `${role} INSERT ${t}`).toBe(INSERT[role]!.includes(t));
-      expect(p.del, `${role} DELETE ${t}`).toBe(false);
+      // PR 2.7c-1 (migration 0015): DELETE só para a web, só em contacts e
+      // import_rows, sempre atrás da política owner/admin.
+      const DELETE: Record<string, readonly string[]> = {
+        retorna_app: ['contacts', 'deals', 'import_rows'],
+        retorna_worker: [],
+      };
+      expect(p.del, `${role} DELETE ${t}`).toBe(DELETE[role]!.includes(t));
       expect(p.trunc, `${role} TRUNCATE ${t}`).toBe(false);
 
       const cols = await migrator.query<{ column_name: string; upd: boolean }>(

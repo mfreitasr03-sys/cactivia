@@ -1,0 +1,4 @@
+ALTER TABLE "app"."suppression_entries" DROP CONSTRAINT "suppression_entries_value_kind";--> statement-breakpoint
+ALTER TABLE "app"."suppression_entries" DROP CONSTRAINT "suppression_entries_kind_channel";--> statement-breakpoint
+ALTER TABLE "app"."suppression_entries" ADD CONSTRAINT "suppression_entries_value_kind" CHECK ("app"."suppression_entries"."value_kind" in ('email', 'phone', 'external_ref'));--> statement-breakpoint
+ALTER TABLE "app"."suppression_entries" ADD CONSTRAINT "suppression_entries_kind_channel" CHECK (("app"."suppression_entries"."value_kind" = 'external_ref' and "app"."suppression_entries"."channel" = 'all') or ("app"."suppression_entries"."value_kind" <> 'external_ref' and ("app"."suppression_entries"."channel" = 'all' or ("app"."suppression_entries"."channel" = 'email') = ("app"."suppression_entries"."value_kind" = 'email'))));

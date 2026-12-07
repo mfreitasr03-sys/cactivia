@@ -7,7 +7,9 @@ import {
   normalizeSuppressionValue,
   requireKeyring,
   suppressionHmac,
+  suppressionHmacExternalRef,
   suppressionHmacsAllVersions,
+  suppressionHmacsExternalRefAllVersions,
   valueKindForChannel,
   SuppressionError,
   type SuppressionValueKind,
@@ -77,7 +79,15 @@ function assertBlockInput(input: CreateBlockInput): void {
   if (!(REASONS as readonly string[]).includes(input.reason)) {
     throw new SuppressionError('invalid_input');
   }
-  if (input.channel !== 'all' && (input.channel === 'email') !== (input.valueKind === 'email')) {
+  if (input.valueKind === 'external_ref') {
+    // Referência externa é identidade pré-canal: só existe com alcance total.
+    if (input.channel !== 'all' || input.purpose !== 'all') {
+      throw new SuppressionError('invalid_input');
+    }
+  } else if (
+    input.channel !== 'all' &&
+    (input.channel === 'email') !== (input.valueKind === 'email')
+  ) {
     throw new SuppressionError('invalid_input');
   }
   if ((input.channel === 'all' || input.purpose === 'all') && !input.scopeJustification?.trim()) {
@@ -161,6 +171,98 @@ async function insertEntry(
             ${args.source}, ${args.createdBy ?? null})
     returning id`);
   return rows[0]!.id;
+}
+
+export interface ErasureIdentities {
+  emails: string[];
+  phones: string[];
+  externalRefs: { dataSourceId: string; externalId: string }[];
+}
+
+/**
+ * Garante, DENTRO da transação do chamador, um block vigente de exclusão
+ * (reason='erasure', alcance all/all) para cada identificador informado
+ * (D12). Idempotente: identificador que já tem block vigente all/all não
+ * ganha outro. Retorna quantos identificadores ficaram protegidos.
+ * Nenhum valor em claro é persistido — só HMACs.
+ */
+export async function ensureErasureSuppressions(
+  tx: Tx,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  createdBy: string,
+  identities: ErasureIdentities,
+): Promise<number> {
+  const ring = requireKeyring(keyring);
+  let ensured = 0;
+  const ensureOne = async (
+    valueKind: SuppressionValueKind,
+    hmacsAll: Buffer[],
+    hmacCurrent: Buffer,
+  ): Promise<void> => {
+    const hexes = hmacsAll.map((h) => h.toString('hex'));
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      select e.id from app.suppression_entries e
+       where e.value_kind = ${valueKind}
+         and e.effect = 'block' and e.channel = 'all' and e.purpose = 'all'
+         and encode(e.value_hmac, 'hex') in (${sql.join(
+           hexes.map((h) => sql`${h}`),
+           sql`, `,
+         )})
+         and not exists (select 1 from app.suppression_entries s where s.supersedes_id = e.id)
+       limit 1`);
+    if (rows.length > 0) {
+      ensured++;
+      return;
+    }
+    await insertEntry(tx, {
+      organizationId,
+      valueKind,
+      hmac: hmacCurrent,
+      keyVersion: ring.currentVersion,
+      effect: 'block',
+      channel: 'all',
+      purpose: 'all',
+      reason: 'erasure',
+      source: 'contact_erasure',
+      scopeJustification: 'Exclusão de contato (D12): alcance total do identificador.',
+      createdBy,
+    });
+    ensured++;
+  };
+  for (const email of identities.emails) {
+    await ensureOne(
+      'email',
+      suppressionHmacsAllVersions(ring, organizationId, 'email', email).map((c) => c.hmac),
+      suppressionHmac(ring, organizationId, 'email', email, ring.currentVersion),
+    );
+  }
+  for (const phone of identities.phones) {
+    await ensureOne(
+      'phone',
+      suppressionHmacsAllVersions(ring, organizationId, 'phone', phone).map((c) => c.hmac),
+      suppressionHmac(ring, organizationId, 'phone', phone, ring.currentVersion),
+    );
+  }
+  for (const ref of identities.externalRefs) {
+    await ensureOne(
+      'external_ref',
+      suppressionHmacsExternalRefAllVersions(
+        ring,
+        organizationId,
+        ref.dataSourceId,
+        ref.externalId,
+      ),
+      suppressionHmacExternalRef(
+        ring,
+        organizationId,
+        ref.dataSourceId,
+        ref.externalId,
+        ring.currentVersion,
+      ),
+    );
+  }
+  return ensured;
 }
 
 /**

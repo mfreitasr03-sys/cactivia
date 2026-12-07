@@ -1004,10 +1004,15 @@ export const suppressionEntries = appSchema.table(
     check('suppression_entries_no_self', sql`${t.supersedesId} <> ${t.id}`),
     check('suppression_entries_channel', sql`${t.channel} in (${list(CHANNELS)}, 'all')`),
     check('suppression_entries_purpose', sql`${t.purpose} in (${list(PURPOSES)}, 'all')`),
-    check('suppression_entries_value_kind', sql`${t.valueKind} in ('email', 'phone')`),
+    check(
+      'suppression_entries_value_kind',
+      sql`${t.valueKind} in ('email', 'phone', 'external_ref')`,
+    ),
     check(
       'suppression_entries_kind_channel',
-      sql`${t.channel} = 'all' or (${t.channel} = 'email') = (${t.valueKind} = 'email')`,
+      // PR 2.7c-1 (D12/B1): external_ref é identidade pré-canal (só 'all');
+      // email/phone mantêm a compatibilidade original.
+      sql`(${t.valueKind} = 'external_ref' and ${t.channel} = 'all') or (${t.valueKind} <> 'external_ref' and (${t.channel} = 'all' or (${t.channel} = 'email') = (${t.valueKind} = 'email')))`,
     ),
     check('suppression_entries_hmac_len', sql`octet_length(${t.valueHmac}) = 32`),
     check('suppression_entries_key_version', sql`${t.keyVersion} ~ '^v[0-9]+$'`),
