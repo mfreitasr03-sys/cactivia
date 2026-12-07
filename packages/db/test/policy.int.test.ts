@@ -816,7 +816,7 @@ describe('imutabilidade e privilégios', () => {
   });
 
   it.each([
-    ['retorna_app', ['permission_attestations']],
+    ['retorna_app', ['permission_attestations', 'suppression_entries']],
     ['retorna_worker', ['communication_permissions', 'suppression_entries']],
   ] as const)('%s: matriz exata', async (role, inserts) => {
     for (const t of TABLES) {

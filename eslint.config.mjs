@@ -14,6 +14,7 @@ export const WITH_TENANT_ALLOWED = [
   'packages/core/src/imports/service.ts', // PR 2.5b: ensureImportEnqueued e o backfill de auditoria também rodam em contexto de sistema (ator system), sem usuário — desenho aprovado no §12.10
   'packages/core/src/imports/consolidate.ts', // PR 2.5c: consolidação roda no worker, em contexto de sistema (ator system); a organização do payload é só localizador e o job é recarregado sob RLS — desenho do §12.10
   'packages/core/src/imports/purge.ts', // PR 2.5d: expurgo administrativo (§12.13) roda com o papel de migração, em contexto de sistema por organização (ator system), nunca a partir de requisição de usuário
+  'packages/core/src/policy/suppression.ts', // PR 2.7a: fluxos de sistema de supressão/revogação (ator system, papel worker) operam por organização sem usuário; os fluxos de usuário do mesmo arquivo usam withMember
 ];
 
 export default tseslint.config(

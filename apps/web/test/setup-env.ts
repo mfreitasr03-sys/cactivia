@@ -8,6 +8,9 @@ export const TEST_ENV = {
   SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
   ORG_CREATION_ALLOWED_EMAILS: 'allowed@x.test',
   AUTH_REQUIRE_MFA_FOR_ADMINS: 'false',
+  // Keyring HMAC de TESTE (PR 2.7a): chave pública de teste, sem valor real.
+  SUPPRESSION_HMAC_KEYS: 'v1:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=',
+  SUPPRESSION_HMAC_CURRENT_VERSION: 'v1',
 };
 
 export function useTestEnv(overrides: Partial<Record<keyof typeof TEST_ENV, string>> = {}) {
