@@ -108,7 +108,7 @@ async function withOrgSql<T>(orgId: string, fn: (c: pg.PoolClient) => Promise<T>
   }
 }
 
-const EVIDENCE = 'marketing,consentimento,2026-01-10T10:00:00Z,https://exemplo.test/termo';
+const EVIDENCE = 'commercial_reactivation,consent,2026-01-10T10:00:00Z,https://exemplo.test/termo';
 
 afterAll(async () => {
   await Promise.allSettled([webDb.$client.end(), workerDb.$client.end(), migrator.end()]);
@@ -149,7 +149,7 @@ describe('contatos importados (PR 2.6c)', () => {
     expect(detail.fullName).toBe('Gabi');
     const emailPerm = detail.permissions.find((p) => p.channel === 'email');
     expect(emailPerm?.status).toBe('granted');
-    expect(emailPerm?.legalBasis).toBe('consentimento');
+    expect(emailPerm?.legalBasis).toBe('consent');
     expect(emailPerm?.capturedAt).toContain('2026-01-10');
     expect(detail.origins).toHaveLength(1);
     expect(detail.externalRefs.map((r) => r.externalId)).toContain('g1');
@@ -200,9 +200,10 @@ describe('contatos importados (PR 2.6c)', () => {
         const { rows } = await c.query<{ id: string }>(
           `insert into app.communication_permissions
              (organization_id, contact_channel_id, channel, purpose, legal_basis, status,
-              source, evidence, captured_at, expires_at, supersedes_id)
-           values ($1, $2, 'email', 'marketing', 'consentimento', $3, 'csv_import',
-                   '{}'::jsonb, '2026-01-10T10:00:00Z', $4, $5) returning id`,
+              source, evidence, captured_at, expires_at, supersedes_id, revocation_source)
+           values ($1, $2, 'email', 'commercial_reactivation', 'consent', $3, 'csv_import',
+                   '{"kind":"csv_row"}'::jsonb, '2026-01-10T10:00:00Z', $4, $5,
+                   case when $3 = 'revoked' then 'subscriber_request' end) returning id`,
           [orgId, channelId, status, extra.expiresAt ?? null, extra.supersedesId ?? null],
         );
         return rows[0]!.id;
