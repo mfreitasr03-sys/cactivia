@@ -31,6 +31,8 @@ export {
 export {
   ELIGIBILITY_RULES_VERSION,
   decideEligibility,
+  eligibilityFingerprint,
+  eligibilityFingerprintForOrg,
   evaluateContactEligibility,
   evaluateContactEligibilitySystem,
   getPermissionTail,

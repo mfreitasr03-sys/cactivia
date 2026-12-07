@@ -227,6 +227,49 @@ export async function readStableState<T>(
   return { stable: false };
 }
 
+/**
+ * Impressão digital do estado relevante para uma avaliação:
+ * - permissões: o maior `seq` da cadeia do (destino, finalidade) — cadeias
+ *   são monotônicas e só crescem por inserção;
+ * - supressões: a ASSINATURA das caudas aplicáveis (organização via RLS,
+ *   tipo de identificador, canal/finalidade com alcance 'all'), como a
+ *   lista ordenada dos ids das caudas. Entradas de supressão são
+ *   imutáveis (insert-only, sem UPDATE no modelo), logo a identidade da
+ *   cauda identifica seu conteúdo relevante (efeito, escopo, versão).
+ *   Inclusão, remoção e SUBSTITUIÇÃO de cauda — mesmo mantendo a mesma
+ *   contagem — alteram a assinatura (correção da revisão do PR #21: a
+ *   contagem sozinha não detectava substituição).
+ */
+export async function eligibilityFingerprint(
+  tx: Tx,
+  input: { contactChannelId: string; purpose: string; valueKind: string; channel: string },
+): Promise<string> {
+  const { rows } = await tx.execute<{ fp: string }>(sql`
+    select (
+      coalesce((select max(p.seq) from app.communication_permissions p
+                 where p.contact_channel_id = ${input.contactChannelId}
+                   and p.purpose = ${input.purpose}), 0)::text
+      || ':' ||
+      coalesce((select string_agg(e.id::text, ',' order by e.id)
+                  from app.suppression_entries e
+                 where e.value_kind = ${input.valueKind}
+                   and (e.channel = ${input.channel} or e.channel = 'all')
+                   and (e.purpose = ${input.purpose} or e.purpose = 'all')
+                   and not exists (select 1 from app.suppression_entries s
+                                    where s.supersedes_id = e.id)), '')
+    ) as fp`);
+  return rows[0]!.fp;
+}
+
+/** Impressão digital em contexto de sistema (worker/testes de estabilidade). */
+export async function eligibilityFingerprintForOrg(
+  db: Database,
+  organizationId: string,
+  input: { contactChannelId: string; purpose: string; valueKind: string; channel: string },
+): Promise<string> {
+  return withTenant(db, organizationId, (tx) => eligibilityFingerprint(tx, input));
+}
+
 async function evaluateInTx(
   tx: Tx,
   organizationId: string,
@@ -269,22 +312,13 @@ async function evaluateInTx(
   // de permissões do destino/finalidade + total de caudas de supressão do
   // mesmo tipo/escopo na organização). Se mudar entre o início e o fim da
   // leitura, o estado é relido uma vez e a decisão sai do estado recente.
-  const fingerprint = async (): Promise<string> => {
-    const { rows } = await tx.execute<{ fp: string }>(sql`
-      select (
-        coalesce((select max(p.seq) from app.communication_permissions p
-                   where p.contact_channel_id = ${input.contactChannelId}
-                     and p.purpose = ${input.purpose}), 0)::text
-        || ':' ||
-        (select count(*) from app.suppression_entries e
-          where e.value_kind = ${valueKindForChannel(channel.channel)}
-            and (e.channel = ${channel.channel} or e.channel = 'all')
-            and (e.purpose = ${input.purpose} or e.purpose = 'all')
-            and not exists (select 1 from app.suppression_entries s
-                             where s.supersedes_id = e.id))::text
-      ) as fp`);
-    return rows[0]!.fp;
-  };
+  const fingerprint = (): Promise<string> =>
+    eligibilityFingerprint(tx, {
+      contactChannelId: input.contactChannelId,
+      purpose: input.purpose,
+      valueKind: valueKindForChannel(channel.channel),
+      channel: channel.channel,
+    });
   const stable = await readStableState(
     () =>
       readEvalState(tx, organizationId, keyring, channel, input.purpose, input.contactChannelId),

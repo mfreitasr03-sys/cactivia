@@ -5,9 +5,12 @@ import { createDatabase } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
+  createSuppressionBlock,
   createSuppressionBlockSystem,
+  eligibilityFingerprintForOrg,
   evaluateContactEligibility,
   evaluateContactEligibilitySystem,
+  readStableState,
   releaseSuppressionBlock,
 } from '../src/policy';
 import { urls } from './env';
@@ -411,5 +414,88 @@ describe('evaluateContactEligibility — falha em contexto de membro', () => {
     );
     expect([d.result, d.reason]).toEqual(['unknown', 'evaluation_failed']);
     await badDb.$client.end().catch(() => null);
+  });
+});
+
+describe('eligibilityFingerprint — assinatura das caudas (correção PR #21)', () => {
+  it('substituição de cauda com a MESMA contagem altera o fingerprint; inclusão e remoção também', async () => {
+    const { ctx } = await makeOrg();
+    const chId = await seedChannel(ctx.organizationId, 'email', 'assinatura@x.com', granted);
+    const fpOf = () =>
+      eligibilityFingerprintForOrg(workerDb, ctx.organizationId, {
+        contactChannelId: chId,
+        purpose: P,
+        valueKind: 'email',
+        channel: 'email',
+      });
+
+    const fp0 = await fpOf();
+    expect(await fpOf()).toBe(fp0); // sem alteração: estável
+
+    const block = await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringBoth, {
+      valueKind: 'email',
+      value: 'assinatura@x.com',
+      channel: 'email',
+      purpose: P,
+      reason: 'opt_out',
+      source: 'manual',
+    });
+    const fp1 = await fpOf();
+    expect(fp1).not.toBe(fp0); // inclusão de cauda
+
+    // Substituição da cauda (revisão de escopo, caminho web de produção):
+    // a contagem de caudas aplicáveis permanece 1, mas a assinatura
+    // precisa mudar.
+    await createSuppressionBlock(webDb, ctx, ringBoth, {
+      valueKind: 'email',
+      value: 'assinatura@x.com',
+      channel: 'email',
+      purpose: P,
+      reason: 'complaint',
+      source: 'manual',
+      supersedesEntryId: block.entryId,
+      reviewJustification: 'revisão de escopo',
+    });
+    const fp2 = await fpOf();
+    expect(fp2).not.toBe(fp1);
+    expect(fp2.split(':')[1]!.split(',')).toHaveLength(1); // mesma contagem, outra identidade
+  });
+
+  it('mudança roteirizada durante a leitura é detectada; instabilidade dupla não produz estado', async () => {
+    const { ctx } = await makeOrg();
+    const chId = await seedChannel(ctx.organizationId, 'email', 'roteiro@x.com', granted);
+    const fp = () =>
+      eligibilityFingerprintForOrg(workerDb, ctx.organizationId, {
+        contactChannelId: chId,
+        purpose: P,
+        valueKind: 'email',
+        channel: 'email',
+      });
+    let mutations = 0;
+    const mutate = async () => {
+      mutations++;
+      await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringBoth, {
+        valueKind: 'email',
+        value: `mutacao-${mutations}@x.com`,
+        channel: 'email',
+        purpose: P,
+        reason: 'manual',
+        source: 'manual',
+      });
+    };
+    // Primeira leitura muda o estado (instável); a segunda, não (estável).
+    let calls = 0;
+    const stable = await readStableState(async () => {
+      calls++;
+      if (calls === 1) await mutate();
+      return calls;
+    }, fp);
+    expect(stable).toEqual({ stable: true, state: 2 });
+    // Toda leitura muda o estado: nenhuma é utilizável.
+    const unstable = await readStableState(async () => {
+      await mutate();
+      return 0;
+    }, fp);
+    expect(unstable).toEqual({ stable: false });
   });
 });
