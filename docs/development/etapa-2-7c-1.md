@@ -43,15 +43,23 @@ referência externa com HMAC de domínio próprio
 idempotente) → negócios → staging → exclusão do contato (cascatas) →
 auditoria `contact.erased` estruturada (sem texto livre, sem PII).
 
-Negócios (D-2): com empresa, desvínculo + `title`/`loss_reason_raw` nulos e
-`raw={}`; `dealsRemoved` entra no total de registros afetados do limite D4.
-**Sem empresa, o negócio é removido**: o CHECK `deals_owner` exige que todo
-negócio pertença a um contato ou a uma empresa — desvincular seria
-impossível; a contagem `dealsRemoved` registra o caso na auditoria.
-**Exceção pendente de decisão do produto**: aceitar essa remoção como
-exceção ao D-2 original ainda **não** foi autorizado; o comportamento está
-implementado e documentado, aguardando a decisão (alternativas e
-consequências no relatório do PR #22).
+Negócios (D-2, contrato final): com empresa, desvínculo + sanitização
+(`title`/`loss_reason_raw` nulos, `raw={}`), campos comerciais preservados.
+**Sem empresa, o negócio é preservado como histórico anonimizado**: mesmo
+desvínculo e sanitização, `company_id` permanece nulo e o registro recebe a
+marca técnica `anonymized_by_erasure` (booleano, sem PII). Integridade
+(migration 0016): o CHECK `deals_owner` passa a
+`(contact_id is not null or company_id is not null or anonymized_by_erasure)
+and (not anonymized_by_erasure or contact_id is null)` — negócio comum
+continua exigindo contato ou empresa; sem ambos, só com a marca; e a marca
+implica contato já removido. A marca só é gravável pela web sob a política
+`deals_update_web` (owner/admin, migration 0015) com grant de coluna
+específico (0016); a web não tem INSERT em `deals`, e nenhum outro fluxo a
+define. Contagem `dealsAnonymized` no limite D4, sem dupla contagem.
+Consumidores inspecionados: consolidação (cria negócios sempre com
+contato/empresa), detalhe de contato (consulta por `contact_id` — o
+histórico anonimizado simplesmente não aparece sob contato algum) e a tela
+de contato; nenhum assume `company_id` preenchido.
 **Companies nunca é alterado por este fluxo** (correção da revisão CTO):
 identificar MEI por coincidência de nome não é evidência suficiente; o
 destino de `companies.name`/`document` no caso MEI é a pendência **J-1**,
@@ -87,8 +95,8 @@ do teto de registros ≈ 6 s, bem abaixo do prazo total):
 
 - J-1 (jurídico/produto, NÃO resolvida): identificação de MEI/empresa
   individual e destino de `companies.name`/`document` nesses casos.
-- Exceção D-2 (`dealsRemoved`): remoção de negócios sem empresa aguarda
-  decisão do produto.
+- (Resolvido) Exceção D-2: negócios sem empresa preservados como histórico
+  anonimizado marcado — ver acima.
 - J-2/PD-13: retenção dos HMACs `erasure` e do evento de auditoria.
 - Expurgo de bytes dos arquivos: PR 2.7c-3 (o desfecho já sinaliza
   `filePurge: 'pending'`).

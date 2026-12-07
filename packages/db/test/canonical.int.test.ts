@@ -245,7 +245,14 @@ describe('privilégios mínimos', () => {
       data_sources: ['config', 'name', 'updated_at'],
       mapping_profiles: ['column_map', 'name', 'updated_at'],
       // PR 2.7c-1 (migration 0015): desvínculo de negócio e anonimização MEI.
-      deals: ['contact_id', 'loss_reason_raw', 'raw', 'title', 'updated_at'],
+      deals: [
+        'anonymized_by_erasure',
+        'contact_id',
+        'loss_reason_raw',
+        'raw',
+        'title',
+        'updated_at',
+      ],
       companies: ['name', 'name_normalized', 'updated_at'],
       // PR 2.5b (migration 0012): + as três colunas que a web grava na finalização.
       import_jobs: ['byte_size', 'file_sha256', 'row_count', 'status', 'updated_at'],

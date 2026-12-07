@@ -429,6 +429,9 @@ export const deals = appSchema.table(
       .default(sql`'{}'::text[]`),
     lossReasonRaw: text('loss_reason_raw'),
     lossReasonCode: text('loss_reason_code'),
+    // Marca técnica D12 (PR 2.7c-1): histórico anonimizado pela exclusão do
+    // titular. Sem PII; só o fluxo autorizado de exclusão a define.
+    anonymizedByErasure: boolean('anonymized_by_erasure').notNull().default(false),
     openedAt: timestamp('opened_at', { withTimezone: true }),
     closedAt: timestamp('closed_at', { withTimezone: true }),
     raw: jsonb('raw').notNull().default({}),
@@ -449,7 +452,12 @@ export const deals = appSchema.table(
       foreignColumns: [companies.organizationId, companies.id],
     }),
     check('deals_status', sql`${t.status} is null or ${t.status} in ('open', 'won', 'lost')`),
-    check('deals_owner', sql`${t.contactId} is not null or ${t.companyId} is not null`),
+    // Negócio comum exige contato ou empresa; sem ambos, só como histórico
+    // anonimizado D12 — e a marca implica contato já removido.
+    check(
+      'deals_owner',
+      sql`(${t.contactId} is not null or ${t.companyId} is not null or ${t.anonymizedByErasure}) and (not ${t.anonymizedByErasure} or ${t.contactId} is null)`,
+    ),
     // Moeda nunca assumida pelo banco: valor exige moeda explícita (regra auditável na importação).
     check('deals_currency_required', sql`${t.amount} is null or ${t.currency} is not null`),
     check('deals_currency_format', sql`${t.currency} is null or ${t.currency} ~ '^[A-Z]{3}$'`),

@@ -26,7 +26,10 @@ import { requireKeyring } from './suppression-hmac';
  * - Limites (D4, benchmark em docs/development/etapa-2-7c-1.md): contagem
  *   prévia dentro da transação; acima do teto, rollback integral e
  *   'erasure_requires_async' — nenhuma supressão parcial, nenhum marcador.
- * - Negócios: desvínculo + expurgo de texto livre (D-2). Companies nunca é
+ * - Negócios: desvínculo + expurgo de texto livre (D-2); sem empresa, o
+ *   negócio é preservado como histórico anonimizado (marca técnica
+ *   anonymized_by_erasure, protegida por CHECK + grant + política).
+ *   Companies nunca é
  *   alterado por este fluxo: a identificação de MEI/empresa individual e o
  *   destino de companies.name/document aguardam a decisão J-1 (pendente).
  * - Auditoria estruturada 'contact.erased' na mesma transação, sem
@@ -59,8 +62,8 @@ export interface ErasureCounts {
   observations: number;
   externalRefs: number;
   dealsDetached: number;
-  /** Negócios sem empresa: o CHECK deals_owner impede o desvínculo — removidos. */
-  dealsRemoved: number;
+  /** Negócios sem empresa: preservados como histórico anonimizado (marca D12). */
+  dealsAnonymized: number;
   stagingRows: number;
 }
 
@@ -238,7 +241,7 @@ export async function eraseContact(
           timelineEvents: number;
           observations: number;
           deals: number;
-          dealsRemoved: number;
+          dealsAnonymized: number;
           staging: number;
         }>(sql`
           select
@@ -248,7 +251,7 @@ export async function eraseContact(
             (select count(*)::int from app.timeline_events where contact_id = ${input.contactId}) as "timelineEvents",
             (select count(*)::int from app.field_observations where contact_id = ${input.contactId}) as observations,
             (select count(*)::int from app.deals where contact_id = ${input.contactId} and company_id is not null) as deals,
-            (select count(*)::int from app.deals where contact_id = ${input.contactId} and company_id is null) as "dealsRemoved",
+            (select count(*)::int from app.deals where contact_id = ${input.contactId} and company_id is null) as "dealsAnonymized",
             (select count(*)::int from app.import_rows
               where contact_id = ${input.contactId}
                  or (normalized is not null and (${stagingCond}))) as staging`);
@@ -260,7 +263,7 @@ export async function eraseContact(
           observations: c.observations,
           externalRefs: now.externalRefs.length,
           dealsDetached: c.deals,
-          dealsRemoved: c.dealsRemoved,
+          dealsAnonymized: c.dealsAnonymized,
           stagingRows: c.staging,
         };
         // Total = registros efetivamente removidos ou alterados, sem dupla
@@ -273,7 +276,7 @@ export async function eraseContact(
           counts.observations +
           counts.externalRefs +
           counts.dealsDetached +
-          counts.dealsRemoved +
+          counts.dealsAnonymized +
           counts.stagingRows;
         if (total > (hooks.maxAffectedRowsOverride ?? ERASURE_LIMITS.maxAffectedRows)) {
           throw new ErasureAbort('requires_async', counts);
@@ -290,8 +293,10 @@ export async function eraseContact(
         checkDeadline();
 
         // 2) Negócios: desvínculo + expurgo de conteúdo pessoal (D-2).
-        // Negócio sem empresa não pode ser desvinculado (CHECK deals_owner:
-        // todo negócio pertence a um contato ou a uma empresa) — é removido.
+        // Com empresa: preservado e sanitizado. Sem empresa: preservado
+        // como histórico anonimizado, com a marca técnica D12 — o CHECK
+        // deals_owner só admite negócio sem contato e sem empresa com a
+        // marca, e a marca só é gravável pela política owner/admin.
         if (c.deals > 0) {
           await tx.execute(sql`
             update app.deals
@@ -299,9 +304,12 @@ export async function eraseContact(
                    raw = '{}'::jsonb, updated_at = now()
              where contact_id = ${input.contactId} and company_id is not null`);
         }
-        if (c.dealsRemoved > 0) {
+        if (c.dealsAnonymized > 0) {
           await tx.execute(sql`
-            delete from app.deals where contact_id = ${input.contactId} and company_id is null`);
+            update app.deals
+               set contact_id = null, title = null, loss_reason_raw = null,
+                   raw = '{}'::jsonb, anonymized_by_erasure = true, updated_at = now()
+             where contact_id = ${input.contactId} and company_id is null`);
         }
 
         // Companies NÃO é alterado: identificar MEI por coincidência de
@@ -366,7 +374,7 @@ export async function eraseContact(
               observations: 0,
               externalRefs: 0,
               dealsDetached: 0,
-              dealsRemoved: 0,
+              dealsAnonymized: 0,
               stagingRows: 0,
             },
           };

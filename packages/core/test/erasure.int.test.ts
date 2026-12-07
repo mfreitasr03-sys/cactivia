@@ -229,7 +229,7 @@ describe('eraseContact (PR 2.7c-1)', () => {
     expect(out.suppressionsEnsured).toBe(3); // email + phone + external_ref
     expect(out.counts.stagingRows).toBe(2);
     expect(out.counts.dealsDetached).toBe(1);
-    expect(out.counts.dealsRemoved).toBe(1);
+    expect(out.counts.dealsAnonymized).toBe(1);
 
     await withOrg(ctx.organizationId, async (c) => {
       expect(
@@ -263,19 +263,31 @@ describe('eraseContact (PR 2.7c-1)', () => {
           s.jobId,
         ]),
       ).toBe(0);
-      // Negócio preservado, sem conteúdo pessoal.
+      // Negócios preservados, sem conteúdo pessoal: o com empresa é
+      // desvinculado; o sem empresa vira histórico anonimizado marcado.
       const { rows: deals } = await c.query(
-        `select contact_id, title, loss_reason_raw, loss_reason_code, amount, raw from app.deals`,
+        `select contact_id, company_id, title, loss_reason_raw, loss_reason_code, amount, raw,
+                anonymized_by_erasure from app.deals order by amount desc`,
       );
-      expect(deals).toHaveLength(1);
+      expect(deals).toHaveLength(2);
       expect(deals[0]).toMatchObject({
         contact_id: null,
         title: null,
         loss_reason_raw: null,
         loss_reason_code: 'price',
         raw: {},
+        anonymized_by_erasure: false,
       });
+      expect(deals[0]!.company_id).not.toBeNull();
       expect(String(deals[0].amount)).toContain('1000');
+      expect(deals[1]).toMatchObject({
+        contact_id: null,
+        company_id: null,
+        title: null,
+        loss_reason_raw: null,
+        raw: {},
+        anonymized_by_erasure: true,
+      });
       // Blocks: nenhum valor em claro; 3 identidades protegidas.
       const { rows: blocks } = await c.query(
         `select value_kind, channel, purpose, reason from app.suppression_entries where effect = 'block'`,
@@ -489,7 +501,7 @@ describe('eraseContact (PR 2.7c-1)', () => {
     });
   });
 
-  it('dealsRemoved sozinho estoura o teto: requires_async e rollback integral', async () => {
+  it('dealsAnonymized sozinho estoura o teto: requires_async e rollback integral', async () => {
     const { ctx } = await makeOrg();
     // Base sem negócios: canais 1 + permissão 1 + evento 1 + observação 1 + staging 2 = 6.
     const withDeals = await seedPerson(ctx.organizationId, {
@@ -504,7 +516,7 @@ describe('eraseContact (PR 2.7c-1)', () => {
       { contactId: withDeals.contactId, reasonCode: 'titular_request' },
       { maxAffectedRowsOverride: 10 },
     );
-    // 6 (base) + 6 dealsRemoved = 12 > 10: os removidos decidem o estouro.
+    // 6 (base) + 6 dealsAnonymized = 12 > 10: os preservados sem empresa decidem o estouro.
     expect(out.status).toBe('erasure_requires_async');
     await withOrg(ctx.organizationId, async (c) => {
       expect(
@@ -592,6 +604,79 @@ describe('eraseContact (PR 2.7c-1)', () => {
         document: '12345678000199',
       });
     });
+  });
+
+  it('integridade: negócio comum sem contato e sem empresa é rejeitado pelo banco', async () => {
+    const { ctx } = await makeOrg();
+    await withOrg(ctx.organizationId, async (c) => {
+      await expect(
+        c.query(`insert into app.deals (organization_id, title, status) values ($1, 'X', 'open')`, [
+          ctx.organizationId,
+        ]),
+      ).rejects.toMatchObject({ code: '23514' });
+      // Com contato ou com empresa, o negócio comum continua aceito.
+      const s = await seedPerson(ctx.organizationId, { ctx, email: 'ok2@x.com', withDeal: true });
+      expect(await count(c, `select count(*)::int n from app.deals`, [])).toBe(2);
+      void s;
+      // Marca com contato ainda vinculado também viola o CHECK.
+      await expect(
+        c.query(
+          `insert into app.deals (organization_id, contact_id, status, anonymized_by_erasure)
+           values ($1, $2, 'open', true)`,
+          [ctx.organizationId, s.contactId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+    });
+  });
+
+  it('a marca não pode ser definida por usuário comum (operator via web)', async () => {
+    const op = await makeOrg('operator');
+    const s = await seedPerson(op.ctx.organizationId, {
+      ctx: op.ctx,
+      email: 'mk@x.com',
+      companyLessDeals: 1,
+    });
+    // Operator não tem política de UPDATE em deals: a linha nem é visível
+    // para escrita — 0 linhas afetadas, marca intacta.
+    const { sql } = await import('drizzle-orm');
+    const r = await withMember(webDb, op.ctx, async (tx) =>
+      tx.execute<{ id: string }>(sql`
+        update app.deals set anonymized_by_erasure = true, contact_id = null
+         where contact_id = ${s.contactId} returning id`),
+    );
+    expect(r.rows).toHaveLength(0);
+    // E a web não tem INSERT em deals: marcar na criação é impossível.
+    await expect(
+      withMember(webDb, op.ctx, async (tx) =>
+        tx.execute(sql`
+          insert into app.deals (organization_id, status, anonymized_by_erasure)
+          values (${op.ctx.organizationId}, 'open', true)`),
+      ),
+    ).rejects.toThrow();
+    await withOrg(op.ctx.organizationId, async (c) => {
+      const { rows } = await c.query(`select anonymized_by_erasure from app.deals`);
+      expect(rows.every((d) => d.anonymized_by_erasure === false)).toBe(true);
+    });
+  });
+
+  it('consumidores: detalhe de outro contato não lista o histórico anonimizado nem quebra', async () => {
+    const { ctx } = await makeOrg();
+    const alvo = await seedPerson(ctx.organizationId, {
+      ctx,
+      email: 'h1@x.com',
+      companyLessDeals: 2,
+    });
+    const outro = await seedPerson(ctx.organizationId, { ctx, email: 'h2@x.com', withDeal: true });
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId: alvo.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+    const { getContactDetail, listContacts } = await import('../src/records');
+    const detail = await getContactDetail(webDb, ctx, outro.contactId);
+    expect(detail.deals.total).toBe(2); // só os negócios do outro contato
+    const list = await listContacts(webDb, ctx, { page: 1, pageSize: 10 });
+    expect(list.total).toBe(1);
   });
 
   it('sem keyring, falha fechada antes de tocar em qualquer dado', async () => {
