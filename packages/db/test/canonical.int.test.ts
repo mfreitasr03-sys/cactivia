@@ -244,6 +244,8 @@ describe('privilégios mínimos', () => {
     retorna_app: {
       data_sources: ['config', 'name', 'updated_at'],
       mapping_profiles: ['column_map', 'name', 'updated_at'],
+      // PR 2.7c-1 (0019): a web NÃO atualiza deals/companies — desvínculo,
+      // sanitização e marca vivem dentro de app.erase_contact(...).
       // PR 2.5b (migration 0012): + as três colunas que a web grava na finalização.
       import_jobs: ['byte_size', 'file_sha256', 'row_count', 'status', 'updated_at'],
     },
@@ -253,7 +255,23 @@ describe('privilégios mínimos', () => {
       companies: [ALL],
       contacts: [ALL],
       contact_channels: [ALL],
-      deals: [ALL],
+      // PR 2.7c-1 (0017): worker sem a coluna da marca D12.
+      deals: [
+        'amount',
+        'closed_at',
+        'company_id',
+        'contact_id',
+        'currency',
+        'loss_reason_code',
+        'loss_reason_raw',
+        'opened_at',
+        'product_names',
+        'raw',
+        'stage',
+        'status',
+        'title',
+        'updated_at',
+      ],
     },
   };
 
@@ -269,7 +287,13 @@ describe('privilégios mínimos', () => {
       const p = q.rows[0]!;
       expect(p.sel, `${role} SELECT ${t}`).toBe(true);
       expect(p.ins, `${role} INSERT ${t}`).toBe(INSERT[role]!.includes(t));
-      expect(p.del, `${role} DELETE ${t}`).toBe(false);
+      // PR 2.7c-1 (0019): NENHUM papel de aplicação tem DELETE — a exclusão
+      // D12 é executada pela função app.erase_contact(...) (dono: migrador).
+      const DELETE: Record<string, readonly string[]> = {
+        retorna_app: [],
+        retorna_worker: [],
+      };
+      expect(p.del, `${role} DELETE ${t}`).toBe(DELETE[role]!.includes(t));
       expect(p.trunc, `${role} TRUNCATE ${t}`).toBe(false);
 
       const cols = await migrator.query<{ column_name: string; upd: boolean }>(

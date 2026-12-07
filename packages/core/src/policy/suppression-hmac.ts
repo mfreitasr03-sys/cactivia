@@ -20,7 +20,7 @@ import { normalizeEmail, normalizePhone } from '../ingestion';
  * do banco para contact_channels) — sem remover pontos nem aliases.
  */
 
-export type SuppressionValueKind = 'email' | 'phone';
+export type SuppressionValueKind = 'email' | 'phone' | 'external_ref';
 
 export class SuppressionError extends Error {
   constructor(
@@ -43,6 +43,13 @@ export function requireKeyring(keyring: SuppressionKeyring | null): SuppressionK
 }
 
 export function normalizeSuppressionValue(kind: SuppressionValueKind, raw: string): string {
+  if (kind === 'external_ref') {
+    // Referência externa é opaca: a forma canônica é a persistida em
+    // external_refs e comparada pela consolidação — sem dobra de caixa,
+    // sem transformação (invariante B1 do contrato D12).
+    if (raw.length === 0) throw new SuppressionError('invalid_value');
+    return raw;
+  }
   if (kind === 'email') {
     const r = normalizeEmail(raw);
     if (!r.ok) throw new SuppressionError('invalid_value');
@@ -58,6 +65,45 @@ export function valueKindForChannel(channel: string): SuppressionValueKind {
   return channel === 'email' ? 'email' : 'phone';
 }
 
+/**
+ * HMAC de referência externa (D12/B1): domínio próprio
+ * "suppression|<org>|external_ref|<data_source_id>|<len>:<external_id>",
+ * com <len> = comprimento em BYTES UTF-8 do external_id — o prefixo de
+ * comprimento torna a concatenação inequívoca mesmo quando o id contém
+ * '|'. A origem (data_source_id, UUID) participa do domínio: o mesmo id
+ * em origens diferentes produz HMACs diferentes, sem colisão lógica e
+ * sem correlação entre origens. Nunca reutiliza o domínio email/phone.
+ */
+export function suppressionHmacExternalRef(
+  keyring: SuppressionKeyring,
+  organizationId: string,
+  dataSourceId: string,
+  externalId: string,
+  version: string,
+): Buffer {
+  const key = keyring.versions.get(version);
+  if (!key) throw new SuppressionError('keys_unavailable');
+  const byteLen = Buffer.byteLength(externalId, 'utf8');
+  return createHmac('sha256', key)
+    .update(
+      `suppression|${organizationId}|external_ref|${dataSourceId}|${byteLen}:${externalId}`,
+      'utf8',
+    )
+    .digest();
+}
+
+/** HMACs de referência externa em todas as versões configuradas. */
+export function suppressionHmacsExternalRefAllVersions(
+  keyring: SuppressionKeyring,
+  organizationId: string,
+  dataSourceId: string,
+  externalId: string,
+): Buffer[] {
+  return [...keyring.versions.keys()].map((v) =>
+    suppressionHmacExternalRef(keyring, organizationId, dataSourceId, externalId, v),
+  );
+}
+
 export function suppressionHmac(
   keyring: SuppressionKeyring,
   organizationId: string,
@@ -65,6 +111,7 @@ export function suppressionHmac(
   normalizedValue: string,
   version: string,
 ): Buffer {
+  if (kind === 'external_ref') throw new SuppressionError('invalid_value');
   const key = keyring.versions.get(version);
   if (!key) throw new SuppressionError('keys_unavailable');
   return createHmac('sha256', key)

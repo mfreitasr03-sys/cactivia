@@ -99,6 +99,48 @@
       "when": 1796635929725,
       "tag": "0013_etapa2_suppression_web_insert",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796647463289,
+      "tag": "0014_etapa2_suppression_external_ref",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796647463290,
+      "tag": "0015_etapa2_erasure_delete_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796649809764,
+      "tag": "0016_etapa2_deals_anonymized_mark",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1770000000017,
+      "tag": "0017_etapa2_erasure_mark_function",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1770000000018,
+      "tag": "0018_etapa2_erasure_audit_function",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1770000000019,
+      "tag": "0019_etapa2_erasure_single_entry",
+      "breakpoints": true
     }
   ]
 }

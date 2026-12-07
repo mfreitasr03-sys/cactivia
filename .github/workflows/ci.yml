@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17
+        image: supabase/postgres:17.6.1.178
         env:
           POSTGRES_PASSWORD: postgres
         ports: ['5432:5432']

@@ -4,3 +4,4 @@ export * from './env';
 export * from './queues';
 export * from './declarations';
 export * from './suppression-keys';
+export * from './erasure-signing';

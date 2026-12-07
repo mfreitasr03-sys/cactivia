@@ -66,6 +66,11 @@ try {
     `grant create on database ${client.escapeIdentifier(db)} to ${client.escapeIdentifier(ROLES.migrator)}`,
   );
   await client.query('revoke create on schema public from public');
+
+  // Extensões que exigem superusuário nascem aqui, no canal administrativo
+  // (o migrador é NOSUPERUSER por desenho): pgsodium verifica as
+  // assinaturas Ed25519 da exclusão D12 dentro de app.erase_contact(...).
+  await client.query('create extension if not exists pgsodium');
   console.info(`Papéis prontos: ${roles.map(([r]) => r).join(', ')}`);
 } finally {
   await client.end();

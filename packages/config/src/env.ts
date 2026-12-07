@@ -61,6 +61,8 @@ export const appEnvSchema = base
      * serviço de supressão falha fechado. Validadas por parseSuppressionKeyring. */
     SUPPRESSION_HMAC_KEYS: z.string().min(1).optional(),
     SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1).optional(),
+    ERASURE_SIGNING_KEY_ID: z.string().min(1).optional(),
+    ERASURE_SIGNING_PRIVATE_KEY: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
     if (env.APP_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {

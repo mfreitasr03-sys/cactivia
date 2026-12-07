@@ -1,0 +1,3762 @@
+{
+  "id": "61347a01-985d-4647-9b6c-9db56a30883f",
+  "prevId": "e9d8f31b-6c19-494e-857a-29789fe16208",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "app.audit_log": {
+      "name": "audit_log",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_type": {
+          "name": "actor_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_id": {
+          "name": "actor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "action": {
+          "name": "action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "entity_type": {
+          "name": "entity_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "entity_id": {
+          "name": "entity_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "request_id": {
+          "name": "request_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "audit_log_org_created_idx": {
+          "name": "audit_log_org_created_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "audit_log_organization_id_organizations_id_fk": {
+          "name": "audit_log_organization_id_organizations_id_fk",
+          "tableFrom": "audit_log",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "audit_log_actor_type": {
+          "name": "audit_log_actor_type",
+          "value": "\"app\".\"audit_log\".\"actor_type\" in ('user', 'system')"
+        },
+        "audit_log_actor_id": {
+          "name": "audit_log_actor_id",
+          "value": "(\"app\".\"audit_log\".\"actor_type\" = 'user' and \"app\".\"audit_log\".\"actor_id\" is not null) or \"app\".\"audit_log\".\"actor_type\" = 'system'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.communication_permissions": {
+      "name": "communication_permissions",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "communication_permissions_seq_seq",
+            "schema": "app",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
+        },
+        "contact_channel_id": {
+          "name": "contact_channel_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "channel": {
+          "name": "channel",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "purpose": {
+          "name": "purpose",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "legal_basis": {
+          "name": "legal_basis",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "attestation_id": {
+          "name": "attestation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "import_job_id": {
+          "name": "import_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_row_number": {
+          "name": "source_row_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "import_row_id": {
+          "name": "import_row_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "captured_at": {
+          "name": "captured_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revocation_source": {
+          "name": "revocation_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recorded_by": {
+          "name": "recorded_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "supersedes_id": {
+          "name": "supersedes_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "communication_permissions_one_root": {
+          "name": "communication_permissions_one_root",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "contact_channel_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "purpose",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"app\".\"communication_permissions\".\"supersedes_id\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "communication_permissions_one_successor": {
+          "name": "communication_permissions_one_successor",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "supersedes_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"app\".\"communication_permissions\".\"supersedes_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "communication_permissions_chain_idx": {
+          "name": "communication_permissions_chain_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "contact_channel_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "purpose",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "seq",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "communication_permissions_organization_id_organizations_id_fk": {
+          "name": "communication_permissions_organization_id_organizations_id_fk",
+          "tableFrom": "communication_permissions",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "communication_permissions_channel_fk": {
+          "name": "communication_permissions_channel_fk",
+          "tableFrom": "communication_permissions",
+          "tableTo": "contact_channels",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "contact_channel_id",
+            "channel"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "channel"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "communication_permissions_supersedes_fk": {
+          "name": "communication_permissions_supersedes_fk",
+          "tableFrom": "communication_permissions",
+          "tableTo": "communication_permissions",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "contact_channel_id",
+            "purpose",
+            "supersedes_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "contact_channel_id",
+            "purpose",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "communication_permissions_attestation_fk": {
+          "name": "communication_permissions_attestation_fk",
+          "tableFrom": "communication_permissions",
+          "tableTo": "permission_attestations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "attestation_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "communication_permissions_job_fk": {
+          "name": "communication_permissions_job_fk",
+          "tableFrom": "communication_permissions",
+          "tableTo": "import_jobs",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "import_job_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "communication_permissions_org_id": {
+          "name": "communication_permissions_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "communication_permissions_chain_key": {
+          "name": "communication_permissions_chain_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "contact_channel_id",
+            "purpose",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "communication_permissions_no_self": {
+          "name": "communication_permissions_no_self",
+          "value": "\"app\".\"communication_permissions\".\"supersedes_id\" <> \"app\".\"communication_permissions\".\"id\""
+        },
+        "communication_permissions_channel": {
+          "name": "communication_permissions_channel",
+          "value": "\"app\".\"communication_permissions\".\"channel\" in ('email', 'whatsapp', 'phone')"
+        },
+        "communication_permissions_purpose": {
+          "name": "communication_permissions_purpose",
+          "value": "\"app\".\"communication_permissions\".\"purpose\" in ('commercial_reactivation', 'service_followup')"
+        },
+        "communication_permissions_legal_basis": {
+          "name": "communication_permissions_legal_basis",
+          "value": "\"app\".\"communication_permissions\".\"legal_basis\" is null or \"app\".\"communication_permissions\".\"legal_basis\" in ('consent', 'legitimate_interest', 'contract')"
+        },
+        "communication_permissions_status": {
+          "name": "communication_permissions_status",
+          "value": "\"app\".\"communication_permissions\".\"status\" in ('granted', 'revoked')"
+        },
+        "communication_permissions_source": {
+          "name": "communication_permissions_source",
+          "value": "\"app\".\"communication_permissions\".\"source\" in ('csv_import', 'crm_sync', 'whatsapp_inbound', 'web_form', 'manual')"
+        },
+        "communication_permissions_granted": {
+          "name": "communication_permissions_granted",
+          "value": "\"app\".\"communication_permissions\".\"status\" <> 'granted' or (\n            \"app\".\"communication_permissions\".\"legal_basis\" is not null\n            and \"app\".\"communication_permissions\".\"evidence\" not in ('{}'::jsonb, '[]'::jsonb, 'null'::jsonb)\n            and \"app\".\"communication_permissions\".\"captured_at\" is not null\n            and \"app\".\"communication_permissions\".\"captured_at\" <= \"app\".\"communication_permissions\".\"recorded_at\"\n            and \"app\".\"communication_permissions\".\"revocation_source\" is null)"
+        },
+        "communication_permissions_revoked": {
+          "name": "communication_permissions_revoked",
+          "value": "\"app\".\"communication_permissions\".\"status\" <> 'revoked' or coalesce(btrim(\"app\".\"communication_permissions\".\"revocation_source\"), '') <> ''"
+        },
+        "communication_permissions_whatsapp_inbound": {
+          "name": "communication_permissions_whatsapp_inbound",
+          "value": "\"app\".\"communication_permissions\".\"source\" <> 'whatsapp_inbound' or \"app\".\"communication_permissions\".\"status\" = 'revoked' or (\n            coalesce(\"app\".\"communication_permissions\".\"evidence\" ->> 'kind', '') = 'explicit_opt_in'\n            and coalesce(\"app\".\"communication_permissions\".\"evidence\" ->> 'provider_message_id', '') <> ''\n            and coalesce(\"app\".\"communication_permissions\".\"evidence\" ->> 'purpose', '') = \"app\".\"communication_permissions\".\"purpose\")"
+        },
+        "communication_permissions_expires": {
+          "name": "communication_permissions_expires",
+          "value": "\"app\".\"communication_permissions\".\"expires_at\" is null or \"app\".\"communication_permissions\".\"captured_at\" is null or \"app\".\"communication_permissions\".\"expires_at\" > \"app\".\"communication_permissions\".\"captured_at\""
+        },
+        "communication_permissions_row_origin": {
+          "name": "communication_permissions_row_origin",
+          "value": "\"app\".\"communication_permissions\".\"source_row_number\" is null or (\"app\".\"communication_permissions\".\"source_row_number\" >= 1 and \"app\".\"communication_permissions\".\"import_job_id\" is not null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.companies": {
+      "name": "companies",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name_normalized": {
+          "name": "name_normalized",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "document": {
+          "name": "document",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "segment": {
+          "name": "segment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw": {
+          "name": "raw",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "companies_org_document": {
+          "name": "companies_org_document",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "document",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"app\".\"companies\".\"document\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "companies_org_name_idx": {
+          "name": "companies_org_name_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name_normalized",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "companies_organization_id_organizations_id_fk": {
+          "name": "companies_organization_id_organizations_id_fk",
+          "tableFrom": "companies",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "companies_org_id": {
+          "name": "companies_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "companies_document": {
+          "name": "companies_document",
+          "value": "\"app\".\"companies\".\"document\" is null or \"app\".\"companies\".\"document\" ~ '^[0-9]{14}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.contact_channels": {
+      "name": "contact_channels",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "channel": {
+          "name": "channel",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value_normalized": {
+          "name": "value_normalized",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_valid": {
+          "name": "is_valid",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "contact_channels_contact_idx": {
+          "name": "contact_channels_contact_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "contact_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "contact_channels_organization_id_organizations_id_fk": {
+          "name": "contact_channels_organization_id_organizations_id_fk",
+          "tableFrom": "contact_channels",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "contact_channels_contact_fk": {
+          "name": "contact_channels_contact_fk",
+          "tableFrom": "contact_channels",
+          "tableTo": "contacts",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "contact_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "contact_channels_org_value": {
+          "name": "contact_channels_org_value",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "channel",
+            "value_normalized"
+          ]
+        },
+        "contact_channels_org_id_channel": {
+          "name": "contact_channels_org_id_channel",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id",
+            "channel"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "contact_channels_channel": {
+          "name": "contact_channels_channel",
+          "value": "\"app\".\"contact_channels\".\"channel\" in ('email', 'whatsapp', 'phone')"
+        },
+        "contact_channels_format": {
+          "name": "contact_channels_format",
+          "value": "(\"app\".\"contact_channels\".\"channel\" = 'email' and \"app\".\"contact_channels\".\"value_normalized\" = lower(\"app\".\"contact_channels\".\"value_normalized\") and \"app\".\"contact_channels\".\"value_normalized\" ~ '^[^@[:space:]]+@[^@[:space:]]+$')\n          or (\"app\".\"contact_channels\".\"channel\" in ('whatsapp', 'phone') and \"app\".\"contact_channels\".\"value_normalized\" ~ '^\\+[1-9][0-9]{7,14}$')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.contacts": {
+      "name": "contacts",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "full_name": {
+          "name": "full_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "first_name": {
+          "name": "first_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "universe": {
+          "name": "universe",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lifecycle_stage": {
+          "name": "lifecycle_stage",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "owner_name": {
+          "name": "owner_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_interaction_at": {
+          "name": "last_interaction_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "has_sensitive_data": {
+          "name": "has_sensitive_data",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "raw": {
+          "name": "raw",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "contacts_organization_id_organizations_id_fk": {
+          "name": "contacts_organization_id_organizations_id_fk",
+          "tableFrom": "contacts",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "contacts_company_fk": {
+          "name": "contacts_company_fk",
+          "tableFrom": "contacts",
+          "tableTo": "companies",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "company_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "contacts_org_id": {
+          "name": "contacts_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "contacts_universe": {
+          "name": "contacts_universe",
+          "value": "\"app\".\"contacts\".\"universe\" in ('customer', 'lead')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.data_sources": {
+      "name": "data_sources",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "config": {
+          "name": "config",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "data_sources_organization_id_organizations_id_fk": {
+          "name": "data_sources_organization_id_organizations_id_fk",
+          "tableFrom": "data_sources",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "data_sources_org_id": {
+          "name": "data_sources_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "data_sources_org_name": {
+          "name": "data_sources_org_name",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "name"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "data_sources_type": {
+          "name": "data_sources_type",
+          "value": "\"app\".\"data_sources\".\"type\" in ('csv')"
+        },
+        "data_sources_name_len": {
+          "name": "data_sources_name_len",
+          "value": "char_length(\"app\".\"data_sources\".\"name\") between 1 and 200"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.deals": {
+      "name": "deals",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "stage": {
+          "name": "stage",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric(14, 2)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "currency": {
+          "name": "currency",
+          "type": "char(3)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "product_names": {
+          "name": "product_names",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::text[]"
+        },
+        "loss_reason_raw": {
+          "name": "loss_reason_raw",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "loss_reason_code": {
+          "name": "loss_reason_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "anonymized_by_erasure": {
+          "name": "anonymized_by_erasure",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "opened_at": {
+          "name": "opened_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "closed_at": {
+          "name": "closed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw": {
+          "name": "raw",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "deals_contact_idx": {
+          "name": "deals_contact_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "contact_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "deals_organization_id_organizations_id_fk": {
+          "name": "deals_organization_id_organizations_id_fk",
+          "tableFrom": "deals",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "deals_contact_fk": {
+          "name": "deals_contact_fk",
+          "tableFrom": "deals",
+          "tableTo": "contacts",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "contact_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "deals_company_fk": {
+          "name": "deals_company_fk",
+          "tableFrom": "deals",
+          "tableTo": "companies",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "company_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "deals_org_id": {
+          "name": "deals_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "deals_status": {
+          "name": "deals_status",
+          "value": "\"app\".\"deals\".\"status\" is null or \"app\".\"deals\".\"status\" in ('open', 'won', 'lost')"
+        },
+        "deals_owner": {
+          "name": "deals_owner",
+          "value": "(\"app\".\"deals\".\"contact_id\" is not null or \"app\".\"deals\".\"company_id\" is not null or \"app\".\"deals\".\"anonymized_by_erasure\") and (not \"app\".\"deals\".\"anonymized_by_erasure\" or \"app\".\"deals\".\"contact_id\" is null)"
+        },
+        "deals_currency_required": {
+          "name": "deals_currency_required",
+          "value": "\"app\".\"deals\".\"amount\" is null or \"app\".\"deals\".\"currency\" is not null"
+        },
+        "deals_currency_format": {
+          "name": "deals_currency_format",
+          "value": "\"app\".\"deals\".\"currency\" is null or \"app\".\"deals\".\"currency\" ~ '^[A-Z]{3}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "ops.example_effects": {
+      "name": "example_effects",
+      "schema": "ops",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "bigserial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "app.external_refs": {
+      "name": "external_refs",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "data_source_id": {
+          "name": "data_source_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "entity_type": {
+          "name": "entity_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deal_id": {
+          "name": "deal_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "external_refs_organization_id_organizations_id_fk": {
+          "name": "external_refs_organization_id_organizations_id_fk",
+          "tableFrom": "external_refs",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "external_refs_source_fk": {
+          "name": "external_refs_source_fk",
+          "tableFrom": "external_refs",
+          "tableTo": "data_sources",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "data_source_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "external_refs_contact_fk": {
+          "name": "external_refs_contact_fk",
+          "tableFrom": "external_refs",
+          "tableTo": "contacts",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "contact_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "external_refs_company_fk": {
+          "name": "external_refs_company_fk",
+          "tableFrom": "external_refs",
+          "tableTo": "companies",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "company_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "external_refs_deal_fk": {
+          "name": "external_refs_deal_fk",
+          "tableFrom": "external_refs",
+          "tableTo": "deals",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "deal_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "external_refs_source_key": {
+          "name": "external_refs_source_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "data_source_id",
+            "entity_type",
+            "external_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "external_refs_entity": {
+          "name": "external_refs_entity",
+          "value": "(\"app\".\"external_refs\".\"entity_type\" = 'contact' and \"app\".\"external_refs\".\"contact_id\" is not null and \"app\".\"external_refs\".\"company_id\" is null and \"app\".\"external_refs\".\"deal_id\" is null)\n          or (\"app\".\"external_refs\".\"entity_type\" = 'company' and \"app\".\"external_refs\".\"company_id\" is not null and \"app\".\"external_refs\".\"contact_id\" is null and \"app\".\"external_refs\".\"deal_id\" is null)\n          or (\"app\".\"external_refs\".\"entity_type\" = 'deal' and \"app\".\"external_refs\".\"deal_id\" is not null and \"app\".\"external_refs\".\"contact_id\" is null and \"app\".\"external_refs\".\"company_id\" is null)"
+        },
+        "external_refs_external_id_len": {
+          "name": "external_refs_external_id_len",
+          "value": "char_length(\"app\".\"external_refs\".\"external_id\") between 1 and 500"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.field_observations": {
+      "name": "field_observations",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deal_id": {
+          "name": "deal_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "field": {
+          "name": "field",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value": {
+          "name": "value",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "import_job_id": {
+          "name": "import_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_row_number": {
+          "name": "source_row_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "import_row_id": {
+          "name": "import_row_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "observed_at": {
+          "name": "observed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "assumptions": {
+          "name": "assumptions",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "applied": {
+          "name": "applied",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "field_observations_contact_idx": {
+          "name": "field_observations_contact_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "contact_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "field",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "observed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "field_observations_company_idx": {
+          "name": "field_observations_company_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "field",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "observed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "field_observations_deal_idx": {
+          "name": "field_observations_deal_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "deal_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "field",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "observed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "field_observations_organization_id_organizations_id_fk": {
+          "name": "field_observations_organization_id_organizations_id_fk",
+          "tableFrom": "field_observations",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "field_observations_contact_fk": {
+          "name": "field_observations_contact_fk",
+          "tableFrom": "field_observations",
+          "tableTo": "contacts",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "contact_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "field_observations_company_fk": {
+          "name": "field_observations_company_fk",
+          "tableFrom": "field_observations",
+          "tableTo": "companies",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "company_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "field_observations_deal_fk": {
+          "name": "field_observations_deal_fk",
+          "tableFrom": "field_observations",
+          "tableTo": "deals",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "deal_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "field_observations_job_fk": {
+          "name": "field_observations_job_fk",
+          "tableFrom": "field_observations",
+          "tableTo": "import_jobs",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "import_job_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "field_observations_one_entity": {
+          "name": "field_observations_one_entity",
+          "value": "num_nonnulls(\"app\".\"field_observations\".\"contact_id\", \"app\".\"field_observations\".\"company_id\", \"app\".\"field_observations\".\"deal_id\") = 1"
+        },
+        "field_observations_row_origin": {
+          "name": "field_observations_row_origin",
+          "value": "\"app\".\"field_observations\".\"source_row_number\" is null or (\"app\".\"field_observations\".\"source_row_number\" >= 1 and \"app\".\"field_observations\".\"import_job_id\" is not null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "ops.idempotency_keys": {
+      "name": "idempotency_keys",
+      "schema": "ops",
+      "columns": {
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "result": {
+          "name": "result",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "idempotency_keys_pkey": {
+          "name": "idempotency_keys_pkey",
+          "columns": [
+            "scope",
+            "key"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "app.import_declarations": {
+      "name": "import_declarations",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "import_job_id": {
+          "name": "import_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_sha256": {
+          "name": "file_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mapping_profile_id": {
+          "name": "mapping_profile_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "column_map": {
+          "name": "column_map",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "declared_by": {
+          "name": "declared_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "declarant_role": {
+          "name": "declarant_role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "declaration_text_version": {
+          "name": "declaration_text_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "declaration_text_sha256": {
+          "name": "declaration_text_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "declared_at": {
+          "name": "declared_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "import_declarations_org_job_idx": {
+          "name": "import_declarations_org_job_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "import_job_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "import_declarations_organization_id_organizations_id_fk": {
+          "name": "import_declarations_organization_id_organizations_id_fk",
+          "tableFrom": "import_declarations",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "import_declarations_job_sha_fk": {
+          "name": "import_declarations_job_sha_fk",
+          "tableFrom": "import_declarations",
+          "tableTo": "import_jobs",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "import_job_id",
+            "file_sha256"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "file_sha256"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "import_declarations_profile_fk": {
+          "name": "import_declarations_profile_fk",
+          "tableFrom": "import_declarations",
+          "tableTo": "mapping_profiles",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "mapping_profile_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "import_declarations_org_id": {
+          "name": "import_declarations_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "import_declarations_sha256": {
+          "name": "import_declarations_sha256",
+          "value": "\"app\".\"import_declarations\".\"file_sha256\" ~ '^[0-9a-f]{64}$'"
+        },
+        "import_declarations_column_map": {
+          "name": "import_declarations_column_map",
+          "value": "jsonb_typeof(\"app\".\"import_declarations\".\"column_map\") = 'object'"
+        },
+        "import_declarations_role": {
+          "name": "import_declarations_role",
+          "value": "\"app\".\"import_declarations\".\"declarant_role\" in ('owner', 'admin', 'operator')"
+        },
+        "import_declarations_text_version": {
+          "name": "import_declarations_text_version",
+          "value": "coalesce(btrim(\"app\".\"import_declarations\".\"declaration_text_version\"), '') <> ''"
+        },
+        "import_declarations_text_sha256": {
+          "name": "import_declarations_text_sha256",
+          "value": "\"app\".\"import_declarations\".\"declaration_text_sha256\" ~ '^[0-9a-f]{64}$'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.import_files": {
+      "name": "import_files",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "import_job_id": {
+          "name": "import_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "part_number": {
+          "name": "part_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content": {
+          "name": "content",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "byte_size": {
+          "name": "byte_size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "import_files_organization_id_organizations_id_fk": {
+          "name": "import_files_organization_id_organizations_id_fk",
+          "tableFrom": "import_files",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "import_files_job_fk": {
+          "name": "import_files_job_fk",
+          "tableFrom": "import_files",
+          "tableTo": "import_jobs",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "import_job_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "import_files_job_part": {
+          "name": "import_files_job_part",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "import_job_id",
+            "part_number"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "import_files_part_number": {
+          "name": "import_files_part_number",
+          "value": "\"app\".\"import_files\".\"part_number\" >= 1"
+        },
+        "import_files_part_size": {
+          "name": "import_files_part_size",
+          "value": "\"app\".\"import_files\".\"byte_size\" between 1 and 4194304"
+        },
+        "import_files_size_matches": {
+          "name": "import_files_size_matches",
+          "value": "octet_length(\"app\".\"import_files\".\"content\") = \"app\".\"import_files\".\"byte_size\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.import_jobs": {
+      "name": "import_jobs",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "data_source_id": {
+          "name": "data_source_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mapping_profile_id": {
+          "name": "mapping_profile_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_sha256": {
+          "name": "file_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "byte_size": {
+          "name": "byte_size",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "row_count": {
+          "name": "row_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reference_date": {
+          "name": "reference_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'uploading'"
+        },
+        "stats": {
+          "name": "stats",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "import_jobs_org_sha_idx": {
+          "name": "import_jobs_org_sha_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "file_sha256",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "import_jobs_organization_id_organizations_id_fk": {
+          "name": "import_jobs_organization_id_organizations_id_fk",
+          "tableFrom": "import_jobs",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "import_jobs_source_fk": {
+          "name": "import_jobs_source_fk",
+          "tableFrom": "import_jobs",
+          "tableTo": "data_sources",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "data_source_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "import_jobs_profile_fk": {
+          "name": "import_jobs_profile_fk",
+          "tableFrom": "import_jobs",
+          "tableTo": "mapping_profiles",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "mapping_profile_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "import_jobs_org_id": {
+          "name": "import_jobs_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "import_jobs_org_id_sha": {
+          "name": "import_jobs_org_id_sha",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id",
+            "file_sha256"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "import_jobs_kind": {
+          "name": "import_jobs_kind",
+          "value": "\"app\".\"import_jobs\".\"kind\" in ('contacts', 'activities')"
+        },
+        "import_jobs_status": {
+          "name": "import_jobs_status",
+          "value": "\"app\".\"import_jobs\".\"status\" in ('uploading', 'queued', 'processing', 'completed', 'failed', 'canceled')"
+        },
+        "import_jobs_sha256": {
+          "name": "import_jobs_sha256",
+          "value": "\"app\".\"import_jobs\".\"file_sha256\" is null or \"app\".\"import_jobs\".\"file_sha256\" ~ '^[0-9a-f]{64}$'"
+        },
+        "import_jobs_sha_after_upload": {
+          "name": "import_jobs_sha_after_upload",
+          "value": "\"app\".\"import_jobs\".\"status\" in ('uploading', 'canceled', 'failed') or \"app\".\"import_jobs\".\"file_sha256\" is not null"
+        },
+        "import_jobs_byte_size": {
+          "name": "import_jobs_byte_size",
+          "value": "\"app\".\"import_jobs\".\"byte_size\" is null or \"app\".\"import_jobs\".\"byte_size\" > 0"
+        },
+        "import_jobs_row_count": {
+          "name": "import_jobs_row_count",
+          "value": "\"app\".\"import_jobs\".\"row_count\" is null or \"app\".\"import_jobs\".\"row_count\" >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.import_rows": {
+      "name": "import_rows",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "import_job_id": {
+          "name": "import_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "row_number": {
+          "name": "row_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "raw": {
+          "name": "raw",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "normalized": {
+          "name": "normalized",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "errors": {
+          "name": "errors",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deal_id": {
+          "name": "deal_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "import_rows_job_status_idx": {
+          "name": "import_rows_job_status_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "import_job_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "import_rows_organization_id_organizations_id_fk": {
+          "name": "import_rows_organization_id_organizations_id_fk",
+          "tableFrom": "import_rows",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "import_rows_job_fk": {
+          "name": "import_rows_job_fk",
+          "tableFrom": "import_rows",
+          "tableTo": "import_jobs",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "import_job_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "import_rows_org_id": {
+          "name": "import_rows_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "import_rows_job_row": {
+          "name": "import_rows_job_row",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "import_job_id",
+            "row_number"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "import_rows_row_number": {
+          "name": "import_rows_row_number",
+          "value": "\"app\".\"import_rows\".\"row_number\" >= 1"
+        },
+        "import_rows_status": {
+          "name": "import_rows_status",
+          "value": "\"app\".\"import_rows\".\"status\" in ('pending', 'committed', 'skipped', 'invalid', 'conflict', 'duplicate_in_file')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.invitations": {
+      "name": "invitations",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "accepted_at": {
+          "name": "accepted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "accepted_by": {
+          "name": "accepted_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "invited_by": {
+          "name": "invited_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "invitations_org_idx": {
+          "name": "invitations_org_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "invitations_organization_id_organizations_id_fk": {
+          "name": "invitations_organization_id_organizations_id_fk",
+          "tableFrom": "invitations",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "invitations_token_hash": {
+          "name": "invitations_token_hash",
+          "nullsNotDistinct": false,
+          "columns": [
+            "token_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "invitations_role": {
+          "name": "invitations_role",
+          "value": "\"app\".\"invitations\".\"role\" in ('owner', 'admin', 'operator', 'sales', 'viewer')"
+        },
+        "invitations_email_lower": {
+          "name": "invitations_email_lower",
+          "value": "\"app\".\"invitations\".\"email\" = lower(\"app\".\"invitations\".\"email\")"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.mapping_profiles": {
+      "name": "mapping_profiles",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "data_source_id": {
+          "name": "data_source_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "column_map": {
+          "name": "column_map",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "mapping_profiles_organization_id_organizations_id_fk": {
+          "name": "mapping_profiles_organization_id_organizations_id_fk",
+          "tableFrom": "mapping_profiles",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "mapping_profiles_source_fk": {
+          "name": "mapping_profiles_source_fk",
+          "tableFrom": "mapping_profiles",
+          "tableTo": "data_sources",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "data_source_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "mapping_profiles_org_id": {
+          "name": "mapping_profiles_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "mapping_profiles_kind": {
+          "name": "mapping_profiles_kind",
+          "value": "\"app\".\"mapping_profiles\".\"kind\" in ('contacts', 'activities')"
+        },
+        "mapping_profiles_name_len": {
+          "name": "mapping_profiles_name_len",
+          "value": "char_length(\"app\".\"mapping_profiles\".\"name\") between 1 and 200"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.memberships": {
+      "name": "memberships",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "memberships_user_idx": {
+          "name": "memberships_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "memberships_organization_id_organizations_id_fk": {
+          "name": "memberships_organization_id_organizations_id_fk",
+          "tableFrom": "memberships",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "memberships_org_user": {
+          "name": "memberships_org_user",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "user_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "memberships_role": {
+          "name": "memberships_role",
+          "value": "\"app\".\"memberships\".\"role\" in ('owner', 'admin', 'operator', 'sales', 'viewer')"
+        },
+        "memberships_status": {
+          "name": "memberships_status",
+          "value": "\"app\".\"memberships\".\"status\" in ('active', 'suspended')"
+        },
+        "memberships_email_lower": {
+          "name": "memberships_email_lower",
+          "value": "\"app\".\"memberships\".\"email\" = lower(\"app\".\"memberships\".\"email\")"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.organizations": {
+      "name": "organizations",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "timezone": {
+          "name": "timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "organizations_name_len": {
+          "name": "organizations_name_len",
+          "value": "char_length(\"app\".\"organizations\".\"name\") between 1 and 200"
+        },
+        "organizations_status": {
+          "name": "organizations_status",
+          "value": "\"app\".\"organizations\".\"status\" in ('active', 'suspended')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.permission_attestations": {
+      "name": "permission_attestations",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "import_job_id": {
+          "name": "import_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_sha256": {
+          "name": "file_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "row_scope": {
+          "name": "row_scope",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "channels": {
+          "name": "channels",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "purpose": {
+          "name": "purpose",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "legal_basis": {
+          "name": "legal_basis",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_description": {
+          "name": "source_description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence_refs": {
+          "name": "evidence_refs",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "declaration_text_version": {
+          "name": "declaration_text_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "declaration_text_sha256": {
+          "name": "declaration_text_sha256",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attested_by": {
+          "name": "attested_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attester_role": {
+          "name": "attester_role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "reauthenticated_at": {
+          "name": "reauthenticated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attested_at": {
+          "name": "attested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "permission_attestations_organization_id_organizations_id_fk": {
+          "name": "permission_attestations_organization_id_organizations_id_fk",
+          "tableFrom": "permission_attestations",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "permission_attestations_job_sha_fk": {
+          "name": "permission_attestations_job_sha_fk",
+          "tableFrom": "permission_attestations",
+          "tableTo": "import_jobs",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "import_job_id",
+            "file_sha256"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "file_sha256"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "permission_attestations_org_id": {
+          "name": "permission_attestations_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "permission_attestations_sha256": {
+          "name": "permission_attestations_sha256",
+          "value": "\"app\".\"permission_attestations\".\"file_sha256\" ~ '^[0-9a-f]{64}$'"
+        },
+        "permission_attestations_row_scope": {
+          "name": "permission_attestations_row_scope",
+          "value": "(\"app\".\"permission_attestations\".\"row_scope\" = '{\"type\":\"all\"}'::jsonb)\n          or coalesce(\n               \"app\".\"permission_attestations\".\"row_scope\" ->> 'type' = 'rows'\n               and jsonb_typeof(\"app\".\"permission_attestations\".\"row_scope\" -> 'from') = 'number'\n               and jsonb_typeof(\"app\".\"permission_attestations\".\"row_scope\" -> 'to') = 'number'\n               and (\"app\".\"permission_attestations\".\"row_scope\" ->> 'from')::numeric >= 1\n               and (\"app\".\"permission_attestations\".\"row_scope\" ->> 'to')::numeric >= (\"app\".\"permission_attestations\".\"row_scope\" ->> 'from')::numeric\n               and (\"app\".\"permission_attestations\".\"row_scope\" - 'type' - 'from' - 'to') = '{}'::jsonb,\n             false)"
+        },
+        "permission_attestations_channels": {
+          "name": "permission_attestations_channels",
+          "value": "cardinality(\"app\".\"permission_attestations\".\"channels\") >= 1 and \"app\".\"permission_attestations\".\"channels\" <@ array['email', 'whatsapp', 'phone']::text[]"
+        },
+        "permission_attestations_purpose": {
+          "name": "permission_attestations_purpose",
+          "value": "\"app\".\"permission_attestations\".\"purpose\" in ('commercial_reactivation', 'service_followup')"
+        },
+        "permission_attestations_legal_basis": {
+          "name": "permission_attestations_legal_basis",
+          "value": "\"app\".\"permission_attestations\".\"legal_basis\" in ('consent', 'legitimate_interest', 'contract')"
+        },
+        "permission_attestations_source_description": {
+          "name": "permission_attestations_source_description",
+          "value": "coalesce(btrim(\"app\".\"permission_attestations\".\"source_description\"), '') <> ''"
+        },
+        "permission_attestations_evidence": {
+          "name": "permission_attestations_evidence",
+          "value": "jsonb_typeof(\"app\".\"permission_attestations\".\"evidence_refs\") = 'array' and jsonb_array_length(\"app\".\"permission_attestations\".\"evidence_refs\") >= 1"
+        },
+        "permission_attestations_declaration_version": {
+          "name": "permission_attestations_declaration_version",
+          "value": "coalesce(btrim(\"app\".\"permission_attestations\".\"declaration_text_version\"), '') <> ''"
+        },
+        "permission_attestations_declaration_sha256": {
+          "name": "permission_attestations_declaration_sha256",
+          "value": "\"app\".\"permission_attestations\".\"declaration_text_sha256\" ~ '^[0-9a-f]{64}$'"
+        },
+        "permission_attestations_role": {
+          "name": "permission_attestations_role",
+          "value": "\"app\".\"permission_attestations\".\"attester_role\" in ('owner', 'admin')"
+        },
+        "permission_attestations_reauth_window": {
+          "name": "permission_attestations_reauth_window",
+          "value": "\"app\".\"permission_attestations\".\"reauthenticated_at\" <= \"app\".\"permission_attestations\".\"attested_at\"\n          and \"app\".\"permission_attestations\".\"reauthenticated_at\" >= \"app\".\"permission_attestations\".\"attested_at\" - interval '10 minutes'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.suppression_entries": {
+      "name": "suppression_entries",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "channel": {
+          "name": "channel",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "purpose": {
+          "name": "purpose",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value_kind": {
+          "name": "value_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value_hmac": {
+          "name": "value_hmac",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key_version": {
+          "name": "key_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "effect": {
+          "name": "effect",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'block'"
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope_justification": {
+          "name": "scope_justification",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pending_review": {
+          "name": "pending_review",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "reviewed_by": {
+          "name": "reviewed_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_at": {
+          "name": "reviewed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "review_justification": {
+          "name": "review_justification",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "supersedes_id": {
+          "name": "supersedes_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "supersedes_pending_review": {
+          "name": "supersedes_pending_review",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "release_target_id": {
+          "name": "release_target_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "as": "case when effect = 'release' then supersedes_id end",
+            "type": "stored"
+          }
+        },
+        "release_target_effect": {
+          "name": "release_target_effect",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "generated": {
+            "as": "case when effect = 'release' then 'block' end",
+            "type": "stored"
+          }
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "retain_until": {
+          "name": "retain_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "suppression_entries_one_successor": {
+          "name": "suppression_entries_one_successor",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "supersedes_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"app\".\"suppression_entries\".\"supersedes_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "suppression_entries_lookup_idx": {
+          "name": "suppression_entries_lookup_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "value_hmac",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "key_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "suppression_entries_organization_id_organizations_id_fk": {
+          "name": "suppression_entries_organization_id_organizations_id_fk",
+          "tableFrom": "suppression_entries",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "suppression_entries_supersedes_fk": {
+          "name": "suppression_entries_supersedes_fk",
+          "tableFrom": "suppression_entries",
+          "tableTo": "suppression_entries",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "supersedes_id",
+            "value_kind",
+            "value_hmac",
+            "key_version",
+            "supersedes_pending_review"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "value_kind",
+            "value_hmac",
+            "key_version",
+            "pending_review"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "suppression_entries_release_scope_fk": {
+          "name": "suppression_entries_release_scope_fk",
+          "tableFrom": "suppression_entries",
+          "tableTo": "suppression_entries",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "release_target_id",
+            "channel",
+            "purpose",
+            "release_target_effect"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id",
+            "channel",
+            "purpose",
+            "effect"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "suppression_entries_org_id": {
+          "name": "suppression_entries_org_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "suppression_entries_identity_key": {
+          "name": "suppression_entries_identity_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id",
+            "value_kind",
+            "value_hmac",
+            "key_version",
+            "pending_review"
+          ]
+        },
+        "suppression_entries_scope_key": {
+          "name": "suppression_entries_scope_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id",
+            "channel",
+            "purpose",
+            "effect"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "suppression_entries_no_self": {
+          "name": "suppression_entries_no_self",
+          "value": "\"app\".\"suppression_entries\".\"supersedes_id\" <> \"app\".\"suppression_entries\".\"id\""
+        },
+        "suppression_entries_channel": {
+          "name": "suppression_entries_channel",
+          "value": "\"app\".\"suppression_entries\".\"channel\" in ('email', 'whatsapp', 'phone', 'all')"
+        },
+        "suppression_entries_purpose": {
+          "name": "suppression_entries_purpose",
+          "value": "\"app\".\"suppression_entries\".\"purpose\" in ('commercial_reactivation', 'service_followup', 'all')"
+        },
+        "suppression_entries_value_kind": {
+          "name": "suppression_entries_value_kind",
+          "value": "\"app\".\"suppression_entries\".\"value_kind\" in ('email', 'phone', 'external_ref')"
+        },
+        "suppression_entries_kind_channel": {
+          "name": "suppression_entries_kind_channel",
+          "value": "(\"app\".\"suppression_entries\".\"value_kind\" = 'external_ref' and \"app\".\"suppression_entries\".\"channel\" = 'all') or (\"app\".\"suppression_entries\".\"value_kind\" <> 'external_ref' and (\"app\".\"suppression_entries\".\"channel\" = 'all' or (\"app\".\"suppression_entries\".\"channel\" = 'email') = (\"app\".\"suppression_entries\".\"value_kind\" = 'email')))"
+        },
+        "suppression_entries_hmac_len": {
+          "name": "suppression_entries_hmac_len",
+          "value": "octet_length(\"app\".\"suppression_entries\".\"value_hmac\") = 32"
+        },
+        "suppression_entries_key_version": {
+          "name": "suppression_entries_key_version",
+          "value": "\"app\".\"suppression_entries\".\"key_version\" ~ '^v[0-9]+$'"
+        },
+        "suppression_entries_effect": {
+          "name": "suppression_entries_effect",
+          "value": "\"app\".\"suppression_entries\".\"effect\" in ('block', 'release')"
+        },
+        "suppression_entries_reason": {
+          "name": "suppression_entries_reason",
+          "value": "\"app\".\"suppression_entries\".\"reason\" in ('opt_out', 'bounce', 'complaint', 'manual', 'legal', 'erasure')"
+        },
+        "suppression_entries_source": {
+          "name": "suppression_entries_source",
+          "value": "coalesce(btrim(\"app\".\"suppression_entries\".\"source\"), '') <> ''"
+        },
+        "suppression_entries_scope_justification": {
+          "name": "suppression_entries_scope_justification",
+          "value": "(\"app\".\"suppression_entries\".\"channel\" <> 'all' and \"app\".\"suppression_entries\".\"purpose\" <> 'all') or coalesce(btrim(\"app\".\"suppression_entries\".\"scope_justification\"), '') <> ''"
+        },
+        "suppression_entries_supersedes_review_flag": {
+          "name": "suppression_entries_supersedes_review_flag",
+          "value": "(\"app\".\"suppression_entries\".\"supersedes_id\" is null) = (\"app\".\"suppression_entries\".\"supersedes_pending_review\" is null)"
+        },
+        "suppression_entries_review_required": {
+          "name": "suppression_entries_review_required",
+          "value": "\"app\".\"suppression_entries\".\"supersedes_id\" is null or (\n            \"app\".\"suppression_entries\".\"reviewed_by\" is not null\n            and \"app\".\"suppression_entries\".\"reviewed_at\" is not null\n            and \"app\".\"suppression_entries\".\"reviewed_at\" <= \"app\".\"suppression_entries\".\"created_at\"\n            and coalesce(btrim(\"app\".\"suppression_entries\".\"review_justification\"), '') <> '')"
+        },
+        "suppression_entries_release_requires_target": {
+          "name": "suppression_entries_release_requires_target",
+          "value": "\"app\".\"suppression_entries\".\"effect\" <> 'release' or \"app\".\"suppression_entries\".\"supersedes_id\" is not null"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "app.timeline_events": {
+      "name": "timeline_events",
+      "schema": "app",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deal_id": {
+          "name": "deal_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "direction": {
+          "name": "direction",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at_assumed_tz": {
+          "name": "occurred_at_assumed_tz",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "author": {
+          "name": "author",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "summary": {
+          "name": "summary",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sensitivity": {
+          "name": "sensitivity",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'normal'"
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_ref": {
+          "name": "source_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "import_job_id": {
+          "name": "import_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "source_row_number": {
+          "name": "source_row_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "import_row_id": {
+          "name": "import_row_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "dedup_key": {
+          "name": "dedup_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "raw": {
+          "name": "raw",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "timeline_events_contact_idx": {
+          "name": "timeline_events_contact_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "contact_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "timeline_events_organization_id_organizations_id_fk": {
+          "name": "timeline_events_organization_id_organizations_id_fk",
+          "tableFrom": "timeline_events",
+          "tableTo": "organizations",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "timeline_events_contact_fk": {
+          "name": "timeline_events_contact_fk",
+          "tableFrom": "timeline_events",
+          "tableTo": "contacts",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "contact_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "timeline_events_deal_fk": {
+          "name": "timeline_events_deal_fk",
+          "tableFrom": "timeline_events",
+          "tableTo": "deals",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "deal_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "timeline_events_job_fk": {
+          "name": "timeline_events_job_fk",
+          "tableFrom": "timeline_events",
+          "tableTo": "import_jobs",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "organization_id",
+            "import_job_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "timeline_events_dedup": {
+          "name": "timeline_events_dedup",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "dedup_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "timeline_events_type": {
+          "name": "timeline_events_type",
+          "value": "\"app\".\"timeline_events\".\"type\" in ('call', 'email', 'message', 'meeting', 'proposal', 'note', 'stage_change', 'purchase', 'other')"
+        },
+        "timeline_events_direction": {
+          "name": "timeline_events_direction",
+          "value": "\"app\".\"timeline_events\".\"direction\" is null or \"app\".\"timeline_events\".\"direction\" in ('inbound', 'outbound')"
+        },
+        "timeline_events_sensitivity": {
+          "name": "timeline_events_sensitivity",
+          "value": "\"app\".\"timeline_events\".\"sensitivity\" in ('normal', 'sensitive')"
+        },
+        "timeline_events_row_origin": {
+          "name": "timeline_events_row_origin",
+          "value": "\"app\".\"timeline_events\".\"source_row_number\" is null or (\"app\".\"timeline_events\".\"source_row_number\" >= 1 and \"app\".\"timeline_events\".\"import_job_id\" is not null)"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {
+    "app": "app",
+    "ops": "ops"
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

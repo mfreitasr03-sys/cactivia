@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createDatabase } from '@retorna/db';
+import { createDatabase, withMember } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
   coveringBlock,
   createSuppressionBlock,
   createSuppressionBlockSystem,
+  ensureErasureSuppressions,
   releaseSuppressionBlock,
   resolveActiveSuppressions,
   revokePermissionWithSuppression,
@@ -503,5 +504,149 @@ describe('validações e caminhos de erro (cobertura PR 2.7b)', () => {
     const second = await revokePermissionWithSuppression(workerDb, ringV2, base);
     expect(second.alreadySuppressed).toBe(true);
     expect(second.suppressionEntryId).toBe(first.suppressionEntryId);
+  });
+});
+
+describe('ensureErasureSuppressions — garantia D12 (correção PR #22)', () => {
+  const email = () => `d12-${randomUUID()}@x.test`;
+
+  /** Semeia um block all/all de outro motivo para a identidade. */
+  async function seedForeignBlock(orgId: string, value: string, reason: 'opt_out' | 'legal') {
+    return createSuppressionBlockSystem(workerDb, orgId, ringV2, {
+      valueKind: 'email',
+      value,
+      channel: 'all',
+      purpose: 'all',
+      reason,
+      source: 'manual',
+      scopeJustification: `Block ${reason} de teste (alcance total).`,
+    });
+  }
+
+  /** Blocks VIGENTES da identidade, por motivo. */
+  async function vigenteByReason(orgId: string, value: string) {
+    const actives = await activeFor(webDb, orgId, 'email', value);
+    const byReason = (reason: string) =>
+      actives.filter((e) => e.effect === 'block' && e.reason === reason);
+    return {
+      all: actives,
+      erasure: byReason('erasure'),
+      foreign: actives.filter((e) => e.effect === 'block' && e.reason !== 'erasure'),
+    };
+  }
+
+  async function ensure(orgId: string, userId: string, value: string) {
+    return withMember(webDb, { organizationId: orgId, userId }, async (tx) =>
+      ensureErasureSuppressions(tx, orgId, ringV2, userId, {
+        emails: [value],
+        phones: [],
+        externalRefs: [],
+      }),
+    );
+  }
+
+  it('somente opt_out vigente: ensure cria block erasure sem tocar no opt_out', async () => {
+    const { ctx } = await makeOrg();
+    const value = email();
+    const foreign = await seedForeignBlock(ctx.organizationId, value, 'opt_out');
+    const ensured = await ensure(ctx.organizationId, ctx.userId, value);
+    expect(ensured).toBe(1);
+    const { erasure, foreign: after } = await vigenteByReason(ctx.organizationId, value);
+    expect(erasure).toHaveLength(1);
+    expect(erasure[0]!.channel).toBe('all');
+    expect(erasure[0]!.purpose).toBe('all');
+    expect(after).toHaveLength(1);
+    expect(after[0]!.id).toBe(foreign.entryId);
+  });
+
+  it('somente legal vigente: ensure cria block erasure sem tocar no legal', async () => {
+    const { ctx } = await makeOrg();
+    const value = email();
+    const foreign = await seedForeignBlock(ctx.organizationId, value, 'legal');
+    const ensured = await ensure(ctx.organizationId, ctx.userId, value);
+    expect(ensured).toBe(1);
+    const { erasure, foreign: after } = await vigenteByReason(ctx.organizationId, value);
+    expect(erasure).toHaveLength(1);
+    expect(after).toHaveLength(1);
+    expect(after[0]!.id).toBe(foreign.entryId);
+  });
+
+  it('erasure vigente: ensure reutiliza sem duplicar', async () => {
+    const { ctx } = await makeOrg();
+    const value = email();
+    const first = await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+      valueKind: 'email',
+      value,
+      channel: 'all',
+      purpose: 'all',
+      reason: 'erasure',
+      source: 'contact_erasure',
+      scopeJustification: 'Exclusão de contato (D12): alcance total do identificador.',
+    });
+    const ensured = await ensure(ctx.organizationId, ctx.userId, value);
+    expect(ensured).toBe(1);
+    const { erasure } = await vigenteByReason(ctx.organizationId, value);
+    expect(erasure).toHaveLength(1);
+    expect(erasure[0]!.id).toBe(first.entryId);
+  });
+
+  it('erasure e opt_out vigentes: ambos permanecem intactos', async () => {
+    const { ctx } = await makeOrg();
+    const value = email();
+    const foreign = await seedForeignBlock(ctx.organizationId, value, 'opt_out');
+    const own = await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+      valueKind: 'email',
+      value,
+      channel: 'all',
+      purpose: 'all',
+      reason: 'erasure',
+      source: 'contact_erasure',
+      scopeJustification: 'Exclusão de contato (D12): alcance total do identificador.',
+    });
+    const ensured = await ensure(ctx.organizationId, ctx.userId, value);
+    expect(ensured).toBe(1);
+    const { erasure, foreign: after } = await vigenteByReason(ctx.organizationId, value);
+    expect(erasure).toHaveLength(1);
+    expect(erasure[0]!.id).toBe(own.entryId);
+    expect(after).toHaveLength(1);
+    expect(after[0]!.id).toBe(foreign.entryId);
+  });
+
+  it('release de block all/all funciona (herda justificativa de alcance)', async () => {
+    const { ctx } = await makeOrg();
+    const value = email();
+    const block = await seedForeignBlock(ctx.organizationId, value, 'opt_out');
+    const released = await releaseSuppressionBlock(webDb, ctx, block.entryId, 'liberação de teste');
+    expect(released.entryId).toBeTruthy();
+    const { foreign } = await vigenteByReason(ctx.organizationId, value);
+    expect(foreign).toHaveLength(0);
+  });
+
+  it('erasure liberado: não satisfaz — ensure cria novo block', async () => {
+    const { ctx } = await makeOrg();
+    const value = email();
+    const old = await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+      valueKind: 'email',
+      value,
+      channel: 'all',
+      purpose: 'all',
+      reason: 'erasure',
+      source: 'contact_erasure',
+      scopeJustification: 'Exclusão de contato (D12): alcance total do identificador.',
+    });
+    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste');
+    const ensured = await ensure(ctx.organizationId, ctx.userId, value);
+    expect(ensured).toBe(1);
+    const { erasure } = await vigenteByReason(ctx.organizationId, value);
+    expect(erasure).toHaveLength(1);
+    expect(erasure[0]!.id).not.toBe(old.entryId);
+    // O block antigo segue liberado (com sucessor); não foi ressuscitado.
+    const rows = await queryAs<{ id: string; hasSuccessor: boolean }>(
+      ctx.organizationId,
+      `select e.id, exists (select 1 from app.suppression_entries s where s.supersedes_id = e.id) as "hasSuccessor"
+         from app.suppression_entries e where e.id = $1`,
+      [old.entryId],
+    );
+    expect(rows[0]!.hasSuccessor).toBe(true);
   });
 });
