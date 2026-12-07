@@ -315,18 +315,18 @@ export async function finalizeImport(
         withMember(db, ctx, async (tx) => {
           const j = await lockJob(tx, jobId);
           if (j.status === 'uploading') {
+            // A web não tem UPDATE de `stats` (matriz da 0007, preservada): o
+            // motivo da falha vai nos metadados do evento de auditoria.
             await tx.execute(sql`
-              update app.import_jobs
-                 set status = 'failed',
-                     stats = ${JSON.stringify({ failureStage: 'reading', reason: code ?? 'invalid_file' })}::jsonb
-               where id = ${jobId}`);
+              update app.import_jobs set status = 'failed'
+               where id = ${jobId} and status = 'uploading'`);
             await recordAudit(tx, {
               organizationId: ctx.organizationId,
               actor: { type: 'user', id: ctx.userId },
               action: 'import.failed',
               entityType: 'import_job',
               entityId: jobId,
-              metadata: { failureStage: 'reading' },
+              metadata: { failureStage: 'reading', reason: code ?? 'invalid_file' },
             });
           }
         }),
@@ -350,7 +350,7 @@ export async function finalizeImport(
       await tx.execute(sql`
         update app.import_jobs
            set file_sha256 = ${fileSha256}, byte_size = ${byteSize}, row_count = ${rowCount}
-         where id = ${jobId}`);
+         where id = ${jobId} and status = 'uploading'`);
       await recordAudit(tx, {
         organizationId: ctx.organizationId,
         actor: { type: 'user', id: ctx.userId },
