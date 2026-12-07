@@ -8,7 +8,8 @@
     "./config": "./src/config/index.ts",
     "./jobs": "./src/jobs/index.ts",
     "./tenancy": "./src/tenancy/index.ts",
-    "./audit": "./src/audit/index.ts"
+    "./audit": "./src/audit/index.ts",
+    "./imports": "./src/imports/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "pg-boss": "^12.41.0"
   }
 }
