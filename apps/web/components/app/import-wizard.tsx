@@ -17,7 +17,9 @@ import {
 } from '../../lib/imports-ui';
 import {
   ApiFailure,
+  CreateAmbiguousError,
   ImportFlow,
+  JobStateError,
   NetworkFailure,
   type FlowStep,
   type ImportFlowTransport,
@@ -83,6 +85,9 @@ function httpTransport(base: string): ImportFlowTransport {
     async finalize(jobId) {
       await send(() => fetch(`${base}/${jobId}/finalize`, { method: 'POST' }));
     },
+    async cancel(jobId) {
+      await send(() => fetch(`${base}/${jobId}/cancel`, { method: 'POST' }));
+    },
     async declare(jobId, body) {
       await send(() =>
         fetch(`${base}/${jobId}/declaration`, {
@@ -146,6 +151,9 @@ export function ImportWizard({
     total: 0,
   });
   const [status, setStatus] = useState<ImportStatus | null>(null);
+  const [failureKind, setFailureKind] = useState<'generic' | 'create-ambiguous' | 'job-state'>(
+    'generic',
+  );
   const flowRef = useRef<ImportFlow | null>(null);
   const declarationBlocked = declarationVersions.length === 0;
 
@@ -191,6 +199,12 @@ export function ImportWizard({
   const hasSensitive = headers.some((h) => draft.classByHeader[h] === 'sensitive');
 
   function describeError(e: unknown): string {
+    if (e instanceof CreateAmbiguousError) {
+      return 'A criação da importação ficou indeterminada: o servidor pode ter criado a importação sem a resposta chegar. Para não duplicar, nenhuma nova criação será tentada. Confira a lista de importações — se ela existir lá, você pode acompanhá-la ou cancelá-la; se não existir, feche e comece de novo.';
+    }
+    if (e instanceof JobStateError) {
+      return `A importação terminou no estado "${statusLabel(e.jobStatus)}" e não pode continuar. Nada será retomado nem tratado como sucesso — o registro permanece na lista com o estado real.`;
+    }
     if (e instanceof NetworkFailure) {
       return 'Falha de rede: a resposta do servidor não chegou. Nada foi dado como concluído — ao retomar, o estado da importação é conferido antes de repetir qualquer etapa.';
     }
@@ -227,19 +241,43 @@ export function ImportWizard({
       setPhase('acompanhando');
     } catch (e) {
       setError(describeError(e));
+      setFailureKind(
+        e instanceof CreateAmbiguousError
+          ? 'create-ambiguous'
+          : e instanceof JobStateError
+            ? 'job-state'
+            : 'generic',
+      );
       setPhase('recuperacao');
     }
   }
 
-  /** Desiste do job atual (cancelando-o no servidor) e volta ao início. */
+  /**
+   * Desiste do job atual e volta ao início — somente com o cancelamento
+   * confirmado pelo servidor (ou o job já terminal). Se o cancelamento não
+   * puder ser confirmado, o estado é preservado e nada é dado como cancelado.
+   */
   async function abandon() {
-    const jobId = flowRef.current?.jobId;
-    if (jobId) {
-      await fetch(`${base}/${jobId}/cancel`, { method: 'POST' }).catch(() => null);
+    const current = flowRef.current;
+    if (!current?.jobId) {
+      flowRef.current = null;
+      setError(null);
+      setPhase('arquivo');
+      return;
     }
-    flowRef.current = null;
-    setError(null);
-    setPhase('arquivo');
+    const result = await current.cancelForRestart();
+    if (result.outcome === 'reset') {
+      flowRef.current = null;
+      setError(null);
+      setFailureKind('generic');
+      setPhase('arquivo');
+      return;
+    }
+    setError(
+      result.status
+        ? `Não foi possível confirmar o cancelamento: a importação está em "${statusLabel(result.status)}" e foi preservada. Tente de novo em instantes.`
+        : 'Não foi possível confirmar o cancelamento (sem resposta do servidor). A importação foi preservada — nada foi dado como cancelado.',
+    );
   }
 
   // Polling do status enquanto acompanha — para no estado terminal ou ao sair.
@@ -488,28 +526,43 @@ export function ImportWizard({
       {phase === 'recuperacao' ? (
         <div className="mt-4 grid gap-4">
           <Alert tone="erro">{error}</Alert>
-          <p className="text-sm text-tinta-suave">
-            {flow?.jobId ? (
-              <>
-                Importação <strong>{flow.jobId.slice(0, 8)}</strong> já criada — a retomada usa{' '}
-                <strong>a mesma importação</strong>, a partir da etapa{' '}
-                <strong>{flow ? STEP_LABELS[flow.step].toLowerCase() : ''}</strong>. Nenhuma nova
-                importação será criada.
-              </>
-            ) : (
-              'A importação ainda não foi criada; retomar tenta criá-la.'
-            )}
-          </p>
+          {failureKind === 'generic' ? (
+            <p className="text-sm text-tinta-suave">
+              {flow?.jobId ? (
+                <>
+                  Importação <strong>{flow.jobId.slice(0, 8)}</strong> já criada — a retomada usa{' '}
+                  <strong>a mesma importação</strong>, a partir da etapa{' '}
+                  <strong>{flow ? STEP_LABELS[flow.step].toLowerCase() : ''}</strong>. Nenhuma nova
+                  importação será criada.
+                </>
+              ) : (
+                'A importação ainda não foi criada; retomar tenta criá-la.'
+              )}
+            </p>
+          ) : null}
           <div className="flex gap-3">
-            <Button onClick={() => void runFlow()}>Retomar de onde parou</Button>
-            {flow?.jobId ? (
-              <Button variant="perigo" onClick={() => void abandon()}>
-                Cancelar esta importação e recomeçar
+            {failureKind === 'create-ambiguous' || failureKind === 'job-state' ? (
+              <Button
+                onClick={() => {
+                  flowRef.current = null;
+                  onDone();
+                }}
+              >
+                Ir para a lista de importações
               </Button>
             ) : (
-              <Button variant="discreto" onClick={onCancel}>
-                Desistir por agora
-              </Button>
+              <>
+                <Button onClick={() => void runFlow()}>Retomar de onde parou</Button>
+                {flow?.jobId ? (
+                  <Button variant="perigo" onClick={() => void abandon()}>
+                    Cancelar esta importação e recomeçar
+                  </Button>
+                ) : (
+                  <Button variant="discreto" onClick={onCancel}>
+                    Desistir por agora
+                  </Button>
+                )}
+              </>
             )}
           </div>
         </div>
