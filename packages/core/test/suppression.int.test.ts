@@ -310,3 +310,198 @@ describe('serviço de supressão (PR 2.7a)', () => {
     expect(active).toHaveLength(1);
   });
 });
+
+describe('validações e caminhos de erro (cobertura PR 2.7b)', () => {
+  it('assertBlockInput rejeita combinações inválidas', async () => {
+    const { ctx } = await makeOrg();
+    const base = {
+      valueKind: 'email' as const,
+      value: 'v@x.com',
+      channel: 'email',
+      purpose: 'commercial_reactivation',
+      reason: 'manual',
+      source: 'manual',
+    };
+    await expect(
+      createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+        ...base,
+        channel: 'sms',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+        ...base,
+        purpose: 'marketing',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+        ...base,
+        reason: 'desconhecido',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+        ...base,
+        valueKind: 'phone',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
+        ...base,
+        channel: 'all',
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, { ...base, source: ' ' }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+  });
+
+  it('papel viewer não cria supressão (forbidden); substituição exige justificativa e alvo real', async () => {
+    const { ctx } = await makeOrg();
+    const viewerId = randomUUID();
+    const client = await migrator.connect();
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      await client.query(
+        `insert into app.memberships (organization_id, user_id, email, role, status)
+         values ($1, $2, 'viewer@x.test', 'viewer', 'active')`,
+        [ctx.organizationId, viewerId],
+      );
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+    await expect(
+      createSuppressionBlock(
+        webDb,
+        { organizationId: ctx.organizationId, userId: viewerId },
+        ringV2,
+        {
+          valueKind: 'email',
+          value: 'papel@x.com',
+          channel: 'email',
+          purpose: 'commercial_reactivation',
+          reason: 'manual',
+          source: 'manual',
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'forbidden' });
+
+    const block = await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'email',
+      value: 'subst@x.com',
+      channel: 'email',
+      purpose: 'commercial_reactivation',
+      reason: 'manual',
+      source: 'manual',
+    });
+    await expect(
+      createSuppressionBlock(webDb, ctx, ringV2, {
+        valueKind: 'email',
+        value: 'subst@x.com',
+        channel: 'email',
+        purpose: 'service_followup',
+        reason: 'manual',
+        source: 'manual',
+        supersedesEntryId: block.entryId,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      createSuppressionBlock(webDb, ctx, ringV2, {
+        valueKind: 'email',
+        value: 'subst@x.com',
+        channel: 'email',
+        purpose: 'service_followup',
+        reason: 'manual',
+        source: 'manual',
+        supersedesEntryId: randomUUID(),
+        reviewJustification: 'revisão de escopo',
+      }),
+    ).rejects.toMatchObject({ code: 'entry_not_found' });
+    const successor = await createSuppressionBlock(webDb, ctx, ringV2, {
+      valueKind: 'email',
+      value: 'subst@x.com',
+      channel: 'email',
+      purpose: 'service_followup',
+      reason: 'manual',
+      source: 'manual',
+      supersedesEntryId: block.entryId,
+      reviewJustification: 'revisão de escopo',
+    });
+    expect(successor.entryId).not.toBe(block.entryId);
+    // Liberar uma entrada que não é block é estado inválido.
+    await expect(
+      releaseSuppressionBlock(webDb, ctx, successor.entryId, '  '),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    const rel = await releaseSuppressionBlock(webDb, ctx, successor.entryId, 'encerrar');
+    await expect(releaseSuppressionBlock(webDb, ctx, rel.entryId, 'de novo')).rejects.toMatchObject(
+      { code: 'invalid_state' },
+    );
+  });
+
+  it('revogação: validações e alreadySuppressed', async () => {
+    const { ctx } = await makeOrg();
+    const { rows: chRows } = await (async () => {
+      const client = await migrator.connect();
+      try {
+        await client.query(`select set_config('app.organization_id', $1, false)`, [
+          ctx.organizationId,
+        ]);
+        const { rows: c } = await client.query<{ id: string }>(
+          `insert into app.contacts (organization_id, full_name, universe)
+           values ($1, 'Pessoa', 'lead') returning id`,
+          [ctx.organizationId],
+        );
+        const { rows: ch } = await client.query<{ id: string }>(
+          `insert into app.contact_channels (organization_id, contact_id, channel, value_normalized)
+           values ($1, $2, 'email', 'rev-cobertura@x.com') returning id`,
+          [ctx.organizationId, c[0]!.id],
+        );
+        await client.query(
+          `insert into app.communication_permissions
+             (organization_id, contact_channel_id, channel, purpose, legal_basis, status,
+              source, evidence, captured_at)
+           values ($1, $2, 'email', 'commercial_reactivation', 'consent', 'granted',
+                   'csv_import', '{"kind":"csv_row"}'::jsonb, '2026-01-10T10:00:00Z')`,
+          [ctx.organizationId, ch[0]!.id],
+        );
+        return { rows: ch };
+      } finally {
+        await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+        client.release();
+      }
+    })();
+    const channelId = chRows[0]!.id;
+    const base = {
+      organizationId: ctx.organizationId,
+      contactChannelId: channelId,
+      purpose: 'commercial_reactivation',
+      revocationSource: 'subscriber_request',
+      suppressionChannel: 'email',
+      suppressionReason: 'opt_out',
+    };
+    await expect(
+      revokePermissionWithSuppression(workerDb, ringV2, { ...base, purpose: 'marketing' }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      revokePermissionWithSuppression(workerDb, ringV2, { ...base, revocationSource: ' ' }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      revokePermissionWithSuppression(workerDb, ringV2, { ...base, suppressionChannel: 'sms' }),
+    ).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(
+      revokePermissionWithSuppression(workerDb, ringV2, {
+        ...base,
+        contactChannelId: randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: 'entry_not_found' });
+    const first = await revokePermissionWithSuppression(workerDb, ringV2, base);
+    expect(first.alreadySuppressed).toBe(false);
+    const second = await revokePermissionWithSuppression(workerDb, ringV2, base);
+    expect(second.alreadySuppressed).toBe(true);
+    expect(second.suppressionEntryId).toBe(first.suppressionEntryId);
+  });
+});

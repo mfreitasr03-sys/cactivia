@@ -399,3 +399,17 @@ describe('evaluateContactEligibility (PR 2.7b)', () => {
     expect(after.reason).toBe('permission_revoked');
   });
 });
+
+describe('evaluateContactEligibility — falha em contexto de membro', () => {
+  it('banco inalcançável vira unknown/evaluation_failed também na variante de membro', async () => {
+    const badDb = createDatabase('postgres://retorna_app:x@127.0.0.1:1/db', 'test-elig-bad-member');
+    const d = await evaluateContactEligibility(
+      badDb,
+      { organizationId: randomUUID(), userId: randomUUID() },
+      ringBoth,
+      { contactChannelId: randomUUID(), purpose: P },
+    );
+    expect([d.result, d.reason]).toEqual(['unknown', 'evaluation_failed']);
+    await badDb.$client.end().catch(() => null);
+  });
+});
