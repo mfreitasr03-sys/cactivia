@@ -24,10 +24,23 @@ import { recordAudit } from '../audit';
  * `source_row_number`) sobrevive; `import_row_id` vira nulo pelas FKs
  * `SET NULL` já definidas (§10.7).
  *
+ * Registro em auditoria — reconciliação de dois invariantes: a política de
+ * `audit_log` (migração 0005) só aceita ator `system` do papel do worker, e
+ * as exclusões são do papel de migração; nenhum dos dois pode fazer o papel
+ * do outro na mesma transação. O desenho, sem afrouxar nenhuma política:
+ *
+ * 1. na transação do expurgo (migração), além das exclusões, o job recebe o
+ *    marcador durável `stats.purged` com os contadores — atômico com elas;
+ * 2. com uma conexão do papel do worker (`auditDb`), cada job marcado e
+ *    ainda sem o evento recebe `import.data_purged` em `audit_log`.
+ *
+ * Se a execução cair entre os passos, a próxima completa o registro (o
+ * passo 2 varre todos os marcados, não só os do dia). Sem `auditDb`, o
+ * expurgo acontece e o registro fica pendente — nunca o contrário.
+ *
  * Idempotência e recuperação: job já expurgado não tem partes nem staging,
  * logo não é mais candidato; uma falha no meio da execução deixa os jobs
- * restantes para a próxima — cada job é atômico (exclusões + auditoria na
- * mesma transação).
+ * restantes para a próxima — cada job é atômico.
  */
 
 export const IMPORT_RETENTION_DAYS = 30;
@@ -35,12 +48,20 @@ export const IMPORT_RETENTION_DAYS = 30;
 export interface PurgeExpiredImportsOptions {
   retentionDays?: number;
   now?: Date;
+  /** Conexão com o papel do worker, para o registro em `audit_log`. */
+  auditDb?: Database;
 }
 
 export interface PurgedImportJob {
   importJobId: string;
   filesDeleted: number;
   rowsDeleted: number;
+}
+
+export interface PurgeExpiredImportsResult {
+  jobs: PurgedImportJob[];
+  /** Eventos `import.data_purged` gravados nesta execução. */
+  auditsRecorded: number;
 }
 
 function rowsOf<T>(result: unknown): T[] {
@@ -51,7 +72,7 @@ export async function purgeExpiredImportData(
   db: Database,
   organizationId: string,
   options: PurgeExpiredImportsOptions = {},
-): Promise<{ jobs: PurgedImportJob[] }> {
+): Promise<PurgeExpiredImportsResult> {
   const retentionDays = options.retentionDays ?? IMPORT_RETENTION_DAYS;
   const now = (options.now ?? new Date()).toISOString();
 
@@ -87,17 +108,60 @@ export async function purgeExpiredImportData(
           select count(*)::int as n from d`),
       )[0]!.n;
       if (files + rowsDeleted === 0) return null;
+      const marker = {
+        purged: { at: now, filesDeleted: files, rowsDeleted, retentionDays },
+      };
+      await tx.execute(sql`
+        update app.import_jobs
+        set stats = coalesce(stats, '{}'::jsonb) || ${JSON.stringify(marker)}::jsonb
+        where id = ${candidate.id}`);
+      return { importJobId: candidate.id, filesDeleted: files, rowsDeleted };
+    });
+    if (purged) jobs.push(purged);
+  }
+
+  let auditsRecorded = 0;
+  if (options.auditDb) {
+    auditsRecorded = await recordPendingPurgeAudits(options.auditDb, organizationId);
+  }
+  return { jobs, auditsRecorded };
+}
+
+/** Passo 2: grava `import.data_purged` para todo job marcado e sem evento. */
+async function recordPendingPurgeAudits(db: Database, organizationId: string): Promise<number> {
+  const marked = await withTenant(db, organizationId, async (tx) =>
+    rowsOf<{ id: string; purged: PurgedImportJob & { at: string; retentionDays: number } }>(
+      await tx.execute(sql`
+        select id, stats -> 'purged' as purged from app.import_jobs
+        where stats -> 'purged' is not null order by id`),
+    ),
+  );
+  let recorded = 0;
+  for (const job of marked) {
+    const done = await withTenant(db, organizationId, async (tx) => {
+      const existing = rowsOf<{ n: number }>(
+        await tx.execute(sql`
+          select count(*)::int as n from app.audit_log
+          where action = 'import.data_purged' and entity_type = 'import_job'
+            and entity_id = ${job.id}`),
+      );
+      if (existing[0]!.n > 0) return false;
       await recordAudit(tx, {
         organizationId,
         actor: { type: 'system' },
         action: 'import.data_purged',
         entityType: 'import_job',
-        entityId: candidate.id,
-        metadata: { filesDeleted: files, rowsDeleted, retentionDays },
+        entityId: job.id,
+        metadata: {
+          filesDeleted: job.purged.filesDeleted,
+          rowsDeleted: job.purged.rowsDeleted,
+          retentionDays: job.purged.retentionDays,
+          purgedAt: job.purged.at,
+        },
       });
-      return { importJobId: candidate.id, filesDeleted: files, rowsDeleted };
+      return true;
     });
-    if (purged) jobs.push(purged);
+    if (done) recorded += 1;
   }
-  return { jobs };
+  return recorded;
 }

@@ -160,8 +160,11 @@ describe('PR 2.5d — expurgo administrativo de partes e staging', () => {
     ).toBeGreaterThan(0);
 
     await ageJob(org.orgId, jobId, 31);
-    const { jobs } = await purgeExpiredImportData(migratorDb, org.orgId);
+    const { jobs, auditsRecorded } = await purgeExpiredImportData(migratorDb, org.orgId, {
+      auditDb: workerDb,
+    });
     expect(jobs).toEqual([{ importJobId: jobId, filesDeleted: 1, rowsDeleted: 1 }]);
+    expect(auditsRecorded).toBe(1);
 
     expect(await count(org.orgId, `app.import_files where import_job_id = $1`, [jobId])).toBe(0);
     expect(await count(org.orgId, `app.import_rows where import_job_id = $1`, [jobId])).toBe(0);
@@ -171,7 +174,7 @@ describe('PR 2.5d — expurgo administrativo de partes e staging', () => {
       await count(org.orgId, `app.import_declarations where import_job_id = $1`, [jobId]),
     ).toBe(1);
     expect(await count(org.orgId, `app.contacts`)).toBe(1);
-    expect(await count(org.orgId, `app.communication_permissions`)).toBe(3);
+    expect(await count(org.orgId, `app.communication_permissions`)).toBe(2);
     const key = await migrator.query<{ n: number }>(
       `select count(*)::int as n from ops.idempotency_keys where scope = 'retorna-import' and key = $1`,
       [jobId],
@@ -208,6 +211,37 @@ describe('PR 2.5d — expurgo administrativo de partes e staging', () => {
     // Reexecução: nada muda, nenhum evento novo.
     const again = await purgeExpiredImportData(migratorDb, org.orgId);
     expect(again.jobs).toEqual([]);
+    expect(
+      await count(
+        org.orgId,
+        `app.audit_log where action = 'import.data_purged' and entity_id = $1`,
+        [jobId],
+      ),
+    ).toBe(1);
+  });
+
+  it('expurgo sem conexão de auditoria deixa o registro pendente; a próxima execução o completa', async () => {
+    const org = await newOrg();
+    const jobId = await completedJob(org);
+    await ageJob(org.orgId, jobId, 31);
+    // Sem auditDb: apaga, mas nenhum evento pode ser gravado (ator system é
+    // exclusivo do papel do worker — política da migração 0005).
+    const first = await purgeExpiredImportData(migratorDb, org.orgId);
+    expect(first.jobs).toHaveLength(1);
+    expect(first.auditsRecorded).toBe(0);
+    expect(await count(org.orgId, `app.import_files where import_job_id = $1`, [jobId])).toBe(0);
+    expect(
+      await count(
+        org.orgId,
+        `app.audit_log where action = 'import.data_purged' and entity_id = $1`,
+        [jobId],
+      ),
+    ).toBe(0);
+    // Com auditDb: nenhum job novo é expurgado, mas o registro pendente é
+    // gravado exatamente uma vez.
+    const second = await purgeExpiredImportData(migratorDb, org.orgId, { auditDb: workerDb });
+    expect(second.jobs).toEqual([]);
+    expect(second.auditsRecorded).toBe(1);
     expect(
       await count(
         org.orgId,

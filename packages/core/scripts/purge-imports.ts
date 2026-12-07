@@ -32,11 +32,19 @@ async function main(): Promise<void> {
     return;
   }
   const env = loadEnv(migratorEnvSchema);
+  const workerUrl = process.env['DATABASE_URL_WORKER'];
+  if (!workerUrl) {
+    console.error('DATABASE_URL_WORKER é necessária para o registro em auditoria do expurgo');
+    process.exitCode = 1;
+    return;
+  }
   const db = createDatabase(env.DATABASE_URL_MIGRATOR, 'retorna-purge-imports');
+  const auditDb = createDatabase(workerUrl, 'retorna-purge-imports-audit');
   try {
     for (const organizationId of orgs) {
-      const { jobs } = await purgeExpiredImportData(db, organizationId, {
+      const { jobs, auditsRecorded } = await purgeExpiredImportData(db, organizationId, {
         retentionDays: days,
+        auditDb,
       });
       for (const job of jobs) {
         console.info(
@@ -44,9 +52,14 @@ async function main(): Promise<void> {
         );
       }
       if (jobs.length === 0) console.info(`org ${organizationId}: nada a expurgar`);
+      if (auditsRecorded > 0)
+        console.info(
+          `org ${organizationId}: ${auditsRecorded} registro(s) de auditoria gravado(s)`,
+        );
     }
   } finally {
     await db.$client.end();
+    await auditDb.$client.end();
   }
 }
 

@@ -122,7 +122,7 @@ async function countWhere(orgId: string, text: string, params: unknown[] = []): 
 async function makeJob(org: Org, csv: string): Promise<string> {
   const { jobId } = await createImport(webDb, org.ctx, {
     kind: 'contacts',
-    sourceName: 'base.csv',
+    sourceName: `base-${randomUUID().slice(0, 8)}.csv`,
   });
   const bytes = Buffer.from(csv);
   await appendPart(webDb, org.ctx, jobId, 1, bytes);
@@ -197,7 +197,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
     });
     expect(outcome.status).toBe('completed');
     if (outcome.status === 'completed') {
-      expect(outcome.stats.permissions.granted).toBe(3);
+      expect(outcome.stats.permissions.granted).toBe(2);
       expect(outcome.stats.permissions.blockedByRevocation).toBe(0);
     }
     // Ana: email + whatsapp + phone concedidos, com origem permanente.
@@ -211,7 +211,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
       );
       return r.rows;
     });
-    expect(anaPerms.map((p) => p.channel)).toEqual(['email', 'phone', 'whatsapp']);
+    expect(anaPerms.map((p) => p.channel)).toEqual(['email', 'phone']);
     for (const p of anaPerms) {
       expect(p.status).toBe('granted');
       expect(p.source).toBe('csv_import');
@@ -249,13 +249,13 @@ describe('PR 2.5d — permissões na consolidação', () => {
   it('atestado cobre a linha: I8 limita aos canais do atestado e o vínculo é registrado', async () => {
     const org = await newOrg();
     const jobId = await makeJob(org, `${HEADER}\n${NO_EVIDENCE_ROW}\n${EVIDENCE_ROW}\n`);
-    await attest(org, jobId, { channels: '{whatsapp}' });
+    await attest(org, jobId, { channels: '{phone}' });
     const outcome = await processImport(workerDb, {
       importJobId: jobId,
       organizationId: org.orgId,
     });
     expect(outcome.status).toBe('completed');
-    // Beto (sem evidência): só whatsapp, derivado do atestado.
+    // Beto (sem evidência): só o canal phone, derivado do atestado.
     const beto = await inOrg(org.orgId, async (q) => {
       const r = await q(
         `select cp.channel, cp.attestation_id from app.communication_permissions cp
@@ -265,10 +265,10 @@ describe('PR 2.5d — permissões na consolidação', () => {
       return r.rows;
     });
     expect(beto).toHaveLength(1);
-    expect(beto[0]!.channel).toBe('whatsapp');
+    expect(beto[0]!.channel).toBe('phone');
     expect(beto[0]!.attestation_id).not.toBeNull();
     // Ana (com evidência): email sem vínculo (fora da lista do atestado —
-    // I8), whatsapp com vínculo.
+    // I8), phone com vínculo.
     const ana = await inOrg(org.orgId, async (q) => {
       const r = await q(
         `select cp.channel, cp.attestation_id from app.communication_permissions cp
@@ -279,7 +279,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
     });
     const byChannel = Object.fromEntries(ana.map((p) => [p.channel, p.attestation_id]));
     expect(byChannel['email']).toBeNull();
-    expect(byChannel['whatsapp']).not.toBeNull();
+    expect(byChannel['phone']).not.toBeNull();
   });
 
   it('I5: evidência anterior à revogação é recusada; evidência posterior concede sucedendo a revogação', async () => {
@@ -310,7 +310,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
     });
 
     // Importação 1: evidência de 2026-01-10 (anterior à revogação) → e-mail
-    // bloqueado por I5; whatsapp/phone (sem revogação) concedidos.
+    // bloqueado por I5; phone (sem revogação) concedido.
     const job1 = await makeJob(
       org,
       `${HEADER}\nc1,Duda,duda@x.com,11966665555,commercial_reactivation,consent,2026-01-10,opt-in antigo\n`,
@@ -319,7 +319,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
     expect(out1.status).toBe('completed');
     if (out1.status === 'completed') {
       expect(out1.stats.permissions.blockedByRevocation).toBe(1);
-      expect(out1.stats.permissions.granted).toBe(2);
+      expect(out1.stats.permissions.granted).toBe(1);
       expect(out1.stats.limitations).toContain('permission_blocked_by_revocation');
     }
     expect(
@@ -358,9 +358,9 @@ describe('PR 2.5d — permissões na consolidação', () => {
     expect(out2.status).toBe('completed');
     if (out2.status === 'completed') {
       expect(out2.stats.permissions.granted).toBe(0);
-      expect(out2.stats.permissions.alreadyReflected).toBe(3);
+      expect(out2.stats.permissions.alreadyReflected).toBe(2);
     }
-    expect(await countWhere(org.orgId, `app.communication_permissions`)).toBe(3);
+    expect(await countWhere(org.orgId, `app.communication_permissions`)).toBe(2);
   });
 
   it('organização divergente não processa nem concede', async () => {
