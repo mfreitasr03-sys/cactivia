@@ -28,3 +28,15 @@ export {
   valueKindForChannel,
   type SuppressionValueKind,
 } from './suppression-hmac';
+export {
+  ELIGIBILITY_RULES_VERSION,
+  decideEligibility,
+  evaluateContactEligibility,
+  evaluateContactEligibilitySystem,
+  getPermissionTail,
+  type DecideInput,
+  type EligibilityDecision,
+  type EligibilityReason,
+  type EligibilityResult,
+  type PermissionTail,
+} from './eligibility';

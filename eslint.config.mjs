@@ -15,6 +15,7 @@ export const WITH_TENANT_ALLOWED = [
   'packages/core/src/imports/consolidate.ts', // PR 2.5c: consolidação roda no worker, em contexto de sistema (ator system); a organização do payload é só localizador e o job é recarregado sob RLS — desenho do §12.10
   'packages/core/src/imports/purge.ts', // PR 2.5d: expurgo administrativo (§12.13) roda com o papel de migração, em contexto de sistema por organização (ator system), nunca a partir de requisição de usuário
   'packages/core/src/policy/suppression.ts', // PR 2.7a: fluxos de sistema de supressão/revogação (ator system, papel worker) operam por organização sem usuário; os fluxos de usuário do mesmo arquivo usam withMember
+  'packages/core/src/policy/eligibility.ts', // PR 2.7b: a variante de sistema do motor de elegibilidade avalia por organização sem usuário (worker/send gate futuro); a variante de usuário usa withMember
 ];
 
 export default tseslint.config(

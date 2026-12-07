@@ -59,3 +59,24 @@ export function summarizePermission(
   if (states.includes('expired')) return 'expired';
   return 'revoked';
 }
+
+/** Elegibilidade (Etapa 2.7b): rótulos de negócio, sem códigos internos. */
+export const ELIGIBILITY_RESULT_LABELS: Record<string, string> = {
+  eligible: 'Pode ser abordado',
+  ineligible: 'Não pode ser abordado',
+  blocked: 'Bloqueado',
+  unknown: 'Não foi possível verificar',
+};
+
+export const ELIGIBILITY_REASON_LABELS: Record<string, string> = {
+  permission_granted: 'permissão vigente e nenhuma supressão aplicável',
+  no_channel: 'destino não encontrado nesta organização',
+  no_evidence: 'sem evidência de autorização para esta finalidade',
+  permission_expired: 'a permissão registrada está expirada',
+  permission_revoked: 'a permissão foi revogada',
+  suppressed: 'existe uma supressão vigente para este destino e finalidade',
+  keyring_unavailable: 'verificação de supressão indisponível no momento',
+  key_version_unavailable: 'existe supressão registrada com chave antiga indisponível',
+  evaluation_failed: 'falha técnica durante a verificação',
+  inconsistent_data: 'dados inconsistentes encontrados na verificação',
+};

@@ -1,0 +1,360 @@
+import { sql } from 'drizzle-orm';
+import { withMember, withTenant, type Database, type Tx } from '@retorna/db';
+import type { SuppressionKeyring } from '@retorna/config';
+import type { MemberCtx } from '../imports';
+import { coveringBlock, findActiveSuppressions } from './suppression';
+import { SuppressionError, valueKindForChannel } from './suppression-hmac';
+
+/**
+ * Motor central de elegibilidade (Etapa 2.7b).
+ *
+ * Responde, para UM destino (contact_channel_id), UMA finalidade e UM
+ * instante: este destino pode ser abordado? A decisão é determinística,
+ * explicável (motivo estável + referências) e falha fechada: só
+ * autorização comprovada, vigente e não suprimida resulta em `eligible`;
+ * qualquer incerteza técnica resulta em `unknown`, nunca em autorização.
+ *
+ * A avaliação é uma leitura pura com consistência verificada: os wrappers
+ * de tenancy já executam consultas (set_config) na transação, o que torna
+ * um SET TRANSACTION tardio inócuo — em vez de depender do nível de
+ * isolamento, o motor lê o estado, relê uma impressão digital do mesmo
+ * estado e, se ela mudou no meio (revogação/block commitados durante a
+ * avaliação), relê tudo uma vez e decide sobre o estado mais recente. A
+ * decisão entregue corresponde sempre a UM estado real e completo, nunca
+ * a uma mistura de antes/depois. Ela NÃO é reutilizável como autorização
+ * de envio — o futuro send gate reavalia imediatamente antes de cada
+ * envio. Nenhum evento de auditoria é gerado por avaliação; o consumidor
+ * com efeito externo registrará a decisão que utilizou (result, reason,
+ * refs, rulesVersion, evaluatedAt) no evento da própria operação.
+ */
+
+export const ELIGIBILITY_RULES_VERSION = 'eligibility-v1';
+
+export type EligibilityResult = 'eligible' | 'ineligible' | 'blocked' | 'unknown';
+export type EligibilityReason =
+  | 'permission_granted'
+  | 'no_channel'
+  | 'no_evidence'
+  | 'permission_expired'
+  | 'permission_revoked'
+  | 'suppressed'
+  | 'keyring_unavailable'
+  | 'key_version_unavailable'
+  | 'evaluation_failed'
+  | 'inconsistent_data';
+
+export interface EligibilityDecision {
+  organizationId: string;
+  contactId: string | null;
+  contactChannelId: string;
+  channel: string | null;
+  purpose: string;
+  result: EligibilityResult;
+  reason: EligibilityReason;
+  permissionRef?: string;
+  suppressionRef?: string;
+  evaluatedAt: string;
+  rulesVersion: string;
+}
+
+export interface PermissionTail {
+  id: string;
+  status: 'granted' | 'revoked';
+  capturedAt: string | null;
+  expiresAt: string | null;
+}
+
+/** Cauda da cadeia de permissões de (destino, finalidade) — leitura em `policy`. */
+export async function getPermissionTail(
+  tx: Tx,
+  contactChannelId: string,
+  purpose: string,
+): Promise<PermissionTail[]> {
+  const { rows } = await tx.execute<{
+    id: string;
+    status: 'granted' | 'revoked';
+    capturedAt: string | null;
+    expiresAt: string | null;
+  }>(sql`
+    select p.id, p.status, p.captured_at::text as "capturedAt",
+           p.expires_at::text as "expiresAt"
+      from app.communication_permissions p
+     where p.contact_channel_id = ${contactChannelId} and p.purpose = ${purpose}
+       and not exists (select 1 from app.communication_permissions s
+                        where s.supersedes_id = p.id)`);
+  return rows;
+}
+
+export interface DecideInput {
+  channelFound: boolean;
+  keyringOk: boolean;
+  /** Existe block vigente, de versão fora do keyring, que PODERIA cobrir este escopo. */
+  unverifiableBlockPossible: boolean;
+  coveringSuppressionId: string | null;
+  tails: PermissionTail[];
+  at: Date;
+}
+
+export type DecideOutput = Pick<
+  EligibilityDecision,
+  'result' | 'reason' | 'permissionRef' | 'suppressionRef'
+>;
+
+/** Função pura de decisão — a precedência da matriz da Etapa 2.7b mora aqui. */
+export function decideEligibility(input: DecideInput): DecideOutput {
+  if (!input.keyringOk) return { result: 'unknown', reason: 'keyring_unavailable' };
+  if (input.unverifiableBlockPossible) {
+    return { result: 'unknown', reason: 'key_version_unavailable' };
+  }
+  if (input.coveringSuppressionId) {
+    return {
+      result: 'blocked',
+      reason: 'suppressed',
+      suppressionRef: input.coveringSuppressionId,
+    };
+  }
+  if (!input.channelFound) return { result: 'ineligible', reason: 'no_channel' };
+  if (input.tails.length > 1) return { result: 'unknown', reason: 'inconsistent_data' };
+  const tail = input.tails[0];
+  if (!tail) return { result: 'ineligible', reason: 'no_evidence' };
+  if (tail.status === 'revoked') {
+    return { result: 'blocked', reason: 'permission_revoked', permissionRef: tail.id };
+  }
+  if (tail.expiresAt && new Date(tail.expiresAt) <= input.at) {
+    return { result: 'ineligible', reason: 'permission_expired', permissionRef: tail.id };
+  }
+  return { result: 'eligible', reason: 'permission_granted', permissionRef: tail.id };
+}
+
+/**
+ * Sonda de integridade de versões (corrigida na especificação da 2.7b):
+ * NÃO bloqueia por qualquer registro histórico. Retorna true somente se
+ * existe um block que (a) é cauda da sua cadeia — logo, não liberado nem
+ * substituído; (b) tem effect 'block'; (c) usa versão fora do keyring; e
+ * (d) tem alcance que cobriria (canal, finalidade) avaliados, no mesmo
+ * tipo de identificador. Sem a chave dessa versão é impossível saber se o
+ * HMAC é o deste destino — a incerteza é real e a decisão é `unknown`.
+ * Blocks liberados, substituídos, de outro tipo ou de outro escopo NÃO
+ * geram `unknown`.
+ */
+async function hasUnverifiableCoveringBlock(
+  tx: Tx,
+  keyring: SuppressionKeyring,
+  valueKind: string,
+  channel: string,
+  purpose: string,
+): Promise<boolean> {
+  const versions = [...keyring.versions.keys()];
+  const { rows } = await tx.execute<{ ok: boolean }>(sql`
+    select exists(
+      select 1 from app.suppression_entries e
+       where e.value_kind = ${valueKind}
+         and e.effect = 'block'
+         and not (e.key_version = any(${versions}))
+         and (e.channel = ${channel} or e.channel = 'all')
+         and (e.purpose = ${purpose} or e.purpose = 'all')
+         and not exists (select 1 from app.suppression_entries s
+                          where s.supersedes_id = e.id)
+    ) as ok`);
+  return rows[0]?.ok ?? false;
+}
+
+interface EvalState {
+  contactId: string;
+  channel: string;
+  tails: PermissionTail[];
+  coveringId: string | null;
+  unverifiable: boolean;
+  fingerprint: string;
+}
+
+async function readEvalState(
+  tx: Tx,
+  organizationId: string,
+  keyring: SuppressionKeyring,
+  channel: { contactId: string; channel: string; valueNormalized: string },
+  purpose: string,
+  contactChannelId: string,
+): Promise<EvalState> {
+  const valueKind = valueKindForChannel(channel.channel);
+  const unverifiable = await hasUnverifiableCoveringBlock(
+    tx,
+    keyring,
+    valueKind,
+    channel.channel,
+    purpose,
+  );
+  let coveringId: string | null = null;
+  if (!unverifiable) {
+    const active = await findActiveSuppressions(
+      tx,
+      organizationId,
+      keyring,
+      valueKind,
+      channel.valueNormalized,
+    );
+    coveringId = coveringBlock(active, channel.channel, purpose)?.id ?? null;
+  }
+  const tails = await getPermissionTail(tx, contactChannelId, purpose);
+  return {
+    contactId: channel.contactId,
+    channel: channel.channel,
+    tails,
+    coveringId,
+    unverifiable,
+    fingerprint: JSON.stringify([tails.map((t) => t.id), coveringId, unverifiable]),
+  };
+}
+
+async function evaluateInTx(
+  tx: Tx,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  input: { contactChannelId: string; purpose: string; at?: Date },
+): Promise<EligibilityDecision> {
+  const { rows: nowRows } = await tx.execute<{ now: string }>(sql`select now()::text as now`);
+  const evaluatedAtDate = input.at ?? new Date(nowRows[0]!.now);
+  const evaluatedAt = evaluatedAtDate.toISOString();
+  const base = {
+    organizationId,
+    contactChannelId: input.contactChannelId,
+    purpose: input.purpose,
+    evaluatedAt,
+    rulesVersion: ELIGIBILITY_RULES_VERSION,
+  };
+
+  const { rows: channelRows } = await tx.execute<{
+    contactId: string;
+    channel: string;
+    valueNormalized: string;
+  }>(sql`
+    select contact_id as "contactId", channel, value_normalized as "valueNormalized"
+      from app.contact_channels where id = ${input.contactChannelId}`);
+  const channel = channelRows[0];
+  if (!channel) {
+    return { ...base, contactId: null, channel: null, result: 'ineligible', reason: 'no_channel' };
+  }
+  if (!keyring) {
+    return {
+      ...base,
+      contactId: channel.contactId,
+      channel: channel.channel,
+      result: 'unknown',
+      reason: 'keyring_unavailable',
+    };
+  }
+
+  // Consistência: impressão digital barata do estado (maior seq da cadeia
+  // de permissões do destino/finalidade + total de caudas de supressão do
+  // mesmo tipo/escopo na organização). Se mudar entre o início e o fim da
+  // leitura, o estado é relido uma vez e a decisão sai do estado recente.
+  const fingerprint = async (): Promise<string> => {
+    const { rows } = await tx.execute<{ fp: string }>(sql`
+      select (
+        coalesce((select max(p.seq) from app.communication_permissions p
+                   where p.contact_channel_id = ${input.contactChannelId}
+                     and p.purpose = ${input.purpose}), 0)::text
+        || ':' ||
+        (select count(*) from app.suppression_entries e
+          where e.value_kind = ${valueKindForChannel(channel.channel)}
+            and (e.channel = ${channel.channel} or e.channel = 'all')
+            and (e.purpose = ${input.purpose} or e.purpose = 'all')
+            and not exists (select 1 from app.suppression_entries s
+                             where s.supersedes_id = e.id))::text
+      ) as fp`);
+    return rows[0]!.fp;
+  };
+  const before = await fingerprint();
+  let state = await readEvalState(
+    tx,
+    organizationId,
+    keyring,
+    channel,
+    input.purpose,
+    input.contactChannelId,
+  );
+  if ((await fingerprint()) !== before) {
+    state = await readEvalState(
+      tx,
+      organizationId,
+      keyring,
+      channel,
+      input.purpose,
+      input.contactChannelId,
+    );
+  }
+
+  const decided = decideEligibility({
+    channelFound: true,
+    keyringOk: true,
+    unverifiableBlockPossible: state.unverifiable,
+    coveringSuppressionId: state.coveringId,
+    tails: state.tails,
+    at: evaluatedAtDate,
+  });
+  return {
+    ...base,
+    contactId: channel.contactId,
+    channel: channel.channel,
+    ...decided,
+  };
+}
+
+function failedDecision(
+  organizationId: string,
+  input: { contactChannelId: string; purpose: string; at?: Date },
+): EligibilityDecision {
+  return {
+    organizationId,
+    contactId: null,
+    contactChannelId: input.contactChannelId,
+    channel: null,
+    purpose: input.purpose,
+    result: 'unknown',
+    reason: 'evaluation_failed',
+    evaluatedAt: (input.at ?? new Date()).toISOString(),
+    rulesVersion: ELIGIBILITY_RULES_VERSION,
+  };
+}
+
+/** Avaliação em contexto de membro (web). organizationId vem do contexto. */
+export async function evaluateContactEligibility(
+  db: Database,
+  ctx: MemberCtx,
+  keyring: SuppressionKeyring | null,
+  input: { contactChannelId: string; purpose: string; at?: Date },
+): Promise<EligibilityDecision> {
+  try {
+    return await withMember(db, ctx, (tx) => evaluateInTx(tx, ctx.organizationId, keyring, input));
+  } catch (e) {
+    if (e instanceof SuppressionError) {
+      return {
+        ...failedDecision(ctx.organizationId, input),
+        reason: e.code === 'keys_unavailable' ? 'keyring_unavailable' : 'evaluation_failed',
+      };
+    }
+    return failedDecision(ctx.organizationId, input);
+  }
+}
+
+/** Avaliação em contexto de sistema (worker e futuros consumidores). */
+export async function evaluateContactEligibilitySystem(
+  db: Database,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  input: { contactChannelId: string; purpose: string; at?: Date },
+): Promise<EligibilityDecision> {
+  try {
+    return await withTenant(db, organizationId, (tx) =>
+      evaluateInTx(tx, organizationId, keyring, input),
+    );
+  } catch (e) {
+    if (e instanceof SuppressionError) {
+      return {
+        ...failedDecision(organizationId, input),
+        reason: e.code === 'keys_unavailable' ? 'keyring_unavailable' : 'evaluation_failed',
+      };
+    }
+    return failedDecision(organizationId, input);
+  }
+}
