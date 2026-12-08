@@ -333,6 +333,62 @@ export const importFiles = appSchema.table(
   ],
 );
 
+/**
+ * Intenções de expurgo de arquivos por exclusão (Etapa 2.7c-3, M1).
+ * Fonte única da verdade do caminho de expurgo: W1 insere a intenção na mesma
+ * transação que D12; S1/B1/X1 a executam. Uma intenção por par (exclusão, job)
+ * e uma por (gate, job); sem PII em claro — só ids e contagens.
+ */
+export const filePurgeIntents = appSchema.table(
+  'file_purge_intents',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    importJobId: uuid('import_job_id').notNull(),
+    erasedContactId: uuid('erased_contact_id'),
+    requestRef: text('request_ref'),
+    source: text('source').notNull(),
+    status: text('status').notNull().default('pending'),
+    stagingRowsMatched: integer('staging_rows_matched').notNull(),
+    filesPresent: integer('files_present').notNull(),
+    inconclusive: boolean('inconclusive').notNull().default(false),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    completedFilesDeleted: integer('completed_files_deleted'),
+    completedRowsDeleted: integer('completed_rows_deleted'),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    ...timestamps,
+  },
+  (t) => [
+    unique('file_purge_intents_org_job_source_contact')
+      .on(t.organizationId, t.importJobId, t.source, t.erasedContactId)
+      .nullsNotDistinct(),
+    foreignKey({
+      name: 'file_purge_intents_job_fk',
+      columns: [t.organizationId, t.importJobId],
+      foreignColumns: [importJobs.organizationId, importJobs.id],
+    }).onDelete('cascade'),
+    index('file_purge_intents_org_status_created_idx').on(t.organizationId, t.status, t.createdAt),
+    index('file_purge_intents_org_job_status_idx').on(t.organizationId, t.importJobId, t.status),
+    check('file_purge_intents_source', sql`${t.source} in ('erasure', 'gate')`),
+    check(
+      'file_purge_intents_status',
+      sql`${t.status} in ('pending', 'completed', 'not_applicable')`,
+    ),
+    check('file_purge_intents_staging_rows', sql`${t.stagingRowsMatched} >= 0`),
+    check('file_purge_intents_files_present', sql`${t.filesPresent} >= 0`),
+    check(
+      'file_purge_intents_completed_files',
+      sql`${t.completedFilesDeleted} is null or ${t.completedFilesDeleted} >= 0`,
+    ),
+    check(
+      'file_purge_intents_completed_rows',
+      sql`${t.completedRowsDeleted} is null or ${t.completedRowsDeleted} >= 0`,
+    ),
+    check('file_purge_intents_attempts', sql`${t.attempts} >= 0`),
+  ],
+);
+
 export const companies = appSchema.table(
   'companies',
   {
