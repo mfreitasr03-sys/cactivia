@@ -218,9 +218,11 @@ export async function oldestPendingPurgeIntent(
 /**
  * Passo 2: grava `import.data_purged` para todo job marcado e sem evento,
  * e `import.erasure_purged` para todo job com o marcador de F1 e sem evento
- * (A1, 2.7c-3b). Retorna os dois contadores.
+ * (A1, 2.7c-3b). Retorna os dois contadores. Exportado para o varredor
+ * B1/X1 (especificação §5.5 passo 3): o passo 2 do sweep é este
+ * reconciliador — nenhuma lógica nova de dedupe deve ser escrita.
  */
-async function recordPendingPurgeAudits(
+export async function recordPendingPurgeAudits(
   db: Database,
   organizationId: string,
 ): Promise<{ auditsRecorded: number; erasurePurgedAuditsRecorded: number }> {

@@ -21,6 +21,10 @@ export default defineConfig({
           fileParallelism: false,
           testTimeout: 60_000,
           hookTimeout: 60_000,
+          // R2-MÉDIO-1: limpa as tabelas do mecanismo de expurgo antes de
+          // cada arquivo — sem reset, as intenções `pending` acumulam entre
+          // execuções e famintam as intenções novas (teto de 100/tique).
+          setupFiles: ['./packages/db/test/setup-purge-isolation.ts'],
         },
       },
       {

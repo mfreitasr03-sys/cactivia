@@ -162,6 +162,13 @@
       "when": 1796715844138,
       "tag": "0022_etapa2_gate_purge_intent_function",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796725297165,
+      "tag": "0023_etapa2_pending_purge_orgs",
+      "breakpoints": true
     }
   ]
 }

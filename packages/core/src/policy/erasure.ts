@@ -929,6 +929,14 @@ export async function eraseContact(
                       ${job.stagingRowsMatched}, ${job.filesPresent}, ${job.inconclusive})
               on conflict do nothing`);
           }
+          // B1/X1 (0023, D-B1-2 C1): manutenção do registro de descoberta
+          // na MESMA transação do INSERT das intenções — recompute do
+          // agregado da org. Se a manutenção falhar, a transação inteira
+          // sofre rollback, incluindo a exclusão (fail-closed): o contato
+          // não é apagado e nenhuma intenção fica sem registro.
+          if (purgeJobs.length > 0) {
+            await tx.execute(sql`select app.refresh_pending_purge_org()`);
+          }
         }
         return fnResult;
       });

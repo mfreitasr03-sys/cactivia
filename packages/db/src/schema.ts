@@ -55,6 +55,30 @@ export const exampleEffects = opsSchema.table('example_effects', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Registro derivado de organizações com intenções de expurgo pendentes
+ * (Etapa 2.7c-3, B1/X1 — D-B1-2, alternativa C). Só ids, timestamps e
+ * contagens — nenhuma PII, nenhum `erased_contact_id`, nenhum `request_ref`,
+ * nenhum `file_sha256`. É a única fonte que o varredor lê sem contexto de
+ * tenant (via `app.list_pending_purge_orgs()`); as intenções continuam sob
+ * RLS + FORCE em `app`, lidas por org com GUC. A manutenção é por recompute
+ * (`app.refresh_pending_purge_org()`), na mesma transação que cria ou
+ * resolve a intenção — nunca por ajuste incremental. Vive em `ops` (não em
+ * `app`) para não tocar o guarda global de RLS (opção (ii) de §5.6.8):
+ * RLS ENABLE sem FORCE + policy como defesa em profundidade; nenhum DML
+ * direto a app/worker (só EXECUTE nas funções controladas).
+ */
+export const pendingPurgeOrgs = opsSchema.table(
+  'pending_purge_orgs',
+  {
+    organizationId: uuid('organization_id').primaryKey(),
+    oldestPendingAt: timestamp('oldest_pending_at', { withTimezone: true }).notNull(),
+    pendingJobs: integer('pending_jobs').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check('pending_purge_orgs_pending_jobs', sql`${t.pendingJobs} >= 0`)],
+);
+
 // ---------------------------------------------------------------------------
 // Tenancy e auditoria (Etapa 1). RLS, políticas e grants: migração 0004.
 // ---------------------------------------------------------------------------

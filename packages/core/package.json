@@ -17,7 +17,9 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "purge:imports": "tsx scripts/purge-imports.ts",
-    "bench:erasure": "tsx scripts/bench-erasure.ts"
+    "reconcile:pending-purge-orgs": "tsx scripts/reconcile-pending-purge-orgs.ts",
+    "bench:erasure": "tsx scripts/bench-erasure.ts",
+    "bench:file-purge-sweep": "tsx scripts/bench-file-purge-sweep.ts"
   },
   "dependencies": {
     "@retorna/config": "workspace:*",

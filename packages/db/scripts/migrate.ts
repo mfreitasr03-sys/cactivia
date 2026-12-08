@@ -36,6 +36,11 @@ export async function runMigrations(connectionString: string): Promise<void> {
       if (!(await boss.getQueue(q.name))) await boss.createQueue(q.name, q.options);
       else await boss.updateQueue(q.name, q.options);
     }
+    // B1 (2.7c-3, §5.3 registro (a)): schedule do varredor, idempotente.
+    // O cliente do migrate tem `schedule: false`, então o registro é SQL
+    // puro e nenhum disparo ocorre no processo do migrate. A fila já existe
+    // neste ponto (loop acima) — sem ela, `schedule` lançaria.
+    await boss.schedule(QUEUES.sweep.name, '*/15 * * * *', {}, { tz: 'UTC', missed: 'once' });
     await boss.stop({ graceful: false, close: true });
 
     const s = `"${PGBOSS_SCHEMA}"`;

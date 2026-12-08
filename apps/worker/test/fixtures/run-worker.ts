@@ -16,9 +16,13 @@ const w = createWorker({
   suppressionKeyring: keyring,
   name: `test-worker-${process.pid}`,
   pollingIntervalSeconds: 0.5,
-  testQueueName: process.env.TEST_QUEUE,
+  // TEST_SWEEP=1: o filho trabalha as filas normais (inclui o sweep B1),
+  // com cron curto e pausa entre jobs do sweep (testes L10/L11/L16).
+  testQueueName: process.env.TEST_SWEEP ? undefined : process.env.TEST_QUEUE,
   testHoldTransactionMs: Number(process.env.TEST_HOLD_MS ?? 0) || undefined,
   importHoldTransactionMs: Number(process.env.TEST_IMPORT_HOLD_MS ?? 0) || undefined,
+  sweepCronOverride: process.env.TEST_SWEEP_CRON || undefined,
+  sweepHoldBetweenJobsMs: Number(process.env.TEST_SWEEP_HOLD_MS ?? 0) || undefined,
   bossOverrides: {
     superviseIntervalSeconds: 1,
     monitorIntervalSeconds: 1,

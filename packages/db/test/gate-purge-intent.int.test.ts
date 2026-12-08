@@ -318,11 +318,14 @@ describe('2.7c-3b — função controlada app.record_gate_purge_intent (D-2)', (
       entries: { idx: number; when: number; tag: string }[];
     };
     const entries = [...journal.entries].sort((a, b) => a.idx - b.idx);
-    expect(entries).toHaveLength(23);
+    // A cauda do journal cresce com novas migrations (0023 em diante): o
+    // teste pinava o total (23) e a última entrada (0022) e ficou obsoleto
+    // na PR B1/X1 — o que ele garante é a entrada 0022 e a monotonicidade.
+    expect(entries.length).toBeGreaterThanOrEqual(23);
     for (let i = 1; i < entries.length; i++) {
       expect(entries[i]!.when).toBeGreaterThan(entries[i - 1]!.when);
     }
-    const last = entries[entries.length - 1]!;
+    const last = entries.find((e) => e.idx === 22)!;
     expect(last).toMatchObject({ idx: 22, tag: '0022_etapa2_gate_purge_intent_function' });
     expect(last.when).toBeGreaterThan(1796709045926);
     const live = await migrator.query(
