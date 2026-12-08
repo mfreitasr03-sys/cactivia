@@ -434,11 +434,14 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
   }, 120_000);
 
   it('L5/L6: reinício do worker — linha sobrevive, sent_on preservado', async () => {
-    // sent_on avança legitimamente enquanto um worker vive (cada ocorrência
-    // enviada move o cursor); a propriedade de L5/L6 é que o REINÍCIO não
-    // o reseta. Com cron de 60 s, nenhuma ocorrência nova é devida durante
-    // a janela de reinício — o cursor parado deve ser idêntico (ou avançar
-    // exatamente uma ocorrência, se a virada do minuto cair na janela).
+    // Semântica real do pg-boss: `sent_on` guarda o instante AGENDADO da
+    // ocorrência (fronteira de minuto, para cron `*/60`), não `sent_on`
+    // anterior + intervalo; na criação do schedule, `sent_on` é o instante
+    // de criação (não uma ocorrência). A propriedade de L5/L6 é que o
+    // REINÍCIO não reseta o cursor: após o reinício, `sent_on` fica
+    // idêntico (nenhuma fronteira na janela) ou avança para a fronteira
+    // de minuto agendada (a virada caiu na janela) — nunca volta, nunca
+    // um valor arbitrário como `midMs + 60_000`.
     await migratorBoss.schedule(
       QUEUES.sweep.name,
       '*/60 * * * * *',
@@ -460,7 +463,12 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     expect(after).toBeTruthy();
     const midMs = sentOnMs(mid)!;
     const afterMs = sentOnMs(after)!;
-    expect([midMs, midMs + 60_000]).toContain(afterMs);
+    // Determinístico no contrato real do pg-boss: o cursor nunca volta
+    // (o reinício não o reseta) e só assume o instante de criação ou uma
+    // fronteira exata de minuto — nunca `midMs + 60_000`, que não é uma
+    // ocorrência (MÉDIO-1 da auditoria da PR #26, rodada 1).
+    expect(afterMs).toBeGreaterThanOrEqual(midMs);
+    expect(afterMs === midMs || afterMs % 60_000 === 0).toBe(true);
     // L6: após o reinício, o tique volta a disparar (cron curto de teste).
     const w3 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w3);

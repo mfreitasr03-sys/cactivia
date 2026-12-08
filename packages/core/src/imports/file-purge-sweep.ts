@@ -168,24 +168,30 @@ export async function listPendingPurgeIntents(
  * exceção/timeout da chamada; recusas (`refused_*`) NÃO incrementam —
  * a intenção não está falhando, está aguardando ou já foi resolvida por
  * outro executor. Sem teto de tentativas e sem desistência: a intenção
- * permanece `pending` e visível até resolução humana.
+ * permanece `pending` e visível até resolução humana. Retorna o novo
+ * `attempts` da intenção, ou `null` quando a escrita falhou (o evento
+ * `file_purge_job_failed` registra esse `null` — a falha de registro
+ * fica visível no log, nunca silenciosa).
  */
 async function recordPurgeAttempt(
   db: Database,
   organizationId: string,
   importJobId: string,
   code: string | undefined,
-): Promise<void> {
+): Promise<number | null> {
   try {
-    await withTenant(db, organizationId, async (tx) => {
-      await tx.execute(sql`
+    const rows = await withTenant(db, organizationId, async (tx) => {
+      const result = await tx.execute(sql`
         update app.file_purge_intents
            set attempts = attempts + 1, last_error = ${code ?? 'unknown'},
                updated_at = now()
          where organization_id = ${organizationId}
            and import_job_id = ${importJobId}
-           and status = 'pending'`);
+           and status = 'pending'
+         returning attempts`);
+      return rowsOf<{ attempts: number }>(result);
     });
+    return rows[0]?.attempts ?? null;
   } catch (e) {
     // O registro da tentativa nunca pode derrubar o tique.
     logJson('file_purge_attempt_record_failed', {
@@ -193,6 +199,7 @@ async function recordPurgeAttempt(
       importJobId,
       code: pgCode(e),
     });
+    return null;
   }
 }
 
@@ -259,24 +266,33 @@ export async function sweepPendingPurges(
     } catch (e) {
       result.errors += 1;
       const code = pgCode(e);
+      // Registra a tentativa ANTES do log: o evento carrega o `attempts`
+      // após esta falha (§9.3 [PROPOSTA] — BAIXO-2).
+      const attempts = await recordPurgeAttempt(db, organizationId, candidate.importJobId, code);
       logJson('file_purge_job_failed', {
         organizationId,
         importJobId: candidate.importJobId,
         code,
         executor,
+        attempts,
       });
-      await recordPurgeAttempt(db, organizationId, candidate.importJobId, code);
       continue;
     }
     if (!outcome || typeof outcome.outcome !== 'string') {
       result.errors += 1;
+      const attempts = await recordPurgeAttempt(
+        db,
+        organizationId,
+        candidate.importJobId,
+        'unknown_outcome',
+      );
       logJson('file_purge_job_failed', {
         organizationId,
         importJobId: candidate.importJobId,
         code: 'unknown_outcome',
         executor,
+        attempts,
       });
-      await recordPurgeAttempt(db, organizationId, candidate.importJobId, 'unknown_outcome');
       continue;
     }
     switch (outcome.outcome) {
@@ -327,15 +343,27 @@ export async function sweepPendingPurges(
           importJobId: candidate.importJobId,
         });
         break;
-      default:
+      default: {
         result.errors += 1;
+        // Desfecho desconhecido de F1: tentativa falha como nos demais
+        // erros (§5.5 passo 2d) — o job não foi expurgado nem recusado, e
+        // o `attempts`/`last_error` é o diagnóstico dessa divergência.
+        // Precedente: o caso `!outcome` acima já registra a tentativa.
+        const unknownAttempts = await recordPurgeAttempt(
+          db,
+          organizationId,
+          candidate.importJobId,
+          `unknown_outcome:${outcome.outcome}`,
+        );
         logJson('file_purge_job_failed', {
           organizationId,
           importJobId: candidate.importJobId,
           code: `unknown_outcome:${outcome.outcome}`,
           executor,
+          attempts: unknownAttempts,
         });
         break;
+      }
     }
   }
 

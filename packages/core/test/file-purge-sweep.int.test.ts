@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createDatabase, withMember, withTenant } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
@@ -261,7 +261,8 @@ async function getIntent(orgId: string, jobId: string) {
   return withOrg(orgId, async (c) => {
     const { rows } = await c.query(
       `select status, completed_files_deleted as "filesDeleted",
-              completed_rows_deleted as "rowsDeleted", inconclusive
+              completed_rows_deleted as "rowsDeleted", inconclusive,
+              attempts, last_error as "lastError"
          from app.file_purge_intents where import_job_id = $1 order by created_at`,
       [jobId],
     );
@@ -270,6 +271,8 @@ async function getIntent(orgId: string, jobId: string) {
       filesDeleted: number | null;
       rowsDeleted: number | null;
       inconclusive: boolean;
+      attempts: number;
+      lastError: string | null;
     }[];
   });
 }
@@ -352,6 +355,10 @@ describe('B1 — funcionais do varredor (§11.1)', () => {
     expect(r.purged).toBe(0);
     expect((await getIntent(ctx.organizationId, s.jobId))[0]!.status).toBe('pending');
     expect(await countJobData(ctx.organizationId, s.jobId)).toEqual({ files: 2, rows: 4 });
+    // MÉDIO-2: recusa não é falha — não incrementa attempts nem grava last_error.
+    const intent = (await getIntent(ctx.organizationId, s.jobId))[0]!;
+    expect(intent.attempts).toBe(0);
+    expect(intent.lastError).toBeNull();
   });
 
   it('B1-F3: job terminal SEM intenção nunca é expurgado (a intenção é a autorização)', async () => {
@@ -668,10 +675,86 @@ describe('B1 — crash e recuperação T0–T9 (§11.3)', () => {
     expect((await getIntent(ctx.organizationId, s.jobId))[0]!.status).toBe('pending');
     expect(await countJobData(ctx.organizationId, s.jobId)).toEqual({ files: 1, rows: 5002 });
     expect(await countAudit(ctx.organizationId, s.jobId, 'import.erasure_purged')).toBe(0);
+    // MÉDIO-2: a tentativa falha persiste (attempts/last_error), sem
+    // mudar o estado da intenção — a pendência é o retry.
+    const intentAfterFailure = (await getIntent(ctx.organizationId, s.jobId))[0]!;
+    expect(intentAfterFailure.status).toBe('pending');
+    expect(intentAfterFailure.attempts).toBe(1);
+    expect(intentAfterFailure.lastError).toBe('57014');
     // Próximo tique, com teto normal, expurga.
     const r2 = await sweepPendingPurges(workerDb, ctx.organizationId, {});
     expect(r2.purged).toBe(1);
     expect(await countJobData(ctx.organizationId, s.jobId)).toEqual({ files: 0, rows: 0 });
+    // O sucesso não zera o diagnóstico: F1 não toca attempts/last_error.
+    const intentAfterPurge = (await getIntent(ctx.organizationId, s.jobId))[0]!;
+    expect(intentAfterPurge.status).toBe('completed');
+    expect(intentAfterPurge.attempts).toBe(1);
+    expect(intentAfterPurge.lastError).toBe('57014');
+  }, 60_000);
+
+  it('T2b (MÉDIO-2 + BAIXO-2): attempts/last_error persistem na falha; recusa não incrementa; orgs isoladas', async () => {
+    const { ctx } = await makeOrg();
+    const { ctx: ctxB } = await makeOrg();
+    const s = await seedJobWithContact(ctx, { files: 1, rows: 5000 });
+    const sB = await seedJobWithContact(ctxB, { files: 1, rows: 5000 });
+    await insertIntent(ctx, s.jobId, s.contactId);
+    await insertIntent(ctxB, sB.jobId, sB.contactId);
+    // Captura os logs do varredor para provar o evento (BAIXO-2) — mesmo
+    // padrão do M-T3 em worker.int.test.ts (spy em console.info).
+    const infos: string[] = [];
+    const spy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      infos.push(String(args[0]));
+    });
+    try {
+      // Falha só na org A (teto de 1 ms): o DELETE de 5 mil linhas aborta (57014).
+      const r = await sweepPendingPurges(workerDb, ctx.organizationId, {
+        perJobStatementTimeoutMs: 1,
+      });
+      expect(r.errors).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+    const failed = infos
+      .map((l) => {
+        try {
+          return JSON.parse(l) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .find((o) => o?.['event'] === 'file_purge_job_failed');
+    expect(failed).toBeTruthy();
+    expect(failed!['importJobId']).toBe(s.jobId);
+    expect(failed!['code']).toBe('57014');
+    expect(failed!['executor']).toBe('sweep');
+    expect(failed!['attempts']).toBe(1);
+    // Persistência real: attempts=1, last_error=57014; a org B não foi tocada.
+    const intentA = (await getIntent(ctx.organizationId, s.jobId))[0]!;
+    expect(intentA.status).toBe('pending');
+    expect(intentA.attempts).toBe(1);
+    expect(intentA.lastError).toBe('57014');
+    const intentB = (await getIntent(ctxB.organizationId, sB.jobId))[0]!;
+    expect(intentB.attempts).toBe(0);
+    expect(intentB.lastError).toBeNull();
+    // Segunda falha: nova tentativa, attempts incrementa de novo.
+    const r2 = await sweepPendingPurges(workerDb, ctx.organizationId, {
+      perJobStatementTimeoutMs: 1,
+    });
+    expect(r2.errors).toBe(1);
+    expect((await getIntent(ctx.organizationId, s.jobId))[0]!.attempts).toBe(2);
+    // Recusa não incrementa: com teto normal, o job que falhava expurga
+    // (attempts fica em 2) e o não-terminal é recusado sem tocar
+    // attempts/last_error.
+    const sNonTerminal = await seedJobWithContact(ctx, { status: 'processing', completedAt: null });
+    await insertIntent(ctx, sNonTerminal.jobId, sNonTerminal.contactId);
+    const r3 = await sweepPendingPurges(workerDb, ctx.organizationId, {});
+    expect(r3.purged).toBe(1);
+    expect(r3.skippedNonTerminal).toBe(1);
+    expect((await getIntent(ctx.organizationId, s.jobId))[0]!.attempts).toBe(2);
+    const intentNT = (await getIntent(ctx.organizationId, sNonTerminal.jobId))[0]!;
+    expect(intentNT.status).toBe('pending');
+    expect(intentNT.attempts).toBe(0);
+    expect(intentNT.lastError).toBeNull();
   }, 60_000);
 
   it('T4: mensagem completed forjada não decide — o varredor expurga pela tabela', async () => {

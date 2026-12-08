@@ -333,8 +333,8 @@ repetição. 2026-12-08, PostgreSQL 17.7 local:
 | p100 (100 linhas, 1 parte 1 KiB) | ~17 ms | ~48 ms | ~48 ms |
 | p1000 (1.000 linhas, 1 parte 100 KiB) | ~65 ms | ~66 ms | ~66 ms |
 | p10000 (10.000 linhas, 2 partes 512 KiB) | ~550 ms | ~574 ms | ~574 ms |
-| p100000 (100.000 linhas, 5 partes 4 MiB = 20 MiB) | ~5.278 ms | ~5.519 ms | ~5.519 ms |
-| tick-10x10k (10 jobs de 10.000 linhas) | 5.375 ms no total | — | — |
+| p100000 (100.000 linhas, 5 partes 4 MiB = 20 MiB) | ~5,3 s | ~5,7 s | ~5,7 s |
+| tick-10x10k (10 jobs de 10.000 linhas) | ~5,4 s no total | — | — |
 
 **Leitura**: o perfil D4 completo (100 mil linhas + 20 MB) custa ~5,3 s
 por job — dentro do `statement_timeout` de 10 s por job, com ~4,5 s de
@@ -437,8 +437,8 @@ validados para produção.
   reespecificado: `refused_job_not_found` + anomalia, intenção segue
   `pending`); D-B1-9 (fail-closed: `stats.abandoned.at` não é marcador
   terminal). Manutenção sub-variante C1 (aplicação, nas mesmas transações
-  de W1/G1/F1); C2 (trigger) só se o CTO aceitar o acoplamento
-  trigger↔D12 — não aceitou. Onde não há recomendação, aplica-se
+  de W1/G1/F1); C2 (trigger) não foi escolhida — C1 é a primária e C2
+  segue a decidir. Onde não há recomendação, aplica-se
   fail-closed e registra-se como decisão aberta.
 
 ## Riscos e follow-ups (não bloqueantes)
