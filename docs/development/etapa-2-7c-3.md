@@ -1,4 +1,4 @@
-# Etapa 2.7c-3 — Expurgo de arquivos-fonte (W1/S1/G1/A1)
+# Etapa 2.7c-3 — Expurgo de arquivos-fonte (W1/S1/G1/A1 + B1/X1)
 
 Implementa o expurgo dos bytes de importação após a exclusão de contato
 (D12), fechando a promessa do contrato D12 §5 (B3) em semântica: a exclusão
@@ -10,9 +10,16 @@ síncrono dos jobs terminais (S1) e deixa o restante para o reconciliador
 registrar intenções `gate` — **sem** `INSERT` direto em
 `file_purge_intents` para `retorna_worker`.
 
-Fora do escopo: B1/X1 (sweeper assíncrono), T0, L1–L19, abandono, D-4,
-snapshot (V2), `failed`-web/`canceled`, 2.7c-4/2.7c-5, produção, canal de
-alerta, runbook.
+**B1/X1 (PR `feat/etapa-2-7c-3-b1-x1`, D-B1-1 AUTORIZADA — implementação,
+2026-12-08)**: o varredor automático B1 (tique pg-boss a cada 15 min,
+descoberta por tabela-registro em `ops`) completa o expurgo das intenções
+`pending` que S1 não alcançou (queda entre D12 e S1, job que só terminou
+depois), e o CLI manual X1 cobre a recuperação operada. As intenções
+continuam sendo a fonte de verdade; o varredor nunca toca contatos,
+supressões, elegibilidade ou D12.
+
+Fora do escopo: abandono, D-4, snapshot (V2), `failed`-web/`canceled`
+(G-08), 2.7c-4/2.7c-5, produção, canal de alerta, runbook.
 
 ## Migrations
 
@@ -43,6 +50,34 @@ alerta, runbook.
   Grants: `REVOKE ALL FROM PUBLIC`; `GRANT EXECUTE` somente a
   `retorna_worker`. Sem mudança de schema (snapshot 0022 idêntico ao 0021,
   só id/prevId).
+- **0023** (B1/X1, D-B1-2 alternativa C) — tabela-registro
+  `ops.pending_purge_orgs` (`organization_id` PK, `oldest_pending_at`,
+  `pending_jobs` ≥ 0) + funções controladas + `CREATE OR REPLACE` em F1/G1
+  só para acrescentar a chamada à manutenção. RLS ENABLE **sem FORCE** +
+  1 policy (`organization_id = app.current_organization_id()`); sem
+  policy de INSERT/UPDATE/DELETE (o padrão do RLS é negar); `REVOKE ALL`
+  de PUBLIC e de app/worker — nenhum DML direto para app/worker.
+  - `app.list_pending_purge_orgs()` — descoberta: `STABLE`, `SECURITY
+    DEFINER`, `SET search_path = app, pg_catalog`, sem parâmetro, um único
+    SELECT no registro ordenado por `oldest_pending_at, organization_id`.
+    Não depende de GUC (o tique não tem contexto de org). EXECUTE só para
+    `retorna_worker`.
+  - `app.refresh_pending_purge_org()` — manutenção: `SECURITY DEFINER`,
+    sem parâmetro. Passo 0: `app.current_organization_id()` (lança sem
+    GUC, antes de escrever); passo 1: trava consultiva por org
+    (`pg_advisory_xact_lock`); passo 2: recomputa `COUNT(DISTINCT
+    import_job_id), MIN(created_at)` das `pending` da org; passo 3:
+    `INSERT ... ON CONFLICT DO UPDATE` se > 0 (`refreshed`), senão DELETE
+    da linha (`cleared`). EXECUTE só para `retorna_app`.
+  - F1 (0021) e G1 (0022) recriadas com os corpos byte-exatos originais +
+    `PERFORM app.refresh_pending_purge_org();` (F1 passo 6, G1 passo 7);
+    W1 chama a manutenção em TS na mesma transação D12
+    (`policy/erasure.ts`, após o INSERT das intenções, só quando o
+    outcome é `'erased'`).
+  - Sem backfill na migration (roda como migrador sem GUC e
+    `file_purge_intents` tem FORCE RLS — a leitura falharia): a tabela
+    nasce vazia; intenções preexistentes são reconciliadas pelo CLI do
+    migrador com GUC por org (`reconcile:pending-purge-orgs`).
 
 ## W1 — intenções na transação de D12 (`packages/core/src/policy/erasure.ts`)
 
@@ -129,6 +164,77 @@ migrate-antes-do-deploy).
   `contact.erased` sem intenção `erasure` correspondente) e
   `oldestPendingPurgeIntent` (count + `min(created_at)` das `pending`).
 
+## B1 — varredor automático (`packages/core/src/imports/file-purge-sweep.ts`, `apps/worker/src/jobs/file-purge-sweep.ts`)
+
+Tique pg-boss `retorna-file-purge-sweep` (fila com `expireInSeconds` 600,
+`retryLimit` 1, `retryDelay` 60, `retryBackoff` true — recomendação D-B1-3
+seguida, decisão pendente; schedule `*/15 * * * *` UTC, `missed: 'once'`,
+registrado no `migrate` e re-registrado idempotente no `start()` do
+worker). O worker é o timekeeper: `schedule: true` e handler da fila.
+
+Por tique (`filePurgeSweepHandler`):
+
+1. **Descoberta** — `listPendingPurgeOrgs()` (`select` da função de
+   descoberta, sem `withTenant`, sem GUC). Falha na descoberta ⇒ o tique
+   falha fechado, sem processar nenhuma org.
+2. **Por org** (ordem `oldest_pending_at`): `sweepPendingPurges` lista as
+   intenções `pending` agrupadas por job (mais antigas primeiro) e, por
+   job, em transação própria com `statement_timeout` próprio, chama F1.
+   Desfechos: `purged` (evento registrado logo depois, em transação
+   separada — falha no evento não desfaz o expurgo; o reconciliador
+   completa depois); `refused_non_terminal` ⇒ `skippedNonTerminal`;
+   `refused_unconfirmed` ⇒ `skippedUnconfirmed`; `refused_job_not_found`
+   ⇒ `refusedNotFound` + log de anomalia (a intenção segue `pending`,
+   sem forçar `not_applicable` — D-B1-8); `refused_wrong_organization` ⇒
+   `refusedWrongOrg` + log de anomalia. Exceção/timeout de F1 ⇒ `errors`
+   + log + `recordPurgeAttempt` (só o código pg, nunca conteúdo).
+3. **Reconciliação** ao fim de cada org (T7): o reconciliador A1 completa
+   eventos faltantes sem duplicata.
+
+**Tetos** (`FILE_PURGE_SWEEP_LIMITS`, fixados por medição — ver BM-1):
+100 jobs por tique, orçamento total ~5 min (300.000 ms),
+`statement_timeout` por job 10.000 ms. O orçamento é verificado antes de
+cada job (inclusive o primeiro); o tique para ao estourar, e o restante
+fica para o próximo tique — nunca parcial. Jobs `failed`-web/`canceled`
+sem marcador terminal confiável seguem `pending` e visíveis (fail-closed,
+G-08 não resolvido).
+
+**Monitoramento** (`file-purge-sweep.ts`): M1 idade da `pending` mais
+antiga (`oldestPendingPurgeIntent`); M2 profundidade da fila
+(`getSweepQueueStats`); M3 sweeps `failed` (`listFailedSweepJobs`); M5
+heartbeat do worker (`getSweepWorkerHeartbeat`, `pgboss.instance`).
+M7 (`findErasedContactsWithoutIntent`) **só por consulta manual** como
+padrão — o tique não a roda (D-B1-7). Sem canal de alerta (G-22): o
+monitoramento não pode ser declarado "pronto".
+
+**Ciclo de vida do schedule** (L1–L19): registro idempotente, `sent_on`
+preservado no reinício (sem rajada de catch-up), duas instâncias não
+duplicam a linha, fila ausente não derruba o boot, `missed: 'once'`
+drena no retorno, `failed` não interfere no próximo tique,
+encerramento gracioso (≤30 s conclui; >30 s não aborta a transação
+original — a segunda entrega vira no-op), crash duro (SIGKILL) com
+rollback total, `unschedule` com intenções intactas. Clock skew (L18)
+não é testável localmente sem alterar o relógio do servidor — limitação
+documentada, não PASS.
+
+## X1 — recuperação manual (`packages/core/scripts/purge-imports.ts --erasure-pending`)
+
+Modo `--erasure-pending` (o modo retenção 2.5d é preservado): exige
+`--org` (exatamente uma, UUID válido) e `DATABASE_URL_WORKER`
+(fail-closed sem eles); flags `--job`, `--limit` (padrão 100),
+`--dry-run`. Só a conexão worker (o modo não carrega o esquema do
+migrador); o reconciliador do registro roda na mesma conexão. Resumo
+JSON em stdout (`executor: 'manual'`, `organizationId`, `jobsAttempted`,
+`purged`, `skippedNonTerminal`, `skippedUnconfirmed`,
+`refusedNotFound`, `errors`, `dryRun`) — sem PII. O dry-run lista os
+candidatos sem expurgar, sem transicionar intenções e sem eventos.
+
+**Reconciliação do registro** (`packages/core/scripts/reconcile-pending-purge-orgs.ts`,
+papel migrador, `--org` repetível, `--dry-run`): compara o agregado
+recomputado com a linha do registro por org; saída 0 se tudo em
+sincronia, 1 se alguma org segue fora de sincronia. É o mecanismo de
+backfill de intenções preexistentes (§5.6.3-C).
+
 ## Correção documental D12 §5 (D-1.7)
 
 O contrato D12 §5 prometia, por job, os marcadores literais
@@ -214,6 +320,34 @@ Limitação declarada: a pré-leitura é linear no staging do job; acima de
 ~13 mil linhas/job o custo não foi medido (a varredura TS já é restrita
 a jobs com colunas de identidade).
 
+## Benchmark BM-1 do varredor (método D4: PostgreSQL 17.7 local, 5 reps/perfil)
+
+Script commitado (`packages/core/scripts/bench-file-purge-sweep.ts`,
+`pnpm --filter @retorna/core bench:file-purge-sweep`): mede
+`sweepPendingPurges` end-to-end por job (descoberta + F1 + evento +
+reconciliação), com as contagens de expurgo verificadas em cada
+repetição. 2026-12-08, PostgreSQL 17.7 local:
+
+| Perfil | p50 | p95 | máx. |
+|---|---|---|---|
+| p100 (100 linhas, 1 parte 1 KiB) | ~17 ms | ~48 ms | ~48 ms |
+| p1000 (1.000 linhas, 1 parte 100 KiB) | ~65 ms | ~66 ms | ~66 ms |
+| p10000 (10.000 linhas, 2 partes 512 KiB) | ~550 ms | ~574 ms | ~574 ms |
+| p100000 (100.000 linhas, 5 partes 4 MiB = 20 MiB) | ~5.278 ms | ~5.519 ms | ~5.519 ms |
+| tick-10x10k (10 jobs de 10.000 linhas) | 5.375 ms no total | — | — |
+
+**Leitura**: o perfil D4 completo (100 mil linhas + 20 MB) custa ~5,3 s
+por job — dentro do `statement_timeout` de 10 s por job, com ~4,5 s de
+folga. Um tique com 10 jobs de 10 mil linhas leva ~5,4 s, muito dentro
+do orçamento de ~5 min. Atenção: 100 jobs de 100 mil linhas num único
+tique estourariam o orçamento (100 × 5,3 s > 300 s) — o tique para no
+orçamento e o restante fica para o próximo tique, por desenho
+(fail-closed, nunca parcial). **M-2 segue pendente**: BM-1 mede o DELETE
+de expurgo do varredor, não os perfis D4 completos de W1/S1 (típico 97 /
+pesado 9.035 / alto volume 19.715/19.215); os tetos atuais (10 s / 10 s /
+10 jobs S1; 100 jobs / ~5 min / 10 s B1) não estão definitivamente
+validados para produção.
+
 ## Testes
 
 - **D2-01–D2-10** (`packages/db/test/gate-purge-intent.int.test.ts`,
@@ -239,8 +373,73 @@ a jobs com colunas de identidade).
   2ª metade); reconciliador registra `import.erasure_purged` uma única
   vez; evento já registrado por S1 não é duplicado; M7
   (com/sem intenção); idade da intenção `pending` mais antiga.
-- Baselines preservadas: unitários 347/347, integração 508/508 antes da
-  PR (novos testes somam-se a elas; regressão integral no relatório da PR).
+- Baselines preservadas e regressão integral da PR B1/X1 (2026-12-08):
+  unitários **348/348** (baseline pós-PR #25: 347/347; +1 teste de
+  `queues.ts` da fila nova, nenhuma falha); integração **609/609**
+  (baseline pós-PR #25: 541/541; +68 testes novos — 8 T-B1-2/migration
+  0023, 29 do varredor, 14 do CLI X1, 17 do ciclo de vida do schedule —
+  nenhuma falha, nenhuma regressão). `pnpm typecheck`, `pnpm lint` e
+  `pnpm format:check` verdes.
+- **T-B1-2-T1–T5 + migration 0023** (`packages/db/test/pending-purge-orgs.int.test.ts`,
+  `packages/db/test/migration-0023.int.test.ts`, 8 testes): descoberta sem
+  GUC com duas orgs (ordem por `oldest_pending_at`, org sem `pending`
+  ausente, chamada como app negada); auditoria do corpo SQL da 0023
+  (descoberta sem DML/SQL dinâmico, `search_path` fixo; manutenção só
+  escreve no registro, com trava consultiva e filtro por org; F1/G1
+  idênticas às de 0021/0022 exceto a chamada acrescentada); privilégios
+  efetivos em catálogo (INSERT/UPDATE/SELECT falsos para o app na
+  tabela-registro, EXECUTE só aos papéis corretos, PUBLIC 0); forma da
+  tabela + guarda global de RLS + consistência registro × agregado real
+  após W1, G1 e F1 (incluindo `not_applicable`, reexecução no-op e
+  recompute após escrita perdida); contratos de GUC (manutenção lança sem
+  GUC, sem escrever). Journal idx 23, `when` 1796725297165 > 1796715844138
+  (0022), snapshot com `prevId` == id do snapshot 0022, reexecução segura.
+- **B1-F1–F15, T0–T9, B1-C1–C5, M-T1/M-T2/M-T4**
+  (`packages/core/test/file-purge-sweep.int.test.ts`, 29 testes): varredura
+  por org, `not_applicable`, teto de 100 jobs, orçamento de tempo,
+  `statement_timeout` com rollback total, reconciliação do registro,
+  isolamento cross-tenant (dois tenants vivos), concorrência (trava `FOR
+  UPDATE`), órfã (`refused_job_not_found`, anomalia, segue `pending`),
+  M1/M2/M5. **T0 obrigatório**: D12 COMMIT → crash real (hook que lança
+  após o COMMIT, antes de S1) → só o varredor roda → expurgo completo sem
+  repetir a exclusão e sem intervenção manual.
+- **X1-F1–F11 + CLI de reconciliação**
+  (`packages/core/test/purge-imports-cli.int.test.ts`, 14 testes): o CLI
+  é executado de verdade por subprocesso (mesmo ambiente do operador):
+  `--org` obrigatório, `--job`/`--limit`/`--dry-run`, fail-closed sem
+  `DATABASE_URL_WORKER`, sem vazamento de PII no resumo, reconciliação
+  via CLI do migrador com saída 0/1.
+- **B1-F7, M-T3, L1–L19** (`apps/worker/test/worker.int.test.ts`, 17
+  testes novos): ciclo de vida do schedule (ver B1 acima). L18 (clock
+  skew) documentado como limitação, não como PASS.
+- **BM-1** (`packages/core/scripts/bench-file-purge-sweep.ts`): ver
+  Benchmark BM-1 acima.
+- D2-M2 atualizado para tolerar o crescimento do journal (precedente de
+  T-M1-21): garante a entrada 0022 e a monotonicidade, sem pinar o total.
+
+## Decisões B1/X1 (D-B1-1–D-B1-9)
+
+- **D-B1-1: AUTORIZADA — implementação B1/X1 (2026-12-08)**, por
+  autorização expressa do CTO. Merge e deploy continuam aguardando
+  autorização.
+- **D-B1-2: APROVADA COM CONDIÇÕES DE VALIDAÇÃO TÉCNICA (2026-12-08)**
+  — alternativa C (tabela-registro + funções controladas + `CREATE OR
+  REPLACE` em F1/G1). Alternativa B não aprovada; A reprovada (BL-1); D e
+  E rejeitadas.
+- **D-B1-3–D-B1-9: NÃO APROVADAS.** A implementação segue as
+  recomendações explícitas da especificação onde ela declara uma opção
+  recomendada, e registra cada escolha como "recomendação da especificação
+  seguida, decisão D-B1-x ainda pendente": D-B1-3 (fila 600/1/60/backoff);
+  D-B1-4 opção (i) (X1 usa F1 via conexão worker; nenhuma conexão do
+  migrador no modo `--erasure-pending`); D-B1-5 (`attempts`/`last_error`
+  só em exceção/timeout de F1); D-B1-6 (flags `--job`/`--limit`/
+  `--dry-run`); D-B1-7 (M7 só por consulta manual); D-B1-8 (T5
+  reespecificado: `refused_job_not_found` + anomalia, intenção segue
+  `pending`); D-B1-9 (fail-closed: `stats.abandoned.at` não é marcador
+  terminal). Manutenção sub-variante C1 (aplicação, nas mesmas transações
+  de W1/G1/F1); C2 (trigger) só se o CTO aceitar o acoplamento
+  trigger↔D12 — não aceitou. Onde não há recomendação, aplica-se
+  fail-closed e registra-se como decisão aberta.
 
 ## Riscos e follow-ups (não bloqueantes)
 
@@ -258,3 +457,19 @@ a jobs com colunas de identidade).
   T-M1-25 por catálogo).
 - **Verificação de privilégios efetivos no banco vivo** segue pendente
   antes do deploy em staging (C1/C2 — ver relatório da PR).
+- **M-2 (achado MÉDIO da auditoria da PR #25, pendência obrigatória
+  antes da produção)**: BM-1 contribui mas não fecha M-2 — os perfis
+  D4 completos de W1/S1 e os tetos de produção seguem sem validação
+  definitiva.
+- **G-22 (canal de alerta)**: única lacuna que impede declarar o
+  monitoramento "pronto". G-08, G-12–G-18, G-21, G-23, G-24, PD-07/PD-09
+  e V2 não são resolvidos por B1/X1.
+- **D-B1-3–D-B1-9**: seguidas como recomendação da especificação e ainda
+  pendentes de decisão do CTO (ver Decisões B1/X1 acima).
+- **L18 (clock skew)**: não testável localmente sem alterar o relógio do
+  servidor — limitação documentada, não PASS.
+- **FK `file_purge_intents_job_fk`**: a 0021 a adiciona só `IF NOT
+  EXISTS`, mas o ADD valida `file_purge_intents` sob FORCE RLS sem GUC e
+  pode falhar num banco reconstruído por `db:reset` — verificar a
+  presença da FK antes de rodar T5; o procedimento de restauração está
+  documentado no teste (desligar FORCE+RLS nas duas pontas).

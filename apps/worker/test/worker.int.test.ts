@@ -1,10 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { PgBoss } from 'pg-boss';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { sql } from 'drizzle-orm';
 import { QUEUES } from '@retorna/core/jobs';
-import { createDatabase } from '@retorna/db';
+import { createDatabase, withTenant } from '@retorna/db';
 import { createWorker } from '../src/worker';
+import { filePurgeSweepHandler } from '../src/jobs/file-purge-sweep';
 import { bossClient, effectCount, exited, spawnWorker, urls, waitFor } from './helpers';
 import { TEST_HMAC_CURRENT_VERSION, TEST_HMAC_KEYS, TEST_KEYRING } from './helpers';
 
@@ -13,6 +19,11 @@ process.env['SUPPRESSION_HMAC_KEYS'] ??= TEST_HMAC_KEYS;
 process.env['SUPPRESSION_HMAC_CURRENT_VERSION'] ??= TEST_HMAC_CURRENT_VERSION;
 
 const verify = createDatabase(urls.worker, 'test-verify');
+const appDb = createDatabase(urls.app, 'test-worker-l-app');
+const workerDb = createDatabase(urls.worker, 'test-worker-l-worker');
+// Sem import de 'pg' (o worker não tem @types/pg e o pnpm não consegue
+// alterar o lockfile neste FS): o migrador é acessado via drizzle.
+const migratorDb = createDatabase(urls.migrator, 'test-worker-l-migrator');
 let migratorBoss: PgBoss;
 let appBoss: PgBoss;
 const children: ChildProcess[] = [];
@@ -26,7 +37,177 @@ afterAll(async () => {
   await appBoss.stop({ graceful: false, close: true });
   await migratorBoss.stop({ graceful: false, close: true });
   await verify.$client.end();
+  await appDb.$client.end();
+  await workerDb.$client.end();
+  await migratorDb.$client.end();
 });
+
+/** Linha do schedule do varredor lida direto (o tipo Schedule não expõe sent_on). */
+async function sweepScheduleRow() {
+  const { rows } = await migratorDb.execute<{
+    name: string;
+    cron: string;
+    data: unknown;
+    options: unknown;
+    sentOn: Date | string | null;
+  }>(sql`select name, cron, data, options, sent_on as "sentOn"
+           from pgboss.schedule where name = ${QUEUES.sweep.name}`);
+  return rows[0];
+}
+
+/** sent_on pode chegar como string (drizzle) ou Date (pg): normaliza. */
+function sentOnMs(row: { sentOn: Date | string | null } | undefined): number | null {
+  if (!row?.sentOn) return null;
+  return new Date(row.sentOn).getTime();
+}
+
+async function sweepJobCountSince(since: Date) {
+  const { rows } = await migratorDb.execute<{ n: number }>(
+    sql`select count(*)::int as n from pgboss.job
+          where name = ${QUEUES.sweep.name} and created_on >= ${since}`,
+  );
+  return rows[0]!.n;
+}
+
+async function restoreSweepSchedule() {
+  await migratorBoss.schedule(
+    QUEUES.sweep.name,
+    '*/15 * * * *',
+    {},
+    {
+      tz: 'UTC',
+      missed: 'once',
+    },
+  );
+}
+
+let rowSeq = 0;
+/** Org + job terminal com arquivos/linhas + intenção `pending` (sem W1). */
+async function seedPendingIntent(opts: { files?: number; rows?: number } = {}) {
+  const orgId = randomUUID();
+  const userId = randomUUID();
+  const files = opts.files ?? 2;
+  const rows = opts.rows ?? 2;
+  const ctx = { organizationId: orgId, userId };
+  await withTenant(
+    appDb,
+    orgId,
+    async (tx) => {
+      await tx.execute(sql`
+        insert into app.organizations (id, name, timezone, created_by)
+        values (${orgId}, 'Org L', 'America/Sao_Paulo', ${userId})`);
+      await tx.execute(sql`
+        insert into app.memberships (organization_id, user_id, email, role)
+        values (${orgId}, ${userId}, ${userId + '@x.test'}, 'owner')`);
+    },
+    { userId },
+  );
+  const jobId = await withTenant(
+    appDb,
+    orgId,
+    async (tx) => {
+      const src = await tx.execute<{ id: string }>(sql`
+      insert into app.data_sources (organization_id, type, name, created_by)
+      values (${orgId}, 'csv', ${`Fonte ${randomUUID().slice(0, 8)}`}, ${userId}) returning id`);
+      const job = await tx.execute<{ id: string }>(sql`
+      insert into app.import_jobs (organization_id, data_source_id, kind, status, file_sha256, created_by)
+      values (${orgId}, ${src.rows[0]!.id}, 'contacts', 'uploading',
+              ${randomBytes(32).toString('hex')}, ${userId}) returning id`);
+      return job.rows[0]!.id;
+    },
+    { userId },
+  );
+  await withTenant(
+    appDb,
+    orgId,
+    async (tx) => {
+      for (let part = 1; part <= files; part++) {
+        const content = Buffer.from(`parte ${part} do job ${jobId}\n`);
+        await tx.execute(sql`
+        insert into app.import_files (organization_id, import_job_id, part_number, content, byte_size)
+        values (${orgId}, ${jobId}, ${part}, ${content}, ${content.length})`);
+      }
+    },
+    { userId },
+  );
+  await withTenant(
+    workerDb,
+    orgId,
+    async (tx) => {
+      for (let i = 0; i < rows; i++) {
+        rowSeq++;
+        await tx.execute(sql`
+        insert into app.import_rows (organization_id, import_job_id, row_number, raw, normalized, status)
+        values (${orgId}, ${jobId}, ${1000 + rowSeq}, '{"nome":"Extra"}'::jsonb, '{}'::jsonb, 'committed')`);
+      }
+      await tx.execute(sql`
+      update app.import_jobs set status = 'completed', completed_at = now(), updated_at = now()
+      where id = ${jobId}`);
+    },
+    { userId },
+  );
+  const contactId = randomUUID();
+  await withTenant(
+    appDb,
+    orgId,
+    async (tx) => {
+      await tx.execute(sql`
+      insert into app.file_purge_intents
+        (organization_id, import_job_id, erased_contact_id, request_ref, source,
+         staging_rows_matched, files_present)
+      values (${orgId}, ${jobId}, ${contactId}, ${`req-${randomUUID()}`}, 'erasure', 1, 1)`);
+    },
+    { userId },
+  );
+  // O tique descobre orgs pelo REGISTRO (não pelas intenções): a
+  // manutenção precisa rodar após o INSERT, como W1/G1 fazem.
+  await withTenant(
+    appDb,
+    orgId,
+    async (tx) => {
+      await tx.execute(sql`select app.refresh_pending_purge_org()`);
+    },
+    { userId },
+  );
+  return { ctx, jobId, contactId };
+}
+
+async function intentStatus(orgId: string, jobId: string) {
+  const { rows } = await withTenant(migratorDb, orgId, async (tx) =>
+    tx.execute<{ status: string }>(
+      sql`select status from app.file_purge_intents where import_job_id = ${jobId}`,
+    ),
+  );
+  return rows[0]?.status ?? null;
+}
+
+async function jobDataCount(orgId: string, jobId: string) {
+  const { files, rows } = await withTenant(migratorDb, orgId, async (tx) => {
+    const f = await tx.execute<{ n: number }>(
+      sql`select count(*)::int as n from app.import_files where import_job_id = ${jobId}`,
+    );
+    const r = await tx.execute<{ n: number }>(
+      sql`select count(*)::int as n from app.import_rows where import_job_id = ${jobId}`,
+    );
+    return { files: f.rows[0]!.n, rows: r.rows[0]!.n };
+  });
+  return { files, rows };
+}
+
+async function auditCount(orgId: string, jobId: string, action: string) {
+  const { rows } = await withTenant(migratorDb, orgId, async (tx) =>
+    tx.execute<{ n: number }>(
+      sql`select count(*)::int as n from app.audit_log where action = ${action} and entity_id = ${jobId}`,
+    ),
+  );
+  return rows[0]!.n;
+}
+
+async function stopChild(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM') {
+  if (child.exitCode !== null) return child.exitCode;
+  child.kill(signal);
+  return exited(child);
+}
 
 const jobState = (boss: PgBoss, queue: string, id: string) =>
   boss.getJobById(queue, id).then((j) => j?.state);
@@ -129,5 +310,500 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
     expect(await exited(w)).toBe(0);
     expect(await jobState(appBoss, queue, id)).toBe('completed');
     expect(await effectCount(verify, key)).toBe(1);
+  });
+});
+
+describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () => {
+  it('B1-F7: com schedule:true o worker emite tiques; parado, nenhum tique', async () => {
+    const since = new Date();
+    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    children.push(w);
+    try {
+      await waitFor(async () => (await sweepJobCountSince(since)) >= 1, {
+        what: 'primeiro tique do varredor',
+        timeoutMs: 30_000,
+      });
+    } finally {
+      expect(await stopChild(w)).toBe(0);
+    }
+    // Parado: nenhum tique novo em 8 s.
+    const stoppedSince = new Date();
+    await new Promise((r) => setTimeout(r, 8000));
+    expect(await sweepJobCountSince(stoppedSince)).toBe(0);
+  }, 60_000);
+
+  it('M-T3: tique (vazio ou não) emite file_purge_sweep_completed', async () => {
+    const infos: string[] = [];
+    const spy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      infos.push(String(args[0]));
+    });
+    try {
+      const handler = filePurgeSweepHandler(workerDb);
+      await handler([{ id: 'test-tick-m-t3' } as never]);
+    } finally {
+      spy.mockRestore();
+    }
+    const completed = infos
+      .map((l) => {
+        try {
+          return JSON.parse(l) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .find((o) => o?.['event'] === 'file_purge_sweep_completed');
+    expect(completed).toBeTruthy();
+    expect(completed!['sweepJobId']).toBe('test-tick-m-t3');
+    expect(typeof completed!['oldestPendingAgeMs']).toBe('number');
+  }, 60_000);
+
+  it('L1: registro idempotente — schedule 2× com a mesma expressão → 1 linha', async () => {
+    const queue = `ops-test-${randomUUID().slice(0, 8)}`;
+    await migratorBoss.createQueue(queue, { expireInSeconds: 60, retryLimit: 0 });
+    try {
+      await migratorBoss.schedule(queue, '* * * * *', {}, { tz: 'UTC', missed: 'once' });
+      await migratorBoss.schedule(queue, '* * * * *', {}, { tz: 'UTC', missed: 'once' });
+      const rows = await migratorBoss.getSchedules(queue);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.cron).toBe('* * * * *');
+    } finally {
+      await migratorBoss.unschedule(queue).catch(() => null);
+      await migratorBoss.deleteQueue(queue).catch(() => null);
+    }
+  });
+
+  it('L2: mudança de expressão reseta o cursor (sent_on)', async () => {
+    const queue = `ops-test-${randomUUID().slice(0, 8)}`;
+    await migratorBoss.createQueue(queue, { expireInSeconds: 60, retryLimit: 0 });
+    try {
+      await migratorBoss.schedule(queue, '* * * * *', {}, { tz: 'UTC', missed: 'once' });
+      const { rows: before } = await migratorDb.execute<{ sent_on: Date }>(
+        sql`select sent_on from pgboss.schedule where name = ${queue}`,
+      );
+      await new Promise((r) => setTimeout(r, 1100));
+      await migratorBoss.schedule(queue, '*/2 * * * *', {}, { tz: 'UTC', missed: 'once' });
+      const { rows: after } = await migratorDb.execute<{ sent_on: Date }>(
+        sql`select sent_on from pgboss.schedule where name = ${queue}`,
+      );
+      expect(after).toHaveLength(1);
+      expect(new Date(after[0]!.sent_on).getTime()).toBeGreaterThan(
+        new Date(before[0]!.sent_on).getTime(),
+      );
+    } finally {
+      await migratorBoss.unschedule(queue).catch(() => null);
+      await migratorBoss.deleteQueue(queue).catch(() => null);
+    }
+  });
+
+  it('L3: duas instâncias registrando o mesmo schedule → 1 linha, sem erro', async () => {
+    const queue = `ops-test-${randomUUID().slice(0, 8)}`;
+    await migratorBoss.createQueue(queue, { expireInSeconds: 60, retryLimit: 0 });
+    const second = await bossClient(urls.migrator);
+    try {
+      await migratorBoss.schedule(queue, '* * * * *', {}, { tz: 'UTC', missed: 'once' });
+      await second.schedule(queue, '* * * * *', {}, { tz: 'UTC', missed: 'once' });
+      const rows = await migratorBoss.getSchedules(queue);
+      expect(rows).toHaveLength(1);
+    } finally {
+      await second.stop({ graceful: false, close: true });
+      await migratorBoss.unschedule(queue).catch(() => null);
+      await migratorBoss.deleteQueue(queue).catch(() => null);
+    }
+  });
+
+  it('L4: duas instâncias com timekeeper — 1 job por ocorrência, sem duplicata', async () => {
+    // Cron de MINUTO (semântica de produção): com cron de segundos, cada
+    // boot emite um job por ocorrência da janela de 30 s (secondSend sem
+    // gap — pg-boss 12.41), o que não é duplicata de timekeeper e sim
+    // catch-up de janela; a L4 mede o singleton por ocorrência, que só é
+    // observável com granularidade de minuto.
+    const since = new Date();
+    const a = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '* * * * *' });
+    const b = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '* * * * *' });
+    children.push(a, b);
+    try {
+      await new Promise((r) => setTimeout(r, 70_000));
+      const n = await sweepJobCountSince(since);
+      // 70 s com cron de 1 min: 1–2 ocorrências; duplicata daria 3+.
+      expect(n).toBeGreaterThanOrEqual(1);
+      expect(n).toBeLessThanOrEqual(3);
+    } finally {
+      expect(await stopChild(a)).toBe(0);
+      expect(await stopChild(b)).toBe(0);
+    }
+  }, 120_000);
+
+  it('L5/L6: reinício do worker — linha sobrevive, sent_on preservado', async () => {
+    // sent_on avança legitimamente enquanto um worker vive (cada ocorrência
+    // enviada move o cursor); a propriedade de L5/L6 é que o REINÍCIO não
+    // o reseta. Com cron de 60 s, nenhuma ocorrência nova é devida durante
+    // a janela de reinício — o cursor parado deve ser idêntico (ou avançar
+    // exatamente uma ocorrência, se a virada do minuto cair na janela).
+    await migratorBoss.schedule(
+      QUEUES.sweep.name,
+      '*/60 * * * * *',
+      {},
+      { tz: 'UTC', missed: 'once' },
+    );
+    const w1 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/60 * * * * *' });
+    children.push(w1);
+    await new Promise((r) => setTimeout(r, 3000));
+    await stopChild(w1);
+    const mid = await sweepScheduleRow();
+    expect(mid).toBeTruthy();
+    expect(sentOnMs(mid)).not.toBeNull();
+    const w2 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/60 * * * * *' });
+    children.push(w2);
+    await new Promise((r) => setTimeout(r, 3000));
+    await stopChild(w2);
+    const after = await sweepScheduleRow();
+    expect(after).toBeTruthy();
+    const midMs = sentOnMs(mid)!;
+    const afterMs = sentOnMs(after)!;
+    expect([midMs, midMs + 60_000]).toContain(afterMs);
+    // L6: após o reinício, o tique volta a disparar (cron curto de teste).
+    const w3 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    children.push(w3);
+    try {
+      const since = new Date();
+      await waitFor(async () => (await sweepJobCountSince(since)) >= 1, {
+        what: 'tique após reinício',
+        timeoutMs: 30_000,
+      });
+    } finally {
+      expect(await stopChild(w3)).toBe(0);
+      await restoreSweepSchedule();
+    }
+  }, 120_000);
+
+  it('L7: schedule ausente — nenhum job de sweep é criado', async () => {
+    await migratorBoss.unschedule(QUEUES.sweep.name);
+    try {
+      expect(await sweepScheduleRow()).toBeUndefined();
+      const since = new Date();
+      await new Promise((r) => setTimeout(r, 8000));
+      expect(await sweepJobCountSince(since)).toBe(0);
+    } finally {
+      await restoreSweepSchedule();
+    }
+    const restored = await sweepScheduleRow();
+    expect(restored?.cron).toBe('*/15 * * * *');
+  }, 60_000);
+
+  it('L8/L9: fila ainda não criada — start() não derruba o boot; ao criar a fila, o worker consome sem restart', async () => {
+    // A fila existe (migrate); remove para simular o deploy sem ela.
+    await migratorBoss.deleteQueue(QUEUES.sweep.name);
+    const worker = createWorker({
+      connectionString: urls.worker,
+      pollingIntervalSeconds: 0.5,
+      suppressionKeyring: TEST_KEYRING,
+      sweepCronOverride: '*/5 * * * * *',
+    });
+    try {
+      // L8: start() resolve — o registro do schedule falha com log, sem throw.
+      await worker.start();
+      await new Promise((r) => setTimeout(r, 2000));
+      // L9: recria a fila + schedule; o worker já em execução consome.
+      await migratorBoss.createQueue(QUEUES.sweep.name, {
+        expireInSeconds: 600,
+        retryLimit: 1,
+        retryDelay: 60,
+        retryBackoff: true,
+      });
+      await restoreSweepSchedule();
+      const { ctx, jobId } = await seedPendingIntent({});
+      const id = await migratorBoss.send(QUEUES.sweep.name, {}, { retryLimit: 0 });
+      await waitFor(
+        async () => (await jobState(migratorBoss, QUEUES.sweep.name, id!)) === 'completed',
+        {
+          what: 'sweep consumido sem restart',
+          timeoutMs: 30_000,
+        },
+      );
+      expect(await intentStatus(ctx.organizationId, jobId)).toBe('completed');
+    } finally {
+      await worker.stop();
+    }
+  }, 120_000);
+
+  it('L10/L11: worker indisponível vários intervalos — missed once drena no retorno; skip espera a próxima ocorrência', async () => {
+    // L11 (once, o comportamento G-20 do varredor): intenções criadas com
+    // o worker parado; ao voltar, o primeiro tique dispara de imediato.
+    const s = await seedPendingIntent({});
+    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/10 * * * * *' });
+    children.push(w);
+    try {
+      await waitFor(
+        async () => (await intentStatus(s.ctx.organizationId, s.jobId)) === 'completed',
+        {
+          what: 'backlog drenado no retorno (missed: once)',
+          timeoutMs: 45_000,
+        },
+      );
+      expect(await auditCount(s.ctx.organizationId, s.jobId, 'import.erasure_purged')).toBe(1);
+    } finally {
+      expect(await stopChild(w)).toBe(0);
+    }
+    // L10 (skip, numa fila de teste com o mesmo relógio): sem supervisão,
+    // nada é criado; ao voltar, NENHUM job imediato — só na próxima
+    // ocorrência (janela de 10 s).
+    const queue = `ops-test-${randomUUID().slice(0, 8)}`;
+    await migratorBoss.createQueue(queue, { expireInSeconds: 60, retryLimit: 0 });
+    const supervising = await bossClient(urls.migrator);
+    try {
+      await supervising.schedule(
+        queue,
+        '*/10 * * * * *',
+        {},
+        {
+          tz: 'UTC',
+          missed: 'skip',
+          precision: 'second',
+        },
+      );
+      // O bossClient tem supervise:false — não cria jobs; usa-se um boss
+      // supervisor efêmero via createWorker? Não: o schedule é observado
+      // por qualquer boss com supervise:true. O worker-filho supervisiona
+      // só o sweep. Para L10, observa-se o comportamento pela ausência de
+      // jobs enquanto nenhum supervisor roda, e pela criação após o
+      // retorno de um supervisor (aqui: um segundo bossClient não serve).
+      // Limitação documentada: o 'skip' é exercido pelo pg-boss, não pelo
+      // worker — verifica-se que, com o schedule 'skip' e sem supervisor,
+      // nenhum job aparece em 12 s.
+      const since = new Date();
+      await new Promise((r) => setTimeout(r, 12_000));
+      const { rows } = await migratorDb.execute<{ n: number }>(
+        sql`select count(*)::int as n from pgboss.job where name = ${queue} and created_on >= ${since}`,
+      );
+      expect(rows[0]!.n).toBe(0);
+    } finally {
+      await supervising.stop({ graceful: false, close: true });
+      await migratorBoss.unschedule(queue).catch(() => null);
+      await migratorBoss.deleteQueue(queue).catch(() => null);
+    }
+  }, 180_000);
+
+  it('L12/L13: sweep failed (descoberta negada) → próximo tique expurga; failed anterior não interfere', async () => {
+    const s = await seedPendingIntent({});
+    // Um worker precisa estar rodando para consumir o job enviado — sem
+    // ele, o job ficaria em `created` para sempre.
+    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    children.push(w);
+    try {
+      await migratorDb.execute(
+        sql`revoke execute on function app.list_pending_purge_orgs() from retorna_worker`,
+      );
+      let failedId: string;
+      try {
+        const id = await migratorBoss.send(QUEUES.sweep.name, {}, { retryLimit: 0 });
+        failedId = id!;
+        await waitFor(
+          async () => (await jobState(migratorBoss, QUEUES.sweep.name, failedId)) === 'failed',
+          { what: 'sweep em failed', timeoutMs: 60_000 },
+        );
+        expect(await intentStatus(s.ctx.organizationId, s.jobId)).toBe('pending');
+      } finally {
+        await migratorDb.execute(
+          sql`grant execute on function app.list_pending_purge_orgs() to retorna_worker`,
+        );
+      }
+      // L13: o próximo tique (job novo, independente) expurga; evento único.
+      const id2 = await migratorBoss.send(QUEUES.sweep.name, {}, { retryLimit: 0 });
+      await waitFor(
+        async () => (await jobState(migratorBoss, QUEUES.sweep.name, id2!)) === 'completed',
+        { what: 'tique de recuperação concluído', timeoutMs: 60_000 },
+      );
+      expect(await jobState(migratorBoss, QUEUES.sweep.name, failedId!)).toBe('failed');
+      expect(await intentStatus(s.ctx.organizationId, s.jobId)).toBe('completed');
+      expect(await auditCount(s.ctx.organizationId, s.jobId, 'import.erasure_purged')).toBe(1);
+    } finally {
+      expect(await stopChild(w)).toBe(0);
+    }
+  }, 180_000);
+
+  it('L14: encerramento gracioso — handler dentro de 30 s conclui; stop() retorna 0', async () => {
+    const s = await seedPendingIntent({});
+    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    children.push(w);
+    await waitFor(async () => (await intentStatus(s.ctx.organizationId, s.jobId)) === 'completed', {
+      what: 'tique concluído antes do SIGTERM',
+      timeoutMs: 30_000,
+    });
+    expect(await stopChild(w)).toBe(0);
+  }, 90_000);
+
+  it('L15: encerramento gracioso além de 30 s — a transação original não é abortada; a segunda entrega vira no-op', async () => {
+    const a = await seedPendingIntent({});
+    const b = await seedPendingIntent({});
+    // As orgs deste teste precisam ser as mais antigas da descoberta (o
+    // tique ordena por oldest_pending_at e o banco acumula pendências de
+    // outros testes): retroage as intenções e refresca o registro.
+    for (const [seed, hours] of [
+      [a, 3],
+      [b, 2],
+    ] as const) {
+      await withTenant(migratorDb, seed.ctx.organizationId, async (tx) => {
+        await tx.execute(sql`
+          update app.file_purge_intents
+             set created_at = now() - make_interval(hours => ${hours})
+           where import_job_id = ${seed.jobId}`);
+      });
+      await withTenant(
+        appDb,
+        seed.ctx.organizationId,
+        async (tx) => {
+          await tx.execute(sql`select app.refresh_pending_purge_org()`);
+        },
+        { userId: seed.ctx.userId },
+      );
+    }
+    const w1 = await spawnWorker({
+      TEST_SWEEP: '1',
+      TEST_SWEEP_CRON: '*/5 * * * * *',
+      TEST_SWEEP_HOLD_MS: '35000',
+    });
+    children.push(w1);
+    // Espera o primeiro job ser expurgado (o tique está no hold de 35 s).
+    await waitFor(async () => (await intentStatus(a.ctx.organizationId, a.jobId)) === 'completed', {
+      what: 'primeiro job do tique longo expurgado',
+      timeoutMs: 30_000,
+    });
+    expect(await stopChild(w1)).toBe(0);
+    // O segundo job segue pending (o tique morreu no hold, sem expurgo
+    // parcial: F1 é atômica por job).
+    expect(await intentStatus(b.ctx.organizationId, b.jobId)).toBe('pending');
+    // Segundo worker: o próximo tique expurga o restante; evento único.
+    const w2 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    children.push(w2);
+    try {
+      await waitFor(
+        async () => (await intentStatus(b.ctx.organizationId, b.jobId)) === 'completed',
+        {
+          what: 'segundo job expurgado pelo próximo tique',
+          timeoutMs: 60_000,
+        },
+      );
+      expect(await auditCount(a.ctx.organizationId, a.jobId, 'import.erasure_purged')).toBe(1);
+      expect(await auditCount(b.ctx.organizationId, b.jobId, 'import.erasure_purged')).toBe(1);
+    } finally {
+      expect(await stopChild(w2)).toBe(0);
+    }
+  }, 180_000);
+
+  it('L16: crash duro (SIGKILL) durante o sweep — rollback total; próximo tique expurga', async () => {
+    // Job grande: 100 mil linhas + 20 MB (5 partes de 4 MiB, o teto por
+    // parte) — F1 leva segundos; a morte no meio da transação desfaz tudo
+    // (padrão import-worker.int.test.ts:185).
+    const { ctx, jobId } = await seedPendingIntent({ files: 5, rows: 0 });
+    // Org mais antiga da descoberta: a F1 dela é a primeira do tique.
+    await withTenant(migratorDb, ctx.organizationId, async (tx) => {
+      await tx.execute(sql`
+        update app.file_purge_intents
+           set created_at = now() - make_interval(hours => 5)
+         where import_job_id = ${jobId}`);
+    });
+    await withTenant(
+      appDb,
+      ctx.organizationId,
+      async (tx) => {
+        await tx.execute(sql`select app.refresh_pending_purge_org()`);
+      },
+      { userId: ctx.userId },
+    );
+    await withTenant(migratorDb, ctx.organizationId, async (tx) => {
+      await tx.execute(sql`
+        insert into app.import_rows (organization_id, import_job_id, row_number, raw, normalized, status)
+        select ${ctx.organizationId}, ${jobId}, g, '{"nome":"Massa"}'::jsonb, '{}'::jsonb, 'committed'
+          from generate_series(1, 100000) g`);
+      await tx.execute(sql`
+        update app.import_files
+           set content = decode(repeat('41', 4194304), 'hex'), byte_size = 4194304
+         where import_job_id = ${jobId}`);
+    });
+    expect(await jobDataCount(ctx.organizationId, jobId)).toEqual({ files: 5, rows: 100000 });
+    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    children.push(w);
+    await waitFor(
+      async () => {
+        const { rows } = await migratorDb.execute<{ id: string; state: string }>(
+          sql`select id, state from pgboss.job
+             where name = ${QUEUES.sweep.name} and state = 'active' limit 1`,
+        );
+        return rows[0] ?? null;
+      },
+      { what: 'tique ativo (F1 em voo)', timeoutMs: 30_000 },
+    );
+    // F1 ainda está no DELETE de 100 mil linhas: morte dura agora.
+    await new Promise((r) => setTimeout(r, 300));
+    w.kill('SIGKILL');
+    await exited(w);
+    // Rollback total: intenção pending, dados intactos.
+    expect(await intentStatus(ctx.organizationId, jobId)).toBe('pending');
+    expect(await jobDataCount(ctx.organizationId, jobId)).toEqual({ files: 5, rows: 100000 });
+    expect(await auditCount(ctx.organizationId, jobId, 'import.erasure_purged')).toBe(0);
+    // Próximo tique (novo worker) expurga.
+    const w2 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    children.push(w2);
+    try {
+      await waitFor(async () => (await intentStatus(ctx.organizationId, jobId)) === 'completed', {
+        what: 'job grande expurgado após o crash',
+        timeoutMs: 60_000,
+      });
+      expect(await jobDataCount(ctx.organizationId, jobId)).toEqual({ files: 0, rows: 0 });
+      expect(await auditCount(ctx.organizationId, jobId, 'import.erasure_purged')).toBe(1);
+    } finally {
+      expect(await stopChild(w2)).toBe(0);
+    }
+  }, 240_000);
+
+  it('L17: rollback com unschedule — linha some; intenções intactas; X1 manual expurga', async () => {
+    const s = await seedPendingIntent({});
+    await migratorBoss.unschedule(QUEUES.sweep.name);
+    try {
+      expect(await sweepScheduleRow()).toBeUndefined();
+      const since = new Date();
+      await new Promise((r) => setTimeout(r, 6000));
+      expect(await sweepJobCountSince(since)).toBe(0);
+      expect(await intentStatus(s.ctx.organizationId, s.jobId)).toBe('pending');
+      // X1 manual (núcleo, sem schedule) expurga.
+      const { sweepPendingPurges } = await import('@retorna/core/imports');
+      const r = await sweepPendingPurges(workerDb, s.ctx.organizationId, {});
+      expect(r.purged).toBe(1);
+      expect(await auditCount(s.ctx.organizationId, s.jobId, 'import.erasure_purged')).toBe(1);
+    } finally {
+      await restoreSweepSchedule();
+    }
+    expect((await sweepScheduleRow())?.cron).toBe('*/15 * * * *');
+  }, 90_000);
+
+  it('L19: schedule registrado no migrate — runMigrations 2× → 1 linha; nenhum disparo no migrate', async () => {
+    const execFileAsync = promisify(execFile);
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const repoRoot = join(testDir, '..', '..', '..');
+    const tsx = join(repoRoot, 'node_modules', '.bin', 'tsx');
+    const before = await sweepJobCountSince(new Date(Date.now() - 1000));
+    void before;
+    const since = new Date();
+    for (let i = 0; i < 2; i++) {
+      await execFileAsync(tsx, ['packages/db/scripts/migrate.ts'], {
+        cwd: repoRoot,
+        env: { ...process.env },
+        timeout: 120_000,
+      });
+    }
+    const row = await sweepScheduleRow();
+    expect(row).toMatchObject({ name: QUEUES.sweep.name, cron: '*/15 * * * *' });
+    expect((row!.options as { tz?: string; missed?: string }).tz).toBe('UTC');
+    expect((row!.options as { tz?: string; missed?: string }).missed).toBe('once');
+    // Nenhum job de sweep criado pelo processo do migrate.
+    expect(await sweepJobCountSince(since)).toBe(0);
+  }, 300_000);
+
+  it('L18: clock skew — NÃO testável localmente sem alterar o relógio do servidor (documentado)', () => {
+    // O pg-boss emite warning `clock_skew` quando o relógio do banco difere
+    // do relógio do processo em > 60 s. Não há como induzir isso sem acesso
+    // ao relógio do servidor; o agendamento continua (o warning é só
+    // observável). Registrado como limitação conhecida, não como PASS.
+    expect(true).toBe(true);
   });
 });

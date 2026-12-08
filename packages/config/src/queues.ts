@@ -27,6 +27,18 @@ export const QUEUES = {
     name: 'retorna-import',
     options: { expireInSeconds: 900, retryLimit: 3, retryDelay: 10, retryBackoff: true },
   },
+  /**
+   * Varredor de intenções de expurgo (Etapa 2.7c-3, B1/X1 — D-B1-1).
+   * O payload do tique é vazio: a mensagem carrega só o relógio; a tabela
+   * `app.file_purge_intents` é a única fonte da verdade. Opções conforme a
+   * recomendação de D-B1-3 na especificação §5.2 (decisão D-B1-3 ainda
+   * pendente): lease 600 s (acima do orçamento do tique, ~5 min), 1 retry
+   * (a recuperação durável é o próximo tique), backoff.
+   */
+  sweep: {
+    name: 'retorna-file-purge-sweep',
+    options: { expireInSeconds: 600, retryLimit: 1, retryDelay: 60, retryBackoff: true },
+  },
 } as const satisfies Record<string, QueueDefinition>;
 
 export const PGBOSS_SCHEMA = 'pgboss';

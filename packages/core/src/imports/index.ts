@@ -11,10 +11,29 @@ export {
 } from './consolidate';
 export {
   IMPORT_RETENTION_DAYS,
+  findErasedContactsWithoutIntent,
+  oldestPendingPurgeIntent,
   purgeExpiredImportData,
+  recordPendingPurgeAudits,
   type PurgeExpiredImportsOptions,
   type PurgedImportJob,
 } from './purge';
+export {
+  FILE_PURGE_SWEEP_LIMITS,
+  getSweepQueueStats,
+  getSweepWorkerHeartbeat,
+  listFailedSweepJobs,
+  listPendingPurgeIntents,
+  listPendingPurgeOrgs,
+  reconcilePendingPurgeRegistry,
+  sweepPendingPurges,
+  type FilePurgeSweepLimits,
+  type PendingPurgeCandidate,
+  type PendingPurgeOrg,
+  type PendingPurgeRegistryReconciliation,
+  type PurgedJobCounts,
+  type SweepPendingPurgesResult,
+} from './file-purge-sweep';
 export {
   appendPart,
   cancelImport,

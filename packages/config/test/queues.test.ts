@@ -8,6 +8,15 @@ describe('filas (packages/config)', () => {
     expect(QUEUES.import.options.retryLimit).toBeGreaterThanOrEqual(1);
   });
 
+  it('a fila do varredor B1 se chama retorna-file-purge-sweep (especificação §5.2)', () => {
+    // Valores recomendados de D-B1-3 (§5.2); a decisão D-B1-3 continua pendente.
+    expect(QUEUES.sweep.name).toBe('retorna-file-purge-sweep');
+    expect(QUEUES.sweep.options.expireInSeconds).toBe(600);
+    expect(QUEUES.sweep.options.retryLimit).toBe(1);
+    expect(QUEUES.sweep.options.retryDelay).toBe(60);
+    expect(QUEUES.sweep.options.retryBackoff).toBe(true);
+  });
+
   it('nomes de fila são únicos', () => {
     const names = Object.values(QUEUES).map((q) => q.name);
     expect(new Set(names).size).toBe(names.length);
