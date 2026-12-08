@@ -21,6 +21,12 @@ import {
   suppressionHmacsExternalRefAllVersions,
   type ErasureIdentityTuple,
 } from '../src/policy';
+import {
+  attemptSynchronousFilePurge,
+  computeFilePurgeAggregate,
+  IDENTITY_COLUMNS_BY_KIND,
+} from '../src/policy/erasure';
+import { ACTIVITY_IDENTITY_FIELDS, CONTACT_IDENTITY_FIELDS } from '../src/ingestion/catalog';
 import { urls } from './env';
 
 /**
@@ -1776,5 +1782,405 @@ describe("garantia D12: só reason='erasure' satisfaz a supressão (correção P
     expect(vigente[0]!.id).not.toBe(old.entryId);
     const released = rows.find((r) => r.id === old.entryId)!;
     expect(released.hasSuccessor).toBe(true);
+  });
+});
+
+describe('Etapa 2.7c-3b — W1/S1: intenções de expurgo + tentativa síncrona', () => {
+  interface IntentRow {
+    importJobId: string;
+    source: string;
+    status: string;
+    stagingRowsMatched: number;
+    filesPresent: number;
+    inconclusive: boolean;
+  }
+
+  async function intentsFor(orgId: string, contactId: string): Promise<IntentRow[]> {
+    return withOrg(orgId, async (c) => {
+      const { rows } = await c.query<IntentRow>(
+        `select import_job_id as "importJobId", source, status,
+                staging_rows_matched as "stagingRowsMatched",
+                files_present as "filesPresent", inconclusive
+           from app.file_purge_intents
+          where erased_contact_id = $1
+          order by import_job_id`,
+        [contactId],
+      );
+      return rows;
+    });
+  }
+
+  async function completeJob(orgId: string, jobId: string): Promise<void> {
+    await withOrg(orgId, async (c) => {
+      // O CHECK import_jobs_sha_after_upload exige file_sha256 fora de
+      // 'uploading'/'canceled'/'failed': hash fictício de teste.
+      await c.query(
+        `update app.import_jobs
+            set status = 'completed', completed_at = now(),
+                file_sha256 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+          where id = $1`,
+        [jobId],
+      );
+    });
+  }
+
+  async function insertFilePart(orgId: string, jobId: string): Promise<void> {
+    await withOrg(orgId, async (c) => {
+      await c.query(
+        `insert into app.import_files (organization_id, import_job_id, part_number, content, byte_size)
+         values ($1, $2, 1, '\\x0102030405', 5)`,
+        [orgId, jobId],
+      );
+    });
+  }
+
+  async function setJobMappingProfile(
+    orgId: string,
+    jobId: string,
+    sourceId: string,
+    columnMap: Record<string, unknown>,
+  ): Promise<void> {
+    await withOrg(orgId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `insert into app.mapping_profiles (organization_id, data_source_id, kind, name, column_map)
+         values ($1, $2, 'contacts', 'perfil-teste-w1', $3) returning id`,
+        [orgId, sourceId, JSON.stringify(columnMap)],
+      );
+      await c.query(`update app.import_jobs set mapping_profile_id = $1 where id = $2`, [
+        rows[0]!.id,
+        jobId,
+      ]);
+    });
+  }
+
+  it('F1: intenção durável na mesma transação; job não terminal fica pending; sem intenção quando não apaga', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+    if (out.status !== 'erased') throw new Error('unreachable');
+    expect(out.filePurge).toBe('pending');
+    // Job 'uploading' (não terminal): S1 não tenta; intenção fica pending.
+    const intents = await intentsFor(ctx.organizationId, s.contactId);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]).toMatchObject({
+      importJobId: s.jobId,
+      source: 'erasure',
+      status: 'pending',
+      stagingRowsMatched: 2,
+      filesPresent: 0,
+      inconclusive: false,
+    });
+    // D12 apagou o staging; o job permanece.
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.import_rows where import_job_id = $1`, [
+          s.jobId,
+        ]),
+      ).toBe(0);
+      expect(
+        await count(c, `select count(*)::int n from app.import_jobs where id = $1`, [s.jobId]),
+      ).toBe(1);
+    });
+    // Segunda chamada: contact_not_found ⇒ nenhuma intenção nova.
+    const out2 = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out2.status).toBe('contact_not_found');
+    expect(await intentsFor(ctx.organizationId, s.contactId)).toHaveLength(1);
+  });
+
+  it('F2: passo 1 em TS casa raw normalizado (e-mail com caixa/espaços, telefone sem formato E.164)', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const phone = '+5511987654321';
+    const s = await seedPerson(ctx.organizationId, { ctx, email, whatsapp: phone });
+    await setJobMappingProfile(ctx.organizationId, s.jobId, s.sourceId, {
+      fields: { email: 'E-mail', phone: 'Telefone' },
+    });
+    await withOrg(ctx.organizationId, async (c) => {
+      await c.query(
+        `insert into app.import_rows (organization_id, import_job_id, row_number, raw, normalized, status)
+         values ($1, $2, 10, $3, null, 'pending')`,
+        [ctx.organizationId, s.jobId, JSON.stringify({ 'E-mail': `  ${email.toUpperCase()} ` })],
+      );
+      await c.query(
+        `insert into app.import_rows (organization_id, import_job_id, row_number, raw, normalized, status)
+         values ($1, $2, 11, '{"Telefone":"(11) 98765-4321"}'::jsonb, null, 'pending')`,
+        [ctx.organizationId, s.jobId],
+      );
+    });
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+    // 2 linhas do seed (passo 0) + 2 linhas só em raw (passo 1 em TS).
+    const intents = await intentsFor(ctx.organizationId, s.contactId);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]!.stagingRowsMatched).toBe(4);
+  });
+
+  it('F2: rede SQL casa linha inserida após a pré-leitura (hook afterPreRead)', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    await setJobMappingProfile(ctx.organizationId, s.jobId, s.sourceId, {
+      fields: { email: 'E-mail' },
+    });
+    let inserted = false;
+    const out = await eraseContact(
+      webDb,
+      ctx,
+      ring,
+      { contactId: s.contactId, reasonCode: 'titular_request' },
+      {
+        afterPreRead: async () => {
+          if (inserted) return;
+          inserted = true;
+          await withOrg(ctx.organizationId, async (c) => {
+            await c.query(
+              `insert into app.import_rows (organization_id, import_job_id, row_number, raw, normalized, status)
+               values ($1, $2, 10, $3, null, 'pending')`,
+              [ctx.organizationId, s.jobId, JSON.stringify({ 'E-mail': email })],
+            );
+          });
+        },
+      },
+    );
+    expect(out.status).toBe('erased');
+    // 2 linhas do seed (passo 0) + 1 linha pós-pré-leitura (rede SQL).
+    const intents = await intentsFor(ctx.organizationId, s.contactId);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]!.stagingRowsMatched).toBe(3);
+  });
+
+  it('F2: job com linha inconclusiva não casada ⇒ intenção inconclusive; agregado inconclusive após S1', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    await withOrg(ctx.organizationId, async (c) => {
+      await c.query(
+        `insert into app.import_rows (organization_id, import_job_id, row_number, raw, normalized, status, errors)
+         values ($1, $2, 10, '{}'::jsonb, null, 'pending', '[{"code":"invalid_email"}]'::jsonb)`,
+        [ctx.organizationId, s.jobId],
+      );
+    });
+    await completeJob(ctx.organizationId, s.jobId);
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+    if (out.status !== 'erased') throw new Error('unreachable');
+    const intents = await intentsFor(ctx.organizationId, s.contactId);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]!.status).toBe('completed');
+    expect(intents[0]!.inconclusive).toBe(true);
+    expect(out.filePurge).toBe('inconclusive');
+  });
+
+  it('F3: job terminal é expurgado por S1 — agregado completed, arquivos apagados, evento V4 registrado', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    await insertFilePart(ctx.organizationId, s.jobId);
+    await completeJob(ctx.organizationId, s.jobId);
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId: s.contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+    if (out.status !== 'erased') throw new Error('unreachable');
+    expect(out.filePurge).toBe('completed');
+    const intents = await intentsFor(ctx.organizationId, s.contactId);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]!.status).toBe('completed');
+    expect(intents[0]!.filesPresent).toBe(1);
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.import_files where import_job_id = $1`, [
+          s.jobId,
+        ]),
+      ).toBe(0);
+      expect(
+        await count(c, `select count(*)::int n from app.import_rows where import_job_id = $1`, [
+          s.jobId,
+        ]),
+      ).toBe(0);
+      const { rows } = await c.query<{ metadata: Record<string, unknown> }>(
+        `select metadata from app.audit_log
+          where organization_id = $1 and action = 'import.erasure_purged' and entity_id = $2`,
+        [ctx.organizationId, s.jobId],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.metadata).toMatchObject({
+        filesDeleted: 1,
+        // D12 já apagou as 2 linhas de staging na mesma transação da
+        // exclusão; F1 só encontrou o arquivo (rowsDeleted 0).
+        rowsDeleted: 0,
+        intentsCompleted: 1,
+        intentsNotApplicable: 0,
+      });
+      expect(rows[0]!.metadata['preserved']).toContain('import_jobs');
+      expect(typeof rows[0]!.metadata['justification']).toBe('string');
+    });
+  });
+
+  it('F3: sem staging ⇒ nenhuma intenção e agregado not_applicable', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `insert into app.contacts (organization_id, full_name, universe)
+         values ($1, 'Sem Staging', 'lead') returning id`,
+        [ctx.organizationId],
+      );
+      return rows[0]!.id;
+    });
+    const out = await eraseContact(webDb, ctx, ring, {
+      contactId,
+      reasonCode: 'titular_request',
+    });
+    expect(out.status).toBe('erased');
+    if (out.status !== 'erased') throw new Error('unreachable');
+    expect(out.filePurge).toBe('not_applicable');
+    expect(await intentsFor(ctx.organizationId, contactId)).toHaveLength(0);
+  });
+
+  it('F4: orçamento S1 zerado ⇒ nenhuma tentativa; intenção fica pending e agregado é pending', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    await completeJob(ctx.organizationId, s.jobId);
+    const out = await eraseContact(
+      webDb,
+      ctx,
+      ring,
+      { contactId: s.contactId, reasonCode: 'titular_request' },
+      {
+        s1LimitsOverride: {
+          totalBudgetMs: 0,
+          perJobStatementTimeoutMs: 10_000,
+          maxJobsPerRequest: 10,
+        },
+      },
+    );
+    expect(out.status).toBe('erased');
+    if (out.status !== 'erased') throw new Error('unreachable');
+    expect(out.filePurge).toBe('pending');
+    const intents = await intentsFor(ctx.organizationId, s.contactId);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]!.status).toBe('pending');
+  });
+
+  it('F4: statement_timeout de S1 deixa a intenção pending (job travado por outra transação)', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    await completeJob(ctx.organizationId, s.jobId);
+    // Exclusão com S1 desativado pelo orçamento: a intenção fica pending.
+    const out = await eraseContact(
+      webDb,
+      ctx,
+      ring,
+      { contactId: s.contactId, reasonCode: 'titular_request' },
+      {
+        s1LimitsOverride: {
+          totalBudgetMs: 0,
+          perJobStatementTimeoutMs: 10_000,
+          maxJobsPerRequest: 10,
+        },
+      },
+    );
+    expect(out.status).toBe('erased');
+    expect((await intentsFor(ctx.organizationId, s.contactId))[0]!.status).toBe('pending');
+    // Trava a linha do job em outra transação: F1 (FOR UPDATE) bloqueia
+    // até o statement_timeout e a intenção fica pending.
+    const holder = await migrator.connect();
+    try {
+      await holder.query('begin');
+      await holder.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      await holder.query(`select * from app.import_jobs where id = $1 for update`, [s.jobId]);
+      const result = await attemptSynchronousFilePurge(webDb, ctx, s.contactId, {
+        totalBudgetMs: 10_000,
+        perJobStatementTimeoutMs: 500,
+        maxJobsPerRequest: 10,
+      });
+      expect(result.attempted).toBe(1);
+      expect(result.purged).toHaveLength(0);
+      expect(result.leftPending).toBe(1);
+      const intents = await intentsFor(ctx.organizationId, s.contactId);
+      expect(intents).toHaveLength(1);
+      expect(intents[0]!.status).toBe('pending');
+    } finally {
+      await holder.query('rollback').catch(() => null);
+      holder.release();
+    }
+    // Sem a trava, a mesma chamada expurga.
+    const result2 = await attemptSynchronousFilePurge(webDb, ctx, s.contactId);
+    expect(result2.purged).toHaveLength(1);
+    expect(result2.eventsRecorded).toBe(1);
+    expect(await computeFilePurgeAggregate(webDb, ctx, s.contactId)).toBe('completed');
+  });
+
+  it('R6: queda simulada entre D12 e S1 — intenções pending; S1 posterior completa o expurgo', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    await insertFilePart(ctx.organizationId, s.jobId);
+    await completeJob(ctx.organizationId, s.jobId);
+    await expect(
+      eraseContact(
+        webDb,
+        ctx,
+        ring,
+        { contactId: s.contactId, reasonCode: 'titular_request' },
+        {
+          afterErasureCommit: async () => {
+            throw new Error('crash simulado');
+          },
+        },
+      ),
+    ).rejects.toThrow('crash simulado');
+    // A exclusão foi commitada e as intenções ficaram pending.
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(
+        await count(c, `select count(*)::int n from app.contacts where id = $1`, [s.contactId]),
+      ).toBe(0);
+    });
+    expect(await intentsFor(ctx.organizationId, s.contactId)).toHaveLength(1);
+    expect((await intentsFor(ctx.organizationId, s.contactId))[0]!.status).toBe('pending');
+    // S1 posterior (reconciliador/retentativa) completa.
+    const result = await attemptSynchronousFilePurge(webDb, ctx, s.contactId);
+    expect(result.purged).toHaveLength(1);
+    expect(await computeFilePurgeAggregate(webDb, ctx, s.contactId)).toBe('completed');
+  });
+
+  it('listas de colunas de identidade espelham o catálogo da ingestão (deriva é detectada)', () => {
+    expect([...IDENTITY_COLUMNS_BY_KIND.email].sort()).toEqual(
+      [...CONTACT_IDENTITY_FIELDS, 'contact_email']
+        .filter((f) => f === 'email' || f === 'email_secondary' || f === 'contact_email')
+        .sort(),
+    );
+    expect([...IDENTITY_COLUMNS_BY_KIND.phone].sort()).toEqual(
+      [...CONTACT_IDENTITY_FIELDS, ...ACTIVITY_IDENTITY_FIELDS]
+        .filter(
+          (f) =>
+            f === 'phone' || f === 'phone_secondary' || f === 'whatsapp' || f === 'contact_phone',
+        )
+        .sort(),
+    );
+    expect([...IDENTITY_COLUMNS_BY_KIND.external].sort()).toEqual(
+      [...CONTACT_IDENTITY_FIELDS, ...ACTIVITY_IDENTITY_FIELDS]
+        .filter((f) => f === 'external_id' || f === 'contact_external_id')
+        .sort(),
+    );
   });
 });

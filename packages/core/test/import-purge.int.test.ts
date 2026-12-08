@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createDatabase } from '@retorna/db';
+import { createDatabase, withMember } from '@retorna/db';
 import { parseSuppressionKeyring, TEST_DECLARATION_TEXT_VERSION } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
@@ -14,6 +14,9 @@ import {
   type ImportPublisher,
   type MemberCtx,
 } from '../src/imports';
+import { recordAudit } from '../src/audit';
+import { createSuppressionBlockSystem } from '../src/policy';
+import { findErasedContactsWithoutIntent, oldestPendingPurgeIntent } from '../src/imports/purge';
 import { urls } from './env';
 
 /**
@@ -111,6 +114,16 @@ const count = (orgId: string, text: string, params: unknown[] = []) =>
     return (r.rows[0] as { n: number }).n;
   });
 
+// Encerramento único do arquivo (os dois describes compartilham os pools).
+afterAll(async () => {
+  await Promise.all([
+    webDb.$client.end(),
+    workerDb.$client.end(),
+    migratorDb.$client.end(),
+    migrator.end(),
+  ]);
+});
+
 async function completedJob(org: Org): Promise<string> {
   const { jobId } = await createImport(webDb, org.ctx, {
     kind: 'contacts',
@@ -151,15 +164,6 @@ async function ageJob(orgId: string, jobId: string, days: number): Promise<void>
 }
 
 describe('PR 2.5d — expurgo administrativo de partes e staging', () => {
-  afterAll(async () => {
-    await Promise.all([
-      webDb.$client.end(),
-      workerDb.$client.end(),
-      migratorDb.$client.end(),
-      migrator.end(),
-    ]);
-  });
-
   it('expurga partes e staging após 30 dias e preserva job, declaração, origem, auditoria, canônicos e chave', async () => {
     const org = await newOrg();
     const jobId = await completedJob(org);
@@ -321,5 +325,241 @@ describe('PR 2.5d — expurgo administrativo de partes e staging', () => {
     const { jobs } = await purgeExpiredImportData(migratorDb, org.orgId);
     expect(jobs).toEqual([]);
     expect(await count(org.orgId, `app.import_files where import_job_id = $1`, [jobId])).toBe(1);
+  });
+});
+
+describe('Etapa 2.7c-3b — G1/A1: intenção gate na conclusão + reconciliador', () => {
+  async function gateIntents(orgId: string, jobId: string) {
+    return inOrg(orgId, async (q) => {
+      const r = await q(
+        `select source, status, staging_rows_matched as "stagingRowsMatched",
+                files_present as "filesPresent", inconclusive
+           from app.file_purge_intents where import_job_id = $1 order by source`,
+        [jobId],
+      );
+      return r.rows as {
+        source: string;
+        status: string;
+        stagingRowsMatched: number;
+        filesPresent: number;
+        inconclusive: boolean;
+      }[];
+    });
+  }
+
+  async function suppressedJob(org: Org): Promise<string> {
+    // Block erasure para o e-mail do CSV: a linha é suprimida na
+    // consolidação (erasure_suppressed=1) e G1 deve registrar a intenção.
+    await createSuppressionBlockSystem(workerDb, org.orgId, TEST_RING, {
+      valueKind: 'email',
+      value: 'ana@x.com',
+      channel: 'all',
+      purpose: 'all',
+      reason: 'erasure',
+      source: 'manual',
+      scopeJustification: 'teste G1',
+    });
+    return completedJob(org);
+  }
+
+  it('G1: conclusão com supressão registra a intenção gate (mesma transação)', async () => {
+    const org = await newOrg();
+    const jobId = await suppressedJob(org);
+    const intents = await gateIntents(org.orgId, jobId);
+    expect(intents).toHaveLength(1);
+    expect(intents[0]).toMatchObject({
+      source: 'gate',
+      status: 'pending',
+      stagingRowsMatched: 1,
+      filesPresent: 1,
+      inconclusive: false,
+    });
+    // Sem intenção `erasure` (G1 não conhece o contato) e sem marcador de F1.
+    const stats = await inOrg(org.orgId, async (q) => {
+      const r = await q(`select stats from app.import_jobs where id = $1`, [jobId]);
+      return r.rows[0] as { stats: Record<string, unknown> };
+    });
+    expect(stats.stats['file_purge']).toBeUndefined();
+  });
+
+  it('G1: sem supressão, nenhuma intenção gate', async () => {
+    const org = await newOrg();
+    const jobId = await completedJob(org);
+    expect(await gateIntents(org.orgId, jobId)).toHaveLength(0);
+  });
+
+  it('G1 (D2-06 2ª metade): re-consolidação não duplica a intenção gate', async () => {
+    const org = await newOrg();
+    const jobId = await suppressedJob(org);
+    const second = await processImport(
+      workerDb,
+      { importJobId: jobId, organizationId: org.orgId },
+      { keyring: TEST_RING },
+    );
+    expect(second.status).toBe('already_terminal');
+    expect(await gateIntents(org.orgId, jobId)).toHaveLength(1);
+  });
+
+  it('G1 (D2-02 2ª metade): mensagem (jobA, orgB) não registra intenção nem vaza dados', async () => {
+    const orgA = await newOrg();
+    const orgB = await newOrg();
+    const jobA = await suppressedJob(orgA);
+    const out = await processImport(
+      workerDb,
+      { importJobId: jobA, organizationId: orgB.orgId },
+      { keyring: TEST_RING },
+    );
+    expect(out.status).toBe('job_not_found');
+    // A intenção de orgA continua sendo só a da conclusão (1); orgB não vê nada.
+    expect(await gateIntents(orgA.orgId, jobA)).toHaveLength(1);
+    expect(await gateIntents(orgB.orgId, jobA)).toHaveLength(0);
+  });
+
+  it('A1: reconciliador registra import.erasure_purged para job com marcador e sem evento — uma única vez', async () => {
+    const org = await newOrg();
+    const jobId = await completedJob(org);
+    // Marcador de F1 sem o evento: simula a queda entre o expurgo e o passo 2.
+    const marker = {
+      at: new Date().toISOString(),
+      filesDeleted: 1,
+      rowsDeleted: 1,
+      intentsCompleted: 1,
+      intentsNotApplicable: 0,
+    };
+    await inOrg(org.orgId, async (q) => {
+      await q(
+        `update app.import_jobs
+            set stats = coalesce(stats, '{}'::jsonb) || $2::jsonb where id = $1`,
+        [jobId, JSON.stringify({ file_purge: marker })],
+      );
+    });
+    const first = await purgeExpiredImportData(migratorDb, org.orgId, { auditDb: workerDb });
+    expect(first.erasurePurgedAuditsRecorded).toBe(1);
+    expect(first.auditsRecorded).toBe(0);
+    const events = await inOrg(org.orgId, async (q) => {
+      const r = await q(
+        `select actor_type as "actorType", metadata from app.audit_log
+          where action = 'import.erasure_purged' and entity_id = $1`,
+        [jobId],
+      );
+      return r.rows as { actorType: string; metadata: Record<string, unknown> }[];
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0]!.actorType).toBe('system');
+    expect(events[0]!.metadata).toMatchObject({
+      filesDeleted: 1,
+      rowsDeleted: 1,
+      intentsCompleted: 1,
+      intentsNotApplicable: 0,
+      purgedAt: marker.at,
+    });
+    expect(events[0]!.metadata['preserved']).toContain('import_jobs');
+    // Reexecução: nenhum evento novo.
+    const second = await purgeExpiredImportData(migratorDb, org.orgId, { auditDb: workerDb });
+    expect(second.erasurePurgedAuditsRecorded).toBe(0);
+    expect(
+      await count(
+        org.orgId,
+        `app.audit_log where action = 'import.erasure_purged' and entity_id = $1`,
+        [jobId],
+      ),
+    ).toBe(1);
+  });
+
+  it('A1: evento já registrado por S1 não é duplicado pelo reconciliador', async () => {
+    const org = await newOrg();
+    const jobId = await completedJob(org);
+    const marker = {
+      at: new Date().toISOString(),
+      filesDeleted: 0,
+      rowsDeleted: 0,
+      intentsCompleted: 0,
+      intentsNotApplicable: 1,
+    };
+    await inOrg(org.orgId, async (q) => {
+      await q(
+        `update app.import_jobs
+            set stats = coalesce(stats, '{}'::jsonb) || $2::jsonb where id = $1`,
+        [jobId, JSON.stringify({ file_purge: marker })],
+      );
+    });
+    // Evento pré-existente registrado por S1 (ator user, papel app).
+    await withMember(webDb, org.ctx, async (tx) => {
+      await recordAudit(tx, {
+        organizationId: org.orgId,
+        actor: { type: 'user', id: org.ctx.userId },
+        action: 'import.erasure_purged',
+        entityType: 'import_job',
+        entityId: jobId,
+        metadata: { filesDeleted: 0, rowsDeleted: 0, intentsCompleted: 0, intentsNotApplicable: 1 },
+      });
+    });
+    const out = await purgeExpiredImportData(migratorDb, org.orgId, { auditDb: workerDb });
+    expect(out.erasurePurgedAuditsRecorded).toBe(0);
+    expect(
+      await count(
+        org.orgId,
+        `app.audit_log where action = 'import.erasure_purged' and entity_id = $1`,
+        [jobId],
+      ),
+    ).toBe(1);
+  });
+
+  it('M7: contato apagado sem intenção aparece; com intenção, some da lista', async () => {
+    const org = await newOrg();
+    const jobId = await completedJob(org);
+    const contactId = randomUUID();
+    // Evento contact.erased (o migrador pode gravá-lo — política 0018;
+    // exige app.user_id definido na transação).
+    await inOrg(org.orgId, async (q) => {
+      await q(`select set_config('app.user_id', $1, true)`, [org.ctx.userId]);
+      await q(
+        `insert into app.audit_log
+           (organization_id, actor_type, actor_id, action, entity_type, entity_id, metadata)
+         values ($1, 'user', $2, 'contact.erased', 'contact', $3,
+                 '{"reasonCode":"titular_request","requestRef":"req-1"}'::jsonb)`,
+        [org.orgId, org.ctx.userId, contactId],
+      );
+    });
+    const before = await findErasedContactsWithoutIntent(workerDb, org.orgId);
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ contactId, requestRef: 'req-1' });
+    // Intenção correspondente: some da lista.
+    await inOrg(org.orgId, async (q) => {
+      await q(
+        `insert into app.file_purge_intents
+           (organization_id, import_job_id, erased_contact_id, request_ref, source, status,
+            staging_rows_matched, files_present, inconclusive)
+         values ($1, $2, $3, 'req-1', 'erasure', 'pending', 0, 0, false)`,
+        [org.orgId, jobId, contactId],
+      );
+    });
+    expect(await findErasedContactsWithoutIntent(workerDb, org.orgId)).toHaveLength(0);
+  });
+
+  it('idade: oldestPendingPurgeIntent conta pendentes e devolve a mais antiga', async () => {
+    const org = await newOrg();
+    const jobId = await completedJob(org);
+    const older = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const newer = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    await inOrg(org.orgId, async (q) => {
+      await q(
+        `insert into app.file_purge_intents
+           (organization_id, import_job_id, erased_contact_id, request_ref, source, status,
+            staging_rows_matched, files_present, inconclusive, created_at)
+         values ($1, $2, $3, null, 'erasure', 'pending', 0, 0, false, $4),
+                ($1, $2, $5, null, 'gate', 'pending', 0, 0, false, $6)`,
+        [org.orgId, jobId, randomUUID(), older, randomUUID(), newer],
+      );
+    });
+    const res = await oldestPendingPurgeIntent(workerDb, org.orgId);
+    expect(res.count).toBe(2);
+    expect(new Date(res.oldestCreatedAt!).toISOString()).toBe(older);
+    // Outra org não vê as intenções desta.
+    const orgB = await newOrg();
+    expect(await oldestPendingPurgeIntent(workerDb, orgB.orgId)).toEqual({
+      count: 0,
+      oldestCreatedAt: null,
+    });
   });
 });

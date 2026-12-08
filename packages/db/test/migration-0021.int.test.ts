@@ -120,16 +120,19 @@ describe('M1 — migration 0021', () => {
       entries: { idx: number; when: number; tag: string }[];
     };
     const entries = [...journal.entries].sort((a, b) => a.idx - b.idx);
-    expect(entries).toHaveLength(22);
+    // A cauda do journal cresce com novas migrations (0022 em diante): o
+    // teste pinava o total (22) e a última entrada (0021) e ficou obsoleto
+    // na PR 2.7c-3b — o que ele garante é a entrada 0021 e a monotonicidade.
+    expect(entries.length).toBeGreaterThanOrEqual(22);
     for (let i = 1; i < entries.length; i++) {
       expect(entries[i]!.when).toBeGreaterThan(entries[i - 1]!.when);
     }
-    const last = entries[entries.length - 1]!;
-    expect(last).toMatchObject({ idx: 21, tag: '0021_etapa2_file_purge_intents' });
-    expect(last.when).toBeGreaterThan(1796687364144);
+    const e21 = entries.find((e) => e.idx === 21)!;
+    expect(e21).toMatchObject({ idx: 21, tag: '0021_etapa2_file_purge_intents' });
+    expect(e21.when).toBeGreaterThan(1796687364144);
     const live = await migrator.query(
       `select created_at from drizzle.__drizzle_migrations where created_at = $1`,
-      [last.when],
+      [e21.when],
     );
     expect(live.rowCount).toBe(1);
   });
