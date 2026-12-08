@@ -3,7 +3,7 @@
 // recarregado sob RLS forçada (ver WITH_TENANT_ALLOWED em eslint.config.mjs e
 // docs/development/etapa-2.md §12.10).
 import { sql } from 'drizzle-orm';
-import { QUEUES } from '@retorna/config';
+import { QUEUES, type SuppressionKeyring } from '@retorna/config';
 import { runIdempotent, withTenant, type Database, type Tx } from '@retorna/db';
 import { recordAudit } from '../audit';
 import {
@@ -19,6 +19,9 @@ import {
 import {
   applyImportPermissions,
   attestationCoversRow,
+  isErasureSuppressed,
+  requireKeyring,
+  SuppressionError,
   type ApplyImportPermissionsResult,
   type CoveringAttestation,
 } from '../policy';
@@ -66,6 +69,8 @@ export interface ImportJobStats {
   conflict: number;
   duplicateInFile: number;
   skipped: number;
+  /** Linhas bloqueadas pelo gate anti-ressurreição (Etapa 2.7c-2). */
+  erasureSuppressed: number;
   pending: number;
   fileSha256: string | null;
   byteSize: number | null;
@@ -133,6 +138,7 @@ function statsFromCounts(
     conflict: counts['conflict'] ?? 0,
     duplicateInFile: counts['duplicate_in_file'] ?? 0,
     skipped: counts['skipped'] ?? 0,
+    erasureSuppressed: counts['erasure_suppressed'] ?? 0,
     pending: counts['pending'] ?? 0,
     fileSha256: job.file_sha256,
     byteSize: job.byte_size,
@@ -468,7 +474,7 @@ async function insertExternalRef(
 /* ------------------------------------------------------------------ */
 
 interface RowOutcome {
-  status: 'committed' | 'conflict' | 'invalid';
+  status: 'committed' | 'conflict' | 'invalid' | 'erasure_suppressed';
   contactId?: string | null;
   companyId?: string | null;
   dealId?: string | null;
@@ -489,7 +495,23 @@ async function consolidateContactRow(
   rowNumber: number,
   candidate: ContactCandidate,
   attestations: CoveringAttestation[],
+  keyring: SuppressionKeyring | null,
 ): Promise<RowOutcome> {
+  // Gate anti-ressurreição (Etapa 2.7c-2): PRIMEIRA instrução — antes de
+  // resolveContact, de resolveCompany e de qualquer escrita.
+  const suppressed = await isErasureSuppressed(tx, organizationId, keyring, {
+    emails: candidate.identity.emails,
+    phones: candidate.identity.phones,
+    externalRefs: candidate.identity.externalId
+      ? [{ dataSourceId: job.data_source_id, externalId: candidate.identity.externalId }]
+      : [],
+  });
+  if (suppressed)
+    return {
+      status: 'erasure_suppressed',
+      extraIssues: [{ level: 'row', code: 'erasure_suppressed' }],
+    };
+
   const data = candidate.contact;
   const origin: Origin = { jobId: job.id, rowNumber, rowId };
   const observedAt = observedAtFor(job, candidate);
@@ -761,9 +783,24 @@ async function consolidateActivityRow(
   rowId: string,
   rowNumber: number,
   candidate: ActivityCandidate,
+  keyring: SuppressionKeyring | null,
 ): Promise<RowOutcome> {
   const activity = candidate.activity;
   if (!activity) return { status: 'invalid' };
+  // Gate anti-ressurreição (Etapa 2.7c-2): antes de resolveContact e de
+  // qualquer escrita em timeline_events.
+  const suppressed = await isErasureSuppressed(tx, organizationId, keyring, {
+    emails: activity.contactRef.emails,
+    phones: activity.contactRef.phones,
+    externalRefs: activity.contactRef.externalId
+      ? [{ dataSourceId: job.data_source_id, externalId: activity.contactRef.externalId }]
+      : [],
+  });
+  if (suppressed)
+    return {
+      status: 'erasure_suppressed',
+      extraIssues: [{ level: 'row', code: 'erasure_suppressed' }],
+    };
   const contactRes = await resolveContact(tx, job.data_source_id, activity.contactRef);
   if (contactRes.kind === 'conflict')
     return {
@@ -839,6 +876,11 @@ export interface ProcessImportOptions {
   isLastAttempt?: boolean;
   /** Somente testes: segura a transação de consolidação aberta (simula queda). */
   holdTransactionMs?: number;
+  /** Keyring de supressão (Etapa 2.7c-2): obrigatório — sem ele, fail-closed. */
+  keyring?: SuppressionKeyring | null;
+  /** Somente testes: lança a exceção informada após adquirir os locks e antes
+   * de qualquer linha (simula queda com rollback real, sem privilégios admin). */
+  failAfterLocks?: Error;
 }
 
 /**
@@ -855,6 +897,8 @@ export async function processImport(
   const { importJobId, organizationId } = payload;
   let phase: 'reading' | 'consolidation' = 'reading';
   try {
+    // [2.7c-2] Fail-closed: sem keyring válido, nenhuma importação consolida.
+    requireKeyring(opts.keyring ?? null);
     const staged = await stageImport(db, organizationId, importJobId);
     if (staged.kind === 'not_found') return { status: 'job_not_found' };
     if (staged.kind === 'not_queued')
@@ -931,6 +975,10 @@ export async function processImport(
       }
 
       if (opts.holdTransactionMs) await new Promise((r) => setTimeout(r, opts.holdTransactionMs));
+      // Somente testes (2.7c-2, cenário 10): abort após os locks, antes das
+      // linhas — o rollback desfaz a transação inteira (sem chave de
+      // idempotência, job segue queued) e a reentrega re-executa o gate.
+      if (opts.failAfterLocks) throw opts.failAfterLocks;
 
       for (const row of pending) {
         const candidate = row.normalized;
@@ -944,6 +992,7 @@ export async function processImport(
                 row.row_number,
                 candidate,
                 attestations,
+                opts.keyring ?? null,
               )
             : await consolidateActivityRow(
                 tx,
@@ -952,6 +1001,7 @@ export async function processImport(
                 row.id,
                 row.row_number,
                 candidate,
+                opts.keyring ?? null,
               );
         const errors = outcome.extraIssues ? [...row.errors, ...outcome.extraIssues] : row.errors;
         if (outcome.permissions) {
@@ -959,13 +1009,26 @@ export async function processImport(
           permissionTotals.alreadyReflected += outcome.permissions.alreadyReflected;
           permissionTotals.blockedByRevocation += outcome.permissions.blockedByRevocation;
         }
-        await tx.execute(sql`
+        if (outcome.status === 'erasure_suppressed') {
+          // [2.7c-2] Linha bloqueada: limpa o conteúdo de staging na mesma
+          // transação (raw NOT NULL → '{}'; normalized anulável → NULL).
+          // Os erros são SÓ o código de supressão (§2): questões de campo
+          // do staging não sobrevivem — a linha não carrega mais conteúdo.
+          await tx.execute(sql`
+            update app.import_rows
+            set status = 'erasure_suppressed', contact_id = null, company_id = null,
+                deal_id = null, errors = ${JSON.stringify(outcome.extraIssues ?? [])}::jsonb,
+                raw = '{}'::jsonb, normalized = null
+            where id = ${row.id}`);
+        } else {
+          await tx.execute(sql`
             update app.import_rows
             set status = ${outcome.status}, contact_id = ${outcome.contactId ?? null},
                 company_id = ${outcome.companyId ?? null},
                 deal_id = ${outcome.dealId ?? null},
                 errors = ${JSON.stringify(errors)}::jsonb
             where id = ${row.id}`);
+        }
       }
 
       const counts = await countRowsByStatus(tx, importJobId);
@@ -993,6 +1056,7 @@ export async function processImport(
           conflict: stats.conflict,
           duplicate_in_file: stats.duplicateInFile,
           skipped: stats.skipped,
+          erasure_suppressed: stats.erasureSuppressed,
         },
       });
       return { stats };
@@ -1005,16 +1069,19 @@ export async function processImport(
     if (code === '23505' || code === '40P01' || code === '40001')
       throw new ImportError('concurrent_modification');
     if (opts.isLastAttempt) {
+      // Erro do gate/keyring (2.7c-2) é falha de consolidação mesmo antes do
+      // staging; demais erros usam a fase corrente.
+      const stage = e instanceof SuppressionError ? 'consolidation' : phase;
       await markImportFailed(
         db,
         organizationId,
         importJobId,
-        phase,
+        stage,
         e instanceof Error ? e.name : 'unknown_error',
       );
       return {
         status: 'failed',
-        stage: phase,
+        stage,
         reason: e instanceof Error ? e.name : 'unknown_error',
       };
     }

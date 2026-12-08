@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createDatabase } from '@retorna/db';
-import { TEST_DECLARATION_TEXT_VERSION } from '@retorna/config';
+import { parseSuppressionKeyring, TEST_DECLARATION_TEXT_VERSION } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
   appendPart,
@@ -12,6 +12,7 @@ import {
   processImport,
   type ImportPublisher,
   type MemberCtx,
+  type ProcessImportOptions,
 } from '../src/imports';
 import { urls } from './env';
 
@@ -26,6 +27,19 @@ const workerDb = createDatabase(process.env['DATABASE_URL_WORKER']!, 'test-core-
 const migrator = new pg.Pool({ connectionString: urls.migrator });
 const appPool = new pg.Pool({ connectionString: urls.app });
 const workerPool = new pg.Pool({ connectionString: process.env['DATABASE_URL_WORKER']! });
+
+/** Keyring de teste (Etapa 2.7c-2): sem ele, processImport falha fechado. */
+const TEST_RING = parseSuppressionKeyring(
+  `v1:${Buffer.alloc(32, 11).toString('base64')},v2:${Buffer.alloc(32, 22).toString('base64')}`,
+  'v2',
+)!;
+
+function runImport(
+  payload: { importJobId: string; organizationId: string },
+  opts: ProcessImportOptions = {},
+) {
+  return processImport(workerDb, payload, { keyring: TEST_RING, ...opts });
+}
 
 const publisher: ImportPublisher = {
   send: async () => randomUUID(),
@@ -194,7 +208,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
   it('evidência completa gera permissões nos canais da linha; sem evidência, contato entra sem permissão', async () => {
     const org = await newOrg();
     const jobId = await makeJob(org, `${HEADER}\n${EVIDENCE_ROW}\n${NO_EVIDENCE_ROW}\n`);
-    const outcome = await processImport(workerDb, {
+    const outcome = await runImport({
       importJobId: jobId,
       organizationId: org.orgId,
     });
@@ -239,7 +253,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
       org,
       `${HEADER}\nc9,Caio,caio@x.com,11977776666,commercial_reactivation,,,\n`,
     );
-    const outcome = await processImport(workerDb, {
+    const outcome = await runImport({
       importJobId: jobId,
       organizationId: org.orgId,
     });
@@ -253,7 +267,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
     const org = await newOrg();
     const jobId = await makeJob(org, `${HEADER}\n${NO_EVIDENCE_ROW}\n${EVIDENCE_ROW}\n`);
     await attest(org, jobId, { channels: '{phone}' });
-    const outcome = await processImport(workerDb, {
+    const outcome = await runImport({
       importJobId: jobId,
       organizationId: org.orgId,
     });
@@ -318,7 +332,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
       org,
       `${HEADER}\nc1,Duda,duda@x.com,11966665555,commercial_reactivation,consent,2026-01-10,opt-in antigo\n`,
     );
-    const out1 = await processImport(workerDb, { importJobId: job1, organizationId: org.orgId });
+    const out1 = await runImport({ importJobId: job1, organizationId: org.orgId });
     expect(out1.status).toBe('completed');
     if (out1.status === 'completed') {
       expect(out1.stats.permissions.blockedByRevocation).toBe(1);
@@ -338,7 +352,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
       org,
       `${HEADER}\nc1,Duda,duda@x.com,11966665555,commercial_reactivation,consent,2026-03-01,novo opt-in\n`,
     );
-    const out2 = await processImport(workerDb, { importJobId: job2, organizationId: org.orgId });
+    const out2 = await runImport({ importJobId: job2, organizationId: org.orgId });
     expect(out2.status).toBe('completed');
     const grant = await inOrg(org.orgId, async (q) => {
       const r = await q(
@@ -355,9 +369,9 @@ describe('PR 2.5d — permissões na consolidação', () => {
     const org = await newOrg();
     const csv = `${HEADER}\n${EVIDENCE_ROW}\n`;
     const job1 = await makeJob(org, csv);
-    await processImport(workerDb, { importJobId: job1, organizationId: org.orgId });
+    await runImport({ importJobId: job1, organizationId: org.orgId });
     const job2 = await makeJob(org, csv);
-    const out2 = await processImport(workerDb, { importJobId: job2, organizationId: org.orgId });
+    const out2 = await runImport({ importJobId: job2, organizationId: org.orgId });
     expect(out2.status).toBe('completed');
     if (out2.status === 'completed') {
       expect(out2.stats.permissions.granted).toBe(0);
@@ -376,7 +390,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
     await new Promise((r) => setTimeout(r, 5));
     const newerId = await attest(org, jobId, { channels: '{email}' });
     expect(newerId).not.toBe(olderId);
-    const outcome = await processImport(workerDb, {
+    const outcome = await runImport({
       importJobId: jobId,
       organizationId: org.orgId,
     });
@@ -397,7 +411,7 @@ describe('PR 2.5d — permissões na consolidação', () => {
     const orgA = await newOrg();
     const orgB = await newOrg();
     const jobB = await makeJob(orgB, `${HEADER}\n${EVIDENCE_ROW}\n`);
-    const outcome = await processImport(workerDb, {
+    const outcome = await runImport({
       importJobId: jobB,
       organizationId: orgA.orgId,
     });

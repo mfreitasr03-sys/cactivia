@@ -1,6 +1,7 @@
 import type { Job } from 'pg-boss';
 import { z } from 'zod';
 import { QUEUES } from '@retorna/core/jobs';
+import type { SuppressionKeyring } from '@retorna/config';
 import { ImportError, processImport } from '@retorna/core/imports';
 import type { Database } from '@retorna/db';
 
@@ -21,11 +22,13 @@ export const importJobData = z.object({
 export type ImportJobData = z.infer<typeof importJobData>;
 
 export interface ImportHandlerOptions {
+  /** Keyring de supressão (Etapa 2.7c-2): obrigatório — o gate falha fechado sem ele. */
+  keyring: SuppressionKeyring;
   /** Somente testes: segura a transação de consolidação (simula queda no meio). */
   holdTransactionMs?: number;
 }
 
-export function importHandler(db: Database, opts: ImportHandlerOptions = {}) {
+export function importHandler(db: Database, opts: ImportHandlerOptions) {
   const retryLimit = QUEUES.import.options.retryLimit;
   return async (jobs: Job<unknown>[]) => {
     for (const job of jobs) {
@@ -45,6 +48,7 @@ export function importHandler(db: Database, opts: ImportHandlerOptions = {}) {
         const outcome = await processImport(db, parsed.data, {
           isLastAttempt: job.retryCount >= retryLimit,
           holdTransactionMs: opts.holdTransactionMs,
+          keyring: opts.keyring,
         });
         if (outcome.status === 'failed' || outcome.status === 'job_not_found') {
           console.error(

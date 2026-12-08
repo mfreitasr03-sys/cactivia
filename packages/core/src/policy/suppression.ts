@@ -271,6 +271,91 @@ export async function ensureErasureSuppressions(
 }
 
 /**
+ * Gate anti-ressurreição (Etapa 2.7c-2): retorna `true` se QUALQUER
+ * identificador informado estiver coberto por um block VIGENTE de exclusão
+ * (reason='erasure', alcance all/all) em `app.suppression_entries`, em
+ * qualquer versão configurada do keyring. Roda DENTRO da transação do
+ * chamador (consolidação), DEPOIS dos locks consultivos compartilhados com
+ * D12 — o lock é o ponto de linearização; a releitura pós-lock vê toda
+ * supressão confirmada antes dela (READ COMMITTED).
+ *
+ * Fail-closed: sem keyring → `SuppressionError('keys_unavailable')`;
+ * qualquer erro de banco propaga (nunca capturar e continuar). Guard de
+ * contexto: se `app.current_organization_id()` divergir da organização
+ * informada, a leitura RLS retornaria zero linhas = fail-open silencioso;
+ * o guard transforma isso em `SuppressionError('invalid_state')`.
+ *
+ * Entradas são os valores JÁ normalizados de `candidate.identity` /
+ * `activity.contactRef`. Nunca re-normalizar valores crus (a normalização
+ * de supressão recusa telefone sem DDI explícito; a ingestão o aceita com
+ * suposição registrada).
+ */
+export async function isErasureSuppressed(
+  tx: Tx,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  identities: ErasureIdentities,
+): Promise<boolean> {
+  const ring = requireKeyring(keyring);
+  const { rows: ctxRows } = await tx.execute<{ current: string | null }>(sql`
+    select app.current_organization_id() as "current"`);
+  if (ctxRows[0]?.current !== organizationId) throw new SuppressionError('invalid_state');
+  const checkOne = async (valueKind: SuppressionValueKind, hexes: string[]): Promise<boolean> => {
+    if (hexes.length === 0) return false;
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      select e.id from app.suppression_entries e
+       where e.organization_id = ${organizationId}
+         and e.value_kind = ${valueKind}
+         and e.effect = 'block' and e.channel = 'all' and e.purpose = 'all'
+         and e.reason = 'erasure'
+         and encode(e.value_hmac, 'hex') in (${sql.join(
+           hexes.map((h) => sql`${h}`),
+           sql`, `,
+         )})
+         and not exists (select 1 from app.suppression_entries s where s.supersedes_id = e.id)
+       limit 1`);
+    return rows.length > 0;
+  };
+  for (const email of identities.emails) {
+    if (
+      await checkOne(
+        'email',
+        suppressionHmacsAllVersions(ring, organizationId, 'email', email).map((c) =>
+          c.hmac.toString('hex'),
+        ),
+      )
+    )
+      return true;
+  }
+  for (const phone of identities.phones) {
+    if (
+      await checkOne(
+        'phone',
+        suppressionHmacsAllVersions(ring, organizationId, 'phone', phone).map((c) =>
+          c.hmac.toString('hex'),
+        ),
+      )
+    )
+      return true;
+  }
+  for (const ref of identities.externalRefs) {
+    if (
+      await checkOne(
+        'external_ref',
+        suppressionHmacsExternalRefAllVersions(
+          ring,
+          organizationId,
+          ref.dataSourceId,
+          ref.externalId,
+        ).map((h) => h.toString('hex')),
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
  * Entradas VIGENTES (caudas das cadeias) de um destino, em qualquer versão
  * de chave configurada. Sem keyring, falha fechada: não é possível provar
  * que não há supressão.

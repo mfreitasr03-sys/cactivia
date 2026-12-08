@@ -6,6 +6,11 @@ import { QUEUES } from '@retorna/core/jobs';
 import { createDatabase } from '@retorna/db';
 import { createWorker } from '../src/worker';
 import { bossClient, effectCount, exited, spawnWorker, urls, waitFor } from './helpers';
+import { TEST_HMAC_CURRENT_VERSION, TEST_HMAC_KEYS, TEST_KEYRING } from './helpers';
+
+// O worker-filho (run-worker.ts) espelha o main.ts e falha sem keyring.
+process.env['SUPPRESSION_HMAC_KEYS'] ??= TEST_HMAC_KEYS;
+process.env['SUPPRESSION_HMAC_CURRENT_VERSION'] ??= TEST_HMAC_CURRENT_VERSION;
 
 const verify = createDatabase(urls.worker, 'test-verify');
 let migratorBoss: PgBoss;
@@ -35,7 +40,11 @@ async function createTestQueue() {
 
 describe('worker (pg-boss + idempotência de negócio)', () => {
   it('o papel app consegue enfileirar; o worker processa', async () => {
-    const worker = createWorker({ connectionString: urls.worker, pollingIntervalSeconds: 0.5 });
+    const worker = createWorker({
+      connectionString: urls.worker,
+      pollingIntervalSeconds: 0.5,
+      suppressionKeyring: TEST_KEYRING,
+    });
     await worker.start();
     try {
       const key = randomUUID();
@@ -54,7 +63,11 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
   });
 
   it('jobs duplicados com a mesma chave de negócio geram um único efeito', async () => {
-    const worker = createWorker({ connectionString: urls.worker, pollingIntervalSeconds: 0.5 });
+    const worker = createWorker({
+      connectionString: urls.worker,
+      pollingIntervalSeconds: 0.5,
+      suppressionKeyring: TEST_KEYRING,
+    });
     await worker.start();
     try {
       const key = randomUUID();

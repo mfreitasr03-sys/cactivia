@@ -200,6 +200,7 @@ export const IMPORT_ROW_STATUSES = [
   'invalid',
   'conflict',
   'duplicate_in_file',
+  'erasure_suppressed',
 ] as const;
 export const CHANNELS = ['email', 'whatsapp', 'phone'] as const;
 export const TIMELINE_EVENT_TYPES = [

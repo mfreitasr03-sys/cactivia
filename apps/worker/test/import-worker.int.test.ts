@@ -17,6 +17,11 @@ import {
 } from '@retorna/core/imports';
 import { createWorker } from '../src/worker';
 import { bossClient, exited, spawnWorker, urls, waitFor } from './helpers';
+import { TEST_HMAC_CURRENT_VERSION, TEST_HMAC_KEYS, TEST_KEYRING } from './helpers';
+
+// O worker-filho (run-worker.ts) espelha o main.ts e falha sem keyring.
+process.env['SUPPRESSION_HMAC_KEYS'] ??= TEST_HMAC_KEYS;
+process.env['SUPPRESSION_HMAC_CURRENT_VERSION'] ??= TEST_HMAC_CURRENT_VERSION;
 
 /**
  * PR 2.5c no nível do worker: entrega real pelo pg-boss, reentrega após
@@ -120,6 +125,7 @@ describe('worker de importação (PR 2.5c)', () => {
     const worker = createWorker({
       connectionString: urls.worker,
       pollingIntervalSeconds: 0.5,
+      suppressionKeyring: TEST_KEYRING,
     });
     await worker.start();
     try {
@@ -141,6 +147,7 @@ describe('worker de importação (PR 2.5c)', () => {
     const worker = createWorker({
       connectionString: urls.worker,
       pollingIntervalSeconds: 0.5,
+      suppressionKeyring: TEST_KEYRING,
     });
     await worker.start();
     try {
@@ -183,6 +190,8 @@ describe('worker de importação (PR 2.5c)', () => {
     const child = await spawnWorker({
       TEST_IMPORT_HOLD_MS: '4000',
       DATABASE_URL_WORKER: urls.worker,
+      SUPPRESSION_HMAC_KEYS: TEST_HMAC_KEYS,
+      SUPPRESSION_HMAC_CURRENT_VERSION: TEST_HMAC_CURRENT_VERSION,
     });
     children.push(child);
     // Espera o worker pegar a mensagem e abrir a transação (hold de 4s).
@@ -213,6 +222,7 @@ describe('worker de importação (PR 2.5c)', () => {
     const worker = createWorker({
       connectionString: urls.worker,
       pollingIntervalSeconds: 0.5,
+      suppressionKeyring: TEST_KEYRING,
     });
     await worker.start();
     try {
