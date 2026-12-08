@@ -62,6 +62,8 @@ export interface PurgeExpiredImportsResult {
   jobs: PurgedImportJob[];
   /** Eventos `import.data_purged` gravados nesta execução. */
   auditsRecorded: number;
+  /** Eventos `import.erasure_purged` gravados nesta execução (A1, 2.7c-3b). */
+  erasurePurgedAuditsRecorded: number;
 }
 
 function rowsOf<T>(result: unknown): T[] {
@@ -121,14 +123,107 @@ export async function purgeExpiredImportData(
   }
 
   let auditsRecorded = 0;
+  let erasurePurgedAuditsRecorded = 0;
   if (options.auditDb) {
-    auditsRecorded = await recordPendingPurgeAudits(options.auditDb, organizationId);
+    ({ auditsRecorded, erasurePurgedAuditsRecorded } = await recordPendingPurgeAudits(
+      options.auditDb,
+      organizationId,
+    ));
   }
-  return { jobs, auditsRecorded };
+  return { jobs, auditsRecorded, erasurePurgedAuditsRecorded };
 }
 
-/** Passo 2: grava `import.data_purged` para todo job marcado e sem evento. */
-async function recordPendingPurgeAudits(db: Database, organizationId: string): Promise<number> {
+/** Registros que F1 nunca apaga (a operação preserva por desenho). */
+const PURGE_PRESERVED = [
+  'import_jobs',
+  'import_declarations',
+  'permission_attestations',
+  'audit_log',
+  'canonicals',
+  'idempotency_keys',
+] as const;
+
+/**
+ * Metadados V4 do evento `import.erasure_purged` (plano §8; mesma forma em
+ * S1 e no reconciliador — a duplicação é intencional: o construtor vive
+ * aqui para o fluxo do worker e em policy/erasure.ts para o fluxo do
+ * usuário, sem ciclo entre os módulos policy/imports).
+ */
+function erasurePurgedMetadata(input: {
+  filesDeleted: number;
+  rowsDeleted: number;
+  intentsCompleted: number;
+  intentsNotApplicable: number;
+  purgedAt: string;
+}): Record<string, unknown> {
+  const nothingToPurge =
+    input.filesDeleted === 0 && input.rowsDeleted === 0 && input.intentsCompleted === 0;
+  return {
+    filesDeleted: input.filesDeleted,
+    rowsDeleted: input.rowsDeleted,
+    intentsCompleted: input.intentsCompleted,
+    intentsNotApplicable: input.intentsNotApplicable,
+    purgedAt: input.purgedAt,
+    preserved: [...PURGE_PRESERVED],
+    justification: nothingToPurge
+      ? 'job sem partes nem staging no momento da execução (not_applicable): nada a eliminar; registros preservados'
+      : 'expurgo por exclusão (D12 §5): job terminal com intenção pending; bytes eliminados',
+  };
+}
+
+/**
+ * M7 (2.7c-3b): contatos apagados (evento `contact.erased`) sem intenção
+ * de expurgo correspondente — sinal de perda de intenção (queda entre D12
+ * e o INSERT, ou bug). Instrumento de monitoramento do reconciliador.
+ */
+export async function findErasedContactsWithoutIntent(
+  db: Database,
+  organizationId: string,
+): Promise<{ contactId: string; erasedAt: string; requestRef: string | null }[]> {
+  return withTenant(db, organizationId, async (tx) =>
+    rowsOf<{ contactId: string; erasedAt: string; requestRef: string | null }>(
+      await tx.execute(sql`
+        select a.entity_id as "contactId", a.created_at as "erasedAt",
+               a.metadata ->> 'requestRef' as "requestRef"
+          from app.audit_log a
+         where a.action = 'contact.erased' and a.entity_type = 'contact'
+           and not exists (
+             select 1 from app.file_purge_intents i
+              where i.erased_contact_id = a.entity_id::uuid
+                and i.source = 'erasure')
+         order by a.created_at`),
+    ),
+  );
+}
+
+/**
+ * Idade da intenção `pending` mais antiga (2.7c-3b): monitoramento do
+ * atraso do expurgo (S1 não alcançou, reconciliador pendente).
+ */
+export async function oldestPendingPurgeIntent(
+  db: Database,
+  organizationId: string,
+): Promise<{ count: number; oldestCreatedAt: string | null }> {
+  return withTenant(db, organizationId, async (tx) => {
+    const rows = rowsOf<{ count: number; oldestCreatedAt: string | null }>(
+      await tx.execute(sql`
+        select count(*)::int as count, min(created_at) as "oldestCreatedAt"
+          from app.file_purge_intents
+         where status = 'pending'`),
+    );
+    return rows[0] ?? { count: 0, oldestCreatedAt: null };
+  });
+}
+
+/**
+ * Passo 2: grava `import.data_purged` para todo job marcado e sem evento,
+ * e `import.erasure_purged` para todo job com o marcador de F1 e sem evento
+ * (A1, 2.7c-3b). Retorna os dois contadores.
+ */
+async function recordPendingPurgeAudits(
+  db: Database,
+  organizationId: string,
+): Promise<{ auditsRecorded: number; erasurePurgedAuditsRecorded: number }> {
   const marked = await withTenant(db, organizationId, async (tx) =>
     rowsOf<{ id: string; purged: PurgedImportJob & { at: string; retentionDays: number } }>(
       await tx.execute(sql`
@@ -172,5 +267,58 @@ async function recordPendingPurgeAudits(db: Database, organizationId: string): P
     });
     if (done) recorded += 1;
   }
-  return recorded;
+
+  // A1 (2.7c-3b): jobs com o marcador stats->'file_purge' (F1) e sem o
+  // evento `import.erasure_purged` recebem o evento — mesmo padrão (trava
+  // FOR UPDATE + dedupe por consulta ao evento; ator system via worker).
+  const filePurged = await withTenant(db, organizationId, async (tx) =>
+    rowsOf<{
+      id: string;
+      filePurge: {
+        at: string;
+        filesDeleted: number;
+        rowsDeleted: number;
+        intentsCompleted: number;
+        intentsNotApplicable: number;
+      };
+    }>(
+      await tx.execute(sql`
+        select id, stats -> 'file_purge' as "filePurge" from app.import_jobs
+        where stats -> 'file_purge' is not null order by id`),
+    ),
+  );
+  let erasureRecorded = 0;
+  for (const job of filePurged) {
+    const done = await withTenant(db, organizationId, async (tx) => {
+      const locked = rowsOf<{ stats: unknown }>(
+        await tx.execute(sql`
+          select stats from app.import_jobs where id = ${job.id} for update`),
+      );
+      if (locked.length === 0) return false;
+      const existing = rowsOf<{ n: number }>(
+        await tx.execute(sql`
+          select count(*)::int as n from app.audit_log
+          where action = 'import.erasure_purged' and entity_type = 'import_job'
+            and entity_id = ${job.id}`),
+      );
+      if (existing[0]!.n > 0) return false;
+      await recordAudit(tx, {
+        organizationId,
+        actor: { type: 'system' },
+        action: 'import.erasure_purged',
+        entityType: 'import_job',
+        entityId: job.id,
+        metadata: erasurePurgedMetadata({
+          filesDeleted: job.filePurge.filesDeleted,
+          rowsDeleted: job.filePurge.rowsDeleted,
+          intentsCompleted: job.filePurge.intentsCompleted,
+          intentsNotApplicable: job.filePurge.intentsNotApplicable,
+          purgedAt: job.filePurge.at,
+        }),
+      });
+      return true;
+    });
+    if (done) erasureRecorded += 1;
+  }
+  return { auditsRecorded: recorded, erasurePurgedAuditsRecorded: erasureRecorded };
 }

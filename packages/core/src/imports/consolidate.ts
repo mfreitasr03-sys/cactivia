@@ -192,7 +192,8 @@ type StageOutcome =
   | { kind: 'staged'; limitations: string[] }
   | { kind: 'structural_error'; code: string; limitations: string[] }
   | { kind: 'not_found' }
-  | { kind: 'not_queued'; jobStatus: string };
+  | { kind: 'not_queued'; jobStatus: string }
+  | { kind: 'duplicate' };
 
 const STAGED_STATUS: Record<CanonicalCandidate['status'], string> = {
   valid: 'pending',
@@ -216,6 +217,19 @@ async function stageImport(
     const stagedTotal = Object.values(counts).reduce((a, b) => a + b, 0);
     if (job.row_count !== null && stagedTotal === job.row_count && stagedTotal > 0)
       return { kind: 'staged', limitations: [] } as const;
+
+    // [2.7c-3b] Chave persistida barra a reexecução mesmo sem as partes: o
+    // expurgo (S1 após exclusão, ou retenção 2.5d) apaga as partes de um
+    // job concluído, e a releitura do CSV falharia (empty_file) antes de
+    // runIdempotent ver a chave. A checagem aqui é só leitura; a reserva
+    // continua em runIdempotent (a chave só é visível após o COMMIT da
+    // consolidação anterior, então não há corrida com uma execução em curso).
+    const keyed = rowsOf<{ n: number }>(
+      await tx.execute(sql`
+        select count(*)::int as n from ops.idempotency_keys
+        where scope = ${IMPORT_QUEUE_SCOPE} and key = ${jobId}`),
+    );
+    if (keyed[0]!.n > 0) return { kind: 'duplicate' } as const;
 
     // Mapeamento efetivo: o da declaração registrada; sem declaração, o do
     // perfil vinculado ao job. Sem nenhum dos dois, não há como interpretar o
@@ -901,6 +915,7 @@ export async function processImport(
     requireKeyring(opts.keyring ?? null);
     const staged = await stageImport(db, organizationId, importJobId);
     if (staged.kind === 'not_found') return { status: 'job_not_found' };
+    if (staged.kind === 'duplicate') return { status: 'duplicate' };
     if (staged.kind === 'not_queued')
       return { status: 'already_terminal', jobStatus: staged.jobStatus };
     if (staged.kind === 'structural_error') {
@@ -1059,6 +1074,29 @@ export async function processImport(
           erasure_suppressed: stats.erasureSuppressed,
         },
       });
+      // G1 (2.7c-3b): conclusão com linhas suprimidas pelo gate — registra
+      // a intenção `gate` NA MESMA transação, pela função controlada
+      // (o worker não tem INSERT em file_purge_intents). `recorded` /
+      // `already_exists` ⇒ segue; recusa ⇒ log e segue (a conclusão não
+      // aborta — o reconciliador completa depois). Erro de execução
+      // (ex.: função inexistente) propaga: fail-closed (ordem
+      // migrate-antes-do-deploy, plano §4).
+      if (stats.erasureSuppressed > 0) {
+        const gate = await tx.execute<{ outcome: { outcome: string } }>(sql`
+          select app.record_gate_purge_intent(${importJobId}::uuid) as outcome`);
+        const gateOutcome = gate.rows[0]?.outcome?.outcome;
+        if (gateOutcome !== 'recorded' && gateOutcome !== 'already_exists') {
+          console.info(
+            JSON.stringify({
+              event: 'import.gate_purge_intent_refused',
+              organizationId,
+              importJobId,
+              outcome: gateOutcome ?? 'unknown',
+              erasureSuppressed: stats.erasureSuppressed,
+            }),
+          );
+        }
+      }
       return { stats };
     });
     if (idem.status === 'duplicate') return { status: 'duplicate' };

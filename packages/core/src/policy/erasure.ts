@@ -3,6 +3,8 @@ import { sql } from 'drizzle-orm';
 import { withMember, type Database, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
 import type { MemberCtx } from '../imports';
+import { normalizeEmail, normalizePhone, normalizeText } from '../ingestion';
+import { recordAudit } from '../audit';
 import { SuppressionError, type ErasureIdentities } from './suppression';
 import {
   requireKeyring,
@@ -49,6 +51,16 @@ import {
  * da tentativa — a conexão de controle é reservada ANTES da transação,
  * para estar disponível mesmo com o pool ocupado. Esgotamento do
  * orçamento e 57014 são ERROS OPERACIONAIS (exceções), não desfechos.
+ *
+ * Etapa 2.7c-3b (W1/S1): a exclusão torna durável, NA MESMA TRANSAÇÃO de
+ * D12, o registro dos jobs que ainda guardam bytes/staging do titular
+ * (intenções `pending` em app.file_purge_intents) — pré-leitura (passo 0 +
+ * rede SQL do passo 1 + passo 1 em TS) sob os locks consultivos de
+ * identidade, INSERT condicional a outcome 'erased', COMMIT único. Após o
+ * COMMIT, a tentativa síncrona (S1) expurga os jobs terminais com
+ * orçamento próprio (FILE_PURGE_S1_LIMITS), sem nunca desfazer a exclusão.
+ * O agregado filePurge é computado DAS INTENÇÕES PERSISTIDAS após S1,
+ * nunca do sinal transitório v_files da 0019 (refinamento §4.6).
  */
 
 export const ERASURE_ROLES = ['owner', 'admin'] as const;
@@ -98,13 +110,24 @@ export interface ErasureCounts {
   stagingRows: number;
 }
 
+/**
+ * Agregado do expurgo de arquivos (2.7c-3b, W1 §4.6 do refinamento):
+ * computado DAS INTENÇÕES PERSISTIDAS após S1, nunca do sinal transitório
+ * v_files da 0019. Regras: ≥1 intenção `pending` ⇒ 'pending'; sem `pending`
+ * mas ≥1 `inconclusive` ⇒ 'inconclusive'; sem `pending`/inconclusivo e ≥1
+ * intenção (`completed` ou `not_applicable`) ⇒ 'completed'; nenhuma intenção
+ * ⇒ 'not_applicable'. `not_applicable` conta como resolvido: F1 só marca
+ * assim quando não havia nada a expurgar.
+ */
+export type FilePurgeAggregate = 'completed' | 'pending' | 'not_applicable' | 'inconclusive';
+
 export type ErasureOutcome =
   | {
       status: 'erased';
       counts: ErasureCounts;
       suppressionsEnsured: number;
-      /** Arquivos-fonte: o expurgo de bytes é do PR 2.7c-3. */
-      filePurge: 'pending' | 'not_applicable';
+      /** Agregado 2.7c-3b (das intenções persistidas após S1). */
+      filePurge: FilePurgeAggregate;
     }
   | { status: 'contact_not_found' }
   | { status: 'erasure_busy' }
@@ -243,6 +266,14 @@ export interface ErasureHooks {
    * (true = o sinal foi enviado ao backend correto).
    */
   onWatchdogCancel?: (info: { pid: number; canceled: boolean }) => void;
+  /**
+   * Somente testes: chamado após o COMMIT de D12 e antes de S1 (simula a
+   * queda do processo entre as fases: lançar aqui aborta o fluxo como a
+   * morte do processo — as intenções ficam `pending` para o reconciliador).
+   */
+  afterErasureCommit?: (attempt: number) => Promise<void>;
+  /** Somente testes: substitui os tetos da tentativa síncrona S1. */
+  s1LimitsOverride?: FilePurgeS1Limits;
 }
 
 interface FunctionResult {
@@ -250,6 +281,531 @@ interface FunctionResult {
   counts?: ErasureCounts;
   suppressionsEnsured?: number;
   filePurge?: 'pending' | 'not_applicable';
+}
+
+// ---------------------------------------------------------------------------
+// Etapa 2.7c-3b — W1/S1: intenções de expurgo + tentativa síncrona.
+// ---------------------------------------------------------------------------
+
+/**
+ * Colunas de identidade por tipo de normalização — espelho de
+ * `CONTACT_IDENTITY_FIELDS` / `ACTIVITY_IDENTITY_FIELDS`
+ * (packages/core/src/ingestion/catalog.ts). Usadas para inverter o
+ * column_map (campo canônico → coluna CSV) na pré-leitura. Teste em
+ * erasure.int.test.ts confere a igualdade com o catálogo (deriva é
+ * detectada; não duplicar a lista sem atualizar o teste).
+ */
+export const IDENTITY_COLUMNS_BY_KIND = {
+  email: ['email', 'email_secondary', 'contact_email'],
+  phone: ['phone', 'phone_secondary', 'whatsapp', 'contact_phone'],
+  external: ['external_id', 'contact_external_id'],
+} as const;
+
+/** Mapa efetivo de um job: colunas CSV de identidade por tipo. */
+interface JobColumnMap {
+  jobId: string;
+  dataSourceId: string;
+  emailCols: string[];
+  phoneCols: string[];
+  extCols: string[];
+}
+
+function columnMapOf(raw: unknown): JobColumnMap {
+  const fields =
+    raw &&
+    typeof raw === 'object' &&
+    (raw as { fields?: unknown }).fields &&
+    typeof (raw as { fields: unknown }).fields === 'object'
+      ? ((raw as { fields: Record<string, unknown> }).fields ?? {})
+      : {};
+  const pick = (names: readonly string[]): string[] => {
+    const out: string[] = [];
+    for (const n of names) {
+      const v = fields[n];
+      if (typeof v === 'string' && v.length > 0) out.push(v);
+    }
+    return [...new Set(out)];
+  };
+  return {
+    jobId: '',
+    dataSourceId: '',
+    emailCols: pick(IDENTITY_COLUMNS_BY_KIND.email),
+    phoneCols: pick(IDENTITY_COLUMNS_BY_KIND.phone),
+    extCols: pick(IDENTITY_COLUMNS_BY_KIND.external),
+  };
+}
+
+/** Chaves dos locks consultivos de identidade (mesmo formato da 0019/B2). */
+function lockKeysOf(ids: ErasureIdentities): Set<string> {
+  const keys = new Set<string>();
+  for (const e of ids.emails) keys.add(`email:${e}`);
+  for (const p of ids.phones) keys.add(`phone:${p}`);
+  for (const r of ids.externalRefs) keys.add(`ext:${r.dataSourceId}:${r.externalId}`);
+  return keys;
+}
+
+interface RawMatchDiscovery {
+  /** Ids de linhas casadas pelo passo 1 em TS (fora da transação). */
+  matchedRowIds: string[];
+  /** Mapas por job (entrada da rede SQL do passo 1). */
+  jobMaps: JobColumnMap[];
+}
+
+/**
+ * Passo 1 em TS (refinamento §3.6): lê as linhas não suprimidas da org e
+ * casa os valores de `raw` nas colunas de identidade do mapa efetivo de
+ * cada job com as normalizações da ingestão (email: NFC+trim+lowercase;
+ * telefone: E.164, assume BR; texto: NFC, espaços colapsados). Job sem
+ * mapa (sem declaração nem perfil) não tem busca em `raw` — o passo 0
+ * continua valendo. Roda ANTES do hook afterPreRead: linhas inseridas
+ * pelo hook depois daqui só são vistas pela rede SQL dentro da transação.
+ */
+async function discoverRawMatches(
+  db: Database,
+  ctx: MemberCtx,
+  ids: ErasureIdentities,
+): Promise<RawMatchDiscovery> {
+  const emails = new Set(ids.emails);
+  const phones = new Set(ids.phones);
+  const refs = ids.externalRefs;
+  return withMember(db, ctx, async (tx) => {
+    const jobs = await tx.execute<{
+      id: string;
+      dataSourceId: string;
+      mappingProfileId: string | null;
+    }>(sql`
+      select id, data_source_id as "dataSourceId", mapping_profile_id as "mappingProfileId"
+        from app.import_jobs`);
+    const declarations = await tx.execute<{ jobId: string; columnMap: unknown }>(sql`
+      select import_job_id as "jobId", column_map as "columnMap"
+        from app.import_declarations
+       order by declared_at desc, id desc`);
+    const profiles = await tx.execute<{ id: string; columnMap: unknown }>(sql`
+      select id, column_map as "columnMap" from app.mapping_profiles`);
+    const declByJob = new Map<string, unknown>();
+    for (const d of declarations.rows) {
+      if (!declByJob.has(d.jobId)) declByJob.set(d.jobId, d.columnMap);
+    }
+    const profileById = new Map(profiles.rows.map((p) => [p.id, p.columnMap]));
+    const jobMaps: JobColumnMap[] = jobs.rows.map((j) => {
+      const rawMap = declByJob.has(j.id)
+        ? declByJob.get(j.id)
+        : j.mappingProfileId
+          ? profileById.get(j.mappingProfileId)
+          : undefined;
+      const m = columnMapOf(rawMap);
+      m.jobId = j.id;
+      m.dataSourceId = j.dataSourceId;
+      return m;
+    });
+    const mapByJob = new Map(jobMaps.map((m) => [m.jobId, m]));
+    // Só jobs com ao menos uma coluna de identidade podem casar em TS:
+    // restringe a varredura a eles (o passo 0 e a rede SQL continuam
+    // valendo para todos os jobs — ver preReadPurgeJobs).
+    const mappedJobIds = jobMaps
+      .filter((m) => m.emailCols.length + m.phoneCols.length + m.extCols.length > 0)
+      .map((m) => m.jobId);
+    if (mappedJobIds.length === 0) return { matchedRowIds: [], jobMaps };
+    const rows = await tx.execute<{
+      id: string;
+      jobId: string;
+      raw: Record<string, unknown> | null;
+    }>(sql`
+      select id, import_job_id as "jobId", raw
+        from app.import_rows
+       where status <> 'erasure_suppressed'
+         and import_job_id = any(${uuidArray(mappedJobIds)})`);
+    const matched: string[] = [];
+    for (const row of rows.rows) {
+      const m = mapByJob.get(row.jobId);
+      if (!m || !row.raw || typeof row.raw !== 'object') continue;
+      const raw = row.raw as Record<string, unknown>;
+      const cell = (cols: string[]): string[] =>
+        cols.map((c) => raw[c]).filter((v): v is string => typeof v === 'string');
+      let hit = false;
+      for (const v of cell(m.emailCols)) {
+        const r = normalizeEmail(v);
+        if (r.ok && emails.has(r.value)) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) {
+        for (const v of cell(m.phoneCols)) {
+          const r = normalizePhone(v);
+          if (r.ok && phones.has(r.value)) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (!hit) {
+        for (const v of cell(m.extCols)) {
+          const n = normalizeText(v);
+          if (
+            n.ok &&
+            n.value !== null &&
+            refs.some((r) => r.dataSourceId === m.dataSourceId && r.externalId === n.value)
+          ) {
+            hit = true;
+            break;
+          }
+        }
+      }
+      if (hit) matched.push(row.id);
+    }
+    return { matchedRowIds: matched, jobMaps };
+  });
+}
+
+type PreReadPurgeJob = {
+  importJobId: string;
+  stagingRowsMatched: number;
+  filesPresent: number;
+  inconclusive: boolean;
+};
+
+/** Códigos de erro de linha que tornam um job inconclusivo (refinamento §3.6). */
+const INCONCLUSIVE_ERROR_CODES = [
+  'invalid_email',
+  'invalid_phone',
+  'external_id_too_long',
+  'identity_missing',
+  'occurred_at_missing',
+] as const;
+
+/**
+ * Fragmentos ARRAY[...] parametrizados: o driver interpola um array JS
+ * vazio como `()` (lista vazia, sintaxe inválida em unnest), então os
+ * arrays são construídos elemento a elemento; vazio ⇒ ARRAY[] tipado.
+ */
+function uuidArray(ids: readonly string[]): ReturnType<typeof sql> {
+  return ids.length === 0
+    ? sql`ARRAY[]::uuid[]`
+    : sql`ARRAY[${sql.join(
+        ids.map((id) => sql`${id}`),
+        sql`, `,
+      )}]::uuid[]`;
+}
+
+function textArray(items: readonly string[]): ReturnType<typeof sql> {
+  return items.length === 0
+    ? sql`ARRAY[]::text[]`
+    : sql`ARRAY[${sql.join(
+        items.map((i) => sql`${i}`),
+        sql`, `,
+      )}]::text[]`;
+}
+
+/**
+ * Pré-leitura DENTRO da transação (passo 0 + rede SQL do passo 1,
+ * refinamento §3.6): uma única query agrega, por job candidato, as linhas
+ * casadas (união deduplicada por id de linha), os arquivos presentes e o
+ * sinal de inconclusividade. A rede SQL aproxima o passo 1 em TS com
+ * operações de string (lower/btrim para e-mail e external_id; dígitos
+ * para telefone, com e sem o prefixo 55). `id IN (tsMatched)` inclui as
+ * linhas casadas fora da transação.
+ */
+async function preReadPurgeJobs(
+  tx: Tx,
+  organizationId: string,
+  contactId: string,
+  ids: ErasureIdentities,
+  tsMatchedRowIds: string[],
+  jobMaps: JobColumnMap[],
+): Promise<PreReadPurgeJob[]> {
+  const emails = ids.emails;
+  const phones = ids.phones;
+  const refDs = ids.externalRefs.map((r) => r.dataSourceId);
+  const refIds = ids.externalRefs.map((r) => r.externalId);
+  const { rows } = await tx.execute<PreReadPurgeJob>(sql`
+    with ts_matched(row_id) as (
+      select unnest(${uuidArray(tsMatchedRowIds)})
+    ),
+    job_maps as (
+      select (m->>'jobId')::uuid as job_id,
+             (m->>'dataSourceId')::uuid as data_source_id,
+             m->'emailCols' as email_cols,
+             m->'phoneCols' as phone_cols,
+             m->'extCols' as ext_cols
+        from jsonb_array_elements(${JSON.stringify(jobMaps)}::jsonb) as m
+    ),
+    matched as (
+      select r.id, r.import_job_id
+        from app.import_rows r
+       where r.organization_id = ${organizationId}
+         and r.status <> 'erasure_suppressed'
+         and (
+           r.contact_id = ${contactId}
+           or (r.normalized is not null and (
+             exists (select 1 from unnest(${textArray(emails)}) as e
+                      where (r.normalized->'identity'->'emails') @> jsonb_build_array(e)
+                         or (r.normalized->'activity'->'contactRef'->'emails') @> jsonb_build_array(e))
+             or exists (select 1 from unnest(${textArray(phones)}) as p
+                         where (r.normalized->'identity'->'phones') @> jsonb_build_array(p)
+                            or (r.normalized->'activity'->'contactRef'->'phones') @> jsonb_build_array(p))
+             or exists (select 1
+                          from unnest(${uuidArray(refDs)}, ${textArray(refIds)}) as x(ds, eid)
+                          join app.import_jobs j
+                            on j.id = r.import_job_id and j.data_source_id = x.ds
+                         where (r.normalized->'identity'->>'externalId') = x.eid
+                            or (r.normalized->'activity'->'contactRef'->>'externalId') = x.eid)
+           ))
+           or exists (
+             select 1 from job_maps m
+              where m.job_id = r.import_job_id
+                and (
+                  exists (select 1 from jsonb_array_elements_text(m.email_cols) as c
+                           where lower(btrim(r.raw ->> c)) = any(${textArray(emails)}))
+                  or exists (select 1 from jsonb_array_elements_text(m.phone_cols) as c
+                              where regexp_replace(coalesce(r.raw ->> c, ''), '\\D', '', 'g')
+                                 in (select regexp_replace(p, '\\D', '', 'g')
+                                       from unnest(${textArray(phones)}) as p
+                                     union
+                                     select substring(regexp_replace(p, '\\D', '', 'g') from 3)
+                                       from unnest(${textArray(phones)}) as p
+                                      where regexp_replace(p, '\\D', '', 'g') like '55%'))
+                  or exists (select 1
+                               from jsonb_array_elements_text(m.ext_cols) as c,
+                                    unnest(${uuidArray(refDs)}, ${textArray(refIds)}) as x(ds, eid)
+                              where m.data_source_id = x.ds
+                                and btrim(regexp_replace(coalesce(r.raw ->> c, ''), '\\s+', ' ', 'g')) = x.eid)
+                )
+           )
+           or r.id in (select row_id from ts_matched)
+         )
+    )
+    select m.import_job_id as "importJobId",
+           count(*)::int as "stagingRowsMatched",
+           (select count(*)::int from app.import_files f
+             where f.import_job_id = m.import_job_id) as "filesPresent",
+           exists (
+             select 1 from app.import_rows r2
+              where r2.import_job_id = m.import_job_id
+                and r2.status <> 'erasure_suppressed'
+                and r2.id not in (select id from matched where matched.import_job_id = m.import_job_id)
+                and exists (select 1 from jsonb_array_elements(coalesce(r2.errors, '[]'::jsonb)) e
+                             where e->>'code' in (${sql.join(
+                               INCONCLUSIVE_ERROR_CODES.map((c) => sql`${c}`),
+                               sql`, `,
+                             )}))
+           ) as "inconclusive"
+      from matched m
+     group by m.import_job_id
+     order by m.import_job_id`);
+  return rows;
+}
+
+/**
+ * Tetos da tentativa síncrona S1 (plano §6.1; valores iniciais, a fixar
+ * por medição no benchmark §9.4 — ver docs/development/etapa-2-7c-3.md).
+ */
+export interface FilePurgeS1Limits {
+  /** Orçamento total da fase síncrona (ms). */
+  totalBudgetMs: number;
+  /** statement_timeout de cada chamada a F1 (ms). */
+  perJobStatementTimeoutMs: number;
+  /** Teto de jobs por requisição. */
+  maxJobsPerRequest: number;
+}
+
+export const FILE_PURGE_S1_LIMITS: FilePurgeS1Limits = {
+  totalBudgetMs: 10_000,
+  perJobStatementTimeoutMs: 10_000,
+  maxJobsPerRequest: 10,
+};
+
+export interface SynchronousPurgeResult {
+  attempted: number;
+  purged: { importJobId: string; filesDeleted: number; rowsDeleted: number }[];
+  leftPending: number;
+  eventsRecorded: number;
+}
+
+/** Registros que F1 nunca apaga (a operação preserva por desenho). */
+const PURGE_PRESERVED = [
+  'import_jobs',
+  'import_declarations',
+  'permission_attestations',
+  'audit_log',
+  'canonicals',
+  'idempotency_keys',
+] as const;
+
+/**
+ * Metadados V4 do evento `import.erasure_purged` (plano §8; mesma forma em
+ * S1 e no reconciliador — a duplicação é intencional: o construtor vive
+ * aqui para o fluxo do usuário e em imports/purge.ts para o fluxo do
+ * worker, sem ciclo entre os módulos policy/imports).
+ */
+function erasurePurgedMetadata(input: {
+  filesDeleted: number;
+  rowsDeleted: number;
+  intentsCompleted: number;
+  intentsNotApplicable: number;
+  purgedAt: string;
+}): Record<string, unknown> {
+  const nothingToPurge =
+    input.filesDeleted === 0 && input.rowsDeleted === 0 && input.intentsCompleted === 0;
+  return {
+    filesDeleted: input.filesDeleted,
+    rowsDeleted: input.rowsDeleted,
+    intentsCompleted: input.intentsCompleted,
+    intentsNotApplicable: input.intentsNotApplicable,
+    purgedAt: input.purgedAt,
+    preserved: [...PURGE_PRESERVED],
+    justification: nothingToPurge
+      ? 'job sem partes nem staging no momento da execução (not_applicable): nada a eliminar; registros preservados'
+      : 'expurgo por exclusão (D12 §5): job terminal com intenção pending; bytes eliminados',
+  };
+}
+
+/**
+ * Tentativa síncrona S1 (plano §6): expurga os jobs terminais com
+ * intenção `pending` desta exclusão, com orçamento próprio. Cada job roda
+ * em transação própria (F1 + registro do evento em transação SEPARADA: se
+ * o evento falhar, o expurgo NÃO desfaz — o reconciliador completa
+ * depois). Recusa/timeout ⇒ a intenção fica `pending` e a fase segue.
+ * Nunca lança para o chamador: a exclusão já foi commitada e S1 não pode
+ * desfazê-la. Log JSON por requisição (só ids/contagens, sem PII).
+ */
+export async function attemptSynchronousFilePurge(
+  db: Database,
+  ctx: MemberCtx,
+  erasedContactId: string,
+  limits: FilePurgeS1Limits = FILE_PURGE_S1_LIMITS,
+): Promise<SynchronousPurgeResult> {
+  const startedAt = performance.now();
+  const candidates = await withMember(db, ctx, async (tx) => {
+    const { rows } = await tx.execute<{
+      importJobId: string;
+      status: string;
+      completedAt: string | null;
+    }>(sql`
+      select i.import_job_id as "importJobId", j.status, j.completed_at as "completedAt"
+        from app.file_purge_intents i
+        join app.import_jobs j on j.id = i.import_job_id
+       where i.organization_id = ${ctx.organizationId}
+         and i.erased_contact_id = ${erasedContactId}
+         and i.source = 'erasure'
+         and i.status = 'pending'
+       order by i.import_job_id
+       limit ${limits.maxJobsPerRequest}`);
+    return rows;
+  });
+  const terminal = candidates.filter(
+    (c) => c.status === 'completed' || (c.status === 'failed' && c.completedAt !== null),
+  );
+  const result: SynchronousPurgeResult = {
+    attempted: 0,
+    purged: [],
+    leftPending: candidates.length,
+    eventsRecorded: 0,
+  };
+  for (const job of terminal) {
+    if (performance.now() - startedAt > limits.totalBudgetMs) break;
+    result.attempted += 1;
+    let outcome: {
+      outcome?: string;
+      filesDeleted?: number;
+      rowsDeleted?: number;
+      intentsCompleted?: number;
+      intentsNotApplicable?: number;
+    } | null = null;
+    try {
+      outcome = await withMember(db, ctx, async (tx) => {
+        await tx.execute(
+          sql`select set_config('statement_timeout', ${String(limits.perJobStatementTimeoutMs)}, true)`,
+        );
+        const { rows } = await tx.execute<{ outcome: unknown }>(sql`
+          select app.purge_import_job_files(${job.importJobId}::uuid) as outcome`);
+        return rows[0]?.outcome as typeof outcome;
+      });
+    } catch (e) {
+      console.error(
+        JSON.stringify({
+          event: 'erasure.synchronous_purge_failed',
+          organizationId: ctx.organizationId,
+          importJobId: job.importJobId,
+          code: pgCode(e),
+        }),
+      );
+      continue;
+    }
+    if (!outcome || outcome.outcome !== 'purged') continue;
+    const purged = {
+      importJobId: job.importJobId,
+      filesDeleted: outcome.filesDeleted ?? 0,
+      rowsDeleted: outcome.rowsDeleted ?? 0,
+    };
+    result.purged.push(purged);
+    result.leftPending -= 1;
+    try {
+      await withMember(db, ctx, async (tx) => {
+        await recordAudit(tx, {
+          organizationId: ctx.organizationId,
+          actor: { type: 'user', id: ctx.userId },
+          action: 'import.erasure_purged',
+          entityType: 'import_job',
+          entityId: job.importJobId,
+          metadata: erasurePurgedMetadata({
+            filesDeleted: purged.filesDeleted,
+            rowsDeleted: purged.rowsDeleted,
+            intentsCompleted: outcome.intentsCompleted ?? 0,
+            intentsNotApplicable: outcome.intentsNotApplicable ?? 0,
+            purgedAt: new Date().toISOString(),
+          }),
+        });
+      });
+      result.eventsRecorded += 1;
+    } catch (e) {
+      console.error(
+        JSON.stringify({
+          event: 'erasure.erasure_purged_event_failed',
+          organizationId: ctx.organizationId,
+          importJobId: job.importJobId,
+          code: pgCode(e),
+        }),
+      );
+    }
+  }
+  console.info(
+    JSON.stringify({
+      event: 'erasure.synchronous_purge',
+      organizationId: ctx.organizationId,
+      erasedContactId,
+      attempted: result.attempted,
+      purged: result.purged.length,
+      leftPending: result.leftPending,
+      eventsRecorded: result.eventsRecorded,
+      ms: Math.round(performance.now() - startedAt),
+    }),
+  );
+  return result;
+}
+
+/**
+ * Agregado 2.7c-3b (W1 §4.6): computado DAS INTENÇÕES PERSISTIDAS
+ * (source='erasure') desta exclusão, após S1.
+ */
+export async function computeFilePurgeAggregate(
+  db: Database,
+  ctx: MemberCtx,
+  erasedContactId: string,
+): Promise<FilePurgeAggregate> {
+  const intents = await withMember(db, ctx, async (tx) => {
+    const { rows } = await tx.execute<{ status: string; inconclusive: boolean }>(sql`
+      select status, inconclusive
+        from app.file_purge_intents
+       where organization_id = ${ctx.organizationId}
+         and erased_contact_id = ${erasedContactId}
+         and source = 'erasure'`);
+    return rows;
+  });
+  if (intents.some((i) => i.status === 'pending')) return 'pending';
+  if (intents.some((i) => i.inconclusive)) return 'inconclusive';
+  if (intents.length > 0) return 'completed';
+  return 'not_applicable';
 }
 
 export async function eraseContact(
@@ -282,9 +838,13 @@ export async function eraseContact(
       return readIdentity(tx, input.contactId);
     });
     if (!pre) return { status: 'contact_not_found' };
+    const ids = identitiesOf(pre);
+    // Passo 1 em TS (W1): antes do hook — linhas inseridas pelo hook só
+    // são vistas pela rede SQL dentro da transação.
+    const rawMatches = await discoverRawMatches(db, ctx, ids);
     await hooks.afterPreRead?.(attempt);
 
-    const tuples = tuplesOf(ctx.organizationId, ring, identitiesOf(pre));
+    const tuples = tuplesOf(ctx.organizationId, ring, ids);
     const canonical = buildErasureCanonical({
       organizationId: ctx.organizationId,
       contactId: input.contactId,
@@ -336,20 +896,53 @@ export async function eraseContact(
             }
           })();
         }, watchdogDelayMs);
+        // W1: locks consultivos de identidade (ordem lexicográfica) e
+        // pré-leitura dos jobs de expurgo, ANTES de D12 apagar o staging.
+        for (const key of [...lockKeysOf(ids)].sort()) {
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${'import:' + key}))`);
+        }
+        const purgeJobs = await preReadPurgeJobs(
+          tx,
+          ctx.organizationId,
+          input.contactId,
+          ids,
+          rawMatches.matchedRowIds,
+          rawMatches.jobMaps,
+        );
         const rows = await tx.execute<{ result: FunctionResult }>(sql`
           select app.erase_contact(
             ${input.contactId}::uuid, ${input.reasonCode}, ${input.requestRef ?? null},
             ${signer.keyId}, ${ring.currentVersion},
             ${JSON.stringify(tuples)}::jsonb, ${'\\x' + signature.toString('hex')}::bytea,
             ${hooks.maxAffectedRowsOverride ?? ERASURE_LIMITS.maxAffectedRows}) as result`);
-        return rows.rows[0]!.result;
+        const fnResult = rows.rows[0]!.result;
+        // W1: INSERT condicional das intenções na MESMA transação de D12 —
+        // só quando D12 apagou ('erased'); outcome diferente ⇒ nada.
+        if (fnResult.outcome === 'erased') {
+          for (const job of purgeJobs) {
+            await tx.execute(sql`
+              insert into app.file_purge_intents
+                (organization_id, import_job_id, erased_contact_id, request_ref,
+                 source, status, staging_rows_matched, files_present, inconclusive)
+              values (${ctx.organizationId}, ${job.importJobId}, ${input.contactId},
+                      ${input.requestRef ?? null}, 'erasure', 'pending',
+                      ${job.stagingRowsMatched}, ${job.filesPresent}, ${job.inconclusive})
+              on conflict do nothing`);
+          }
+        }
+        return fnResult;
       });
       if (result.outcome === 'erased') {
+        // S1 roda APÓS o COMMIT de D12 (as intenções já são duráveis). O
+        // hook de teste simula a queda do processo entre as fases.
+        await hooks.afterErasureCommit?.(attempt);
+        await attemptSynchronousFilePurge(db, ctx, input.contactId, hooks.s1LimitsOverride);
+        const filePurge = await computeFilePurgeAggregate(db, ctx, input.contactId);
         return {
           status: 'erased',
           counts: result.counts!,
           suppressionsEnsured: result.suppressionsEnsured!,
-          filePurge: result.filePurge!,
+          filePurge,
         };
       }
       if (result.outcome === 'contact_not_found') return { status: 'contact_not_found' };
