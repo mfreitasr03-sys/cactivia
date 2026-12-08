@@ -169,6 +169,17 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
       reason: 'manual',
       source: 'x',
     }),
+  // Etapa 2.7c-3, M1. Intenção de expurgo: a web grava; a cadeia fonte → job →
+  // intenção nasce na mesma instrução, então a recusa vem da RLS (como no
+  // atestado). A web não tem UPDATE nem DELETE na tabela.
+  file_purge_intents: (org, actor) =>
+    sql`with ds as (insert into app.data_sources (organization_id, type, name, created_by)
+                    values (${org}, 'csv', ${randomUUID()}, ${actor}) returning id),
+             j as (insert into app.import_jobs (organization_id, data_source_id, kind, created_by)
+                   select ${org}, id, 'contacts', ${actor} from ds returning id)
+        insert into app.file_purge_intents
+          (organization_id, import_job_id, source, staging_rows_matched, files_present)
+        select ${org}, id, 'erasure', 1, 1 from j`,
 };
 const orgColumn = (table: string) => (table === 'organizations' ? 'id' : 'organization_id');
 
@@ -198,7 +209,25 @@ beforeAll(async () => {
     { userId: userB },
   );
   // Etapa 2: cada tabela populada pelo papel que pode gravá-la.
-  await seedPolicy(app, worker, await seedCanonical(app, worker, orgB, userB));
+  const seedB = await seedCanonical(app, worker, orgB, userB);
+  await seedPolicy(app, worker, seedB);
+  // Etapa 2.7c-3, M1: uma intenção de B para o controle da matriz.
+  await withTenant(
+    app,
+    orgB,
+    async (tx) => {
+      await tx.execute(
+        insert('file_purge_intents', {
+          organization_id: orgB,
+          import_job_id: seedB.job,
+          source: 'erasure',
+          staging_rows_matched: 1,
+          files_present: 1,
+        }),
+      );
+    },
+    { userId: userB },
+  );
 });
 
 afterAll(async () => {
