@@ -33,6 +33,8 @@ jobs:
       DATABASE_URL_MIGRATOR: postgresql://retorna_migrator:ci-migrator-pass@127.0.0.1:54322/postgres
       DATABASE_URL_APP: postgresql://retorna_app:ci-app-password@127.0.0.1:54322/postgres
       DATABASE_URL_WORKER: postgresql://retorna_worker:ci-worker-pass@127.0.0.1:54322/postgres
+      RETORNA_MONITOR_PASSWORD: ci-worker-pass
+      DATABASE_URL_MONITOR: postgresql://retorna_monitor:ci-worker-pass@127.0.0.1:54322/postgres
       # Web (servidor) para o teste de ponta a ponta.
       APP_BASE_URL: http://127.0.0.1:3000
       E2E_BASE_URL: http://127.0.0.1:3000
