@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { QUEUES } from '@retorna/config';
-import { withTenant, type Database } from '@retorna/db';
+import { withTenant, type Database, type DbOrTx } from '@retorna/db';
 import { recordPendingPurgeAudits } from './purge';
 
 // Uso aprovado de withTenant: contexto de SISTEMA do worker/CLI — não há
@@ -102,7 +102,7 @@ function logJson(event: string, fields: Record<string, unknown>): void {
  * depende de GUC por desenho (T-B1-2-T1/T5). Retorna só agregados, na ordem
  * da `pending` mais antiga.
  */
-export async function listPendingPurgeOrgs(db: Database): Promise<PendingPurgeOrg[]> {
+export async function listPendingPurgeOrgs(db: DbOrTx): Promise<PendingPurgeOrg[]> {
   const { rows } = await db.execute<{
     organizationId: string;
     oldestPendingAt: string;
@@ -471,9 +471,7 @@ export async function reconcilePendingPurgeRegistry(
 // ---------------------------------------------------------------------------
 
 /** M2 — profundidade da fila de sweep, por estado (`pgboss.job`). */
-export async function getSweepQueueStats(
-  db: Database,
-): Promise<{ state: string; count: number }[]> {
+export async function getSweepQueueStats(db: DbOrTx): Promise<{ state: string; count: number }[]> {
   const { rows } = await db.execute<{ state: string; count: number }>(sql`
     select state, count(*)::int as count from pgboss.job
      where name = ${QUEUES.sweep.name} group by state order by state`);
@@ -482,7 +480,7 @@ export async function getSweepQueueStats(
 
 /** M3 — jobs de sweep em `failed` (visíveis; o próximo tique cria job novo). */
 export async function listFailedSweepJobs(
-  db: Database,
+  db: DbOrTx,
   options: { limit?: number } = {},
 ): Promise<{ id: string; createdOn: string; output: unknown }[]> {
   const { rows } = await db.execute<{
@@ -501,18 +499,84 @@ export async function listFailedSweepJobs(
  * instância viva (`stopped_on IS NULL`) com o `application_name` dado.
  * Limiar de obsolescência a corrigir contra o comportamento real da 12.41.0
  * (fechamento D-6 Apêndice B, G21) — a consulta devolve o fato, não o juízo.
+ *
+ * `heartbeatSeconds` é o `heartbeat_seconds` lido da linha da instância de
+ * batimento mais recente (Adendo de Precisão, ponto 1): é ele que define o
+ * intervalo esperado entre batimentos (D-1: limiar de M5 = 3× esse valor,
+ * passado como argumento ao executor, nunca fixado aqui).
  */
 export async function getSweepWorkerHeartbeat(
-  db: Database,
+  db: DbOrTx,
   applicationName = 'retorna-worker',
-): Promise<{ lastHeartbeat: string | null; instanceCount: number }> {
+): Promise<{
+  lastHeartbeat: string | null;
+  instanceCount: number;
+  heartbeatSeconds: number | null;
+}> {
   const { rows } = await db.execute<{
     lastHeartbeat: string | null;
     instanceCount: number;
+    heartbeatSeconds: number | null;
   }>(sql`
     select max(heartbeat_on) as "lastHeartbeat",
-           count(*)::int as "instanceCount"
+           count(*)::int as "instanceCount",
+           (select heartbeat_seconds from pgboss.instance
+             where application_name = ${applicationName} and stopped_on is null
+             order by heartbeat_on desc nulls last limit 1) as "heartbeatSeconds"
       from pgboss.instance
      where application_name = ${applicationName} and stopped_on is null`);
-  return rows[0] ?? { lastHeartbeat: null, instanceCount: 0 };
+  return rows[0] ?? { lastHeartbeat: null, instanceCount: 0, heartbeatSeconds: null };
+}
+
+/**
+ * M4 — último tique bem-sucedido do varredor + existência do schedule
+ * (G-21/G-22). O tique vazio também completa, então `max(completed_on)`
+ * distingue "varredor parado" de "nada para fazer". O filtro é SEMPRE pelo
+ * nome da fila (`retorna-file-purge-sweep`): nunca mascarado por jobs de
+ * outras filas.
+ */
+export async function getLastSweepSuccess(
+  db: DbOrTx,
+): Promise<{ lastCompletedOn: string | null; scheduleExists: boolean }> {
+  const { rows } = await db.execute<{
+    lastCompletedOn: string | null;
+    scheduleExists: boolean;
+  }>(sql`
+    select (select max(completed_on) from pgboss.job
+             where name = ${QUEUES.sweep.name} and state = 'completed') as "lastCompletedOn",
+           exists(select 1 from pgboss.schedule
+                   where name = ${QUEUES.sweep.name}) as "scheduleExists"`);
+  return rows[0] ?? { lastCompletedOn: null, scheduleExists: false };
+}
+
+/**
+ * M6 — warnings `clock_skew` persistidos pelo timekeeper do pg-boss na
+ * janela (minutos). Retorna todas as linhas da janela, da mais recente
+ * para a mais antiga; a coluna `message` NÃO é lida (fora dos grants do
+ * monitor).
+ */
+export async function getRecentClockSkewWarnings(
+  db: DbOrTx,
+  windowMinutes: number,
+): Promise<{ type: string; createdOn: string; data: unknown }[]> {
+  const { rows } = await db.execute<{ type: string; createdOn: string; data: unknown }>(sql`
+    select type, created_on as "createdOn", data from pgboss.warning
+     where type = 'clock_skew'
+       and created_on > now() - make_interval(mins => ${windowMinutes})
+     order by created_on desc`);
+  return rows;
+}
+
+/**
+ * M2 (complemento) — `created_on` mais antigo entre os jobs da fila do
+ * sweep em estado `created`/`active` (ou null quando não há nenhum).
+ * `getSweepQueueStats` devolve só contagens por estado — insuficiente para
+ * o limiar D-1 ("job created/active sem completed por > 1 intervalo"):
+ * o limiar precisa da idade do job travado mais antigo.
+ */
+export async function getOldestStuckSweepJob(db: DbOrTx): Promise<string | null> {
+  const { rows } = await db.execute<{ oldestCreatedOn: string | null }>(sql`
+    select min(created_on) as "oldestCreatedOn" from pgboss.job
+     where name = ${QUEUES.sweep.name} and state in ('created', 'active')`);
+  return rows[0]?.oldestCreatedOn ?? null;
 }

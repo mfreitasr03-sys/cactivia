@@ -82,6 +82,7 @@ Ainda não provisionados (dependem de PD-07 e PD-09). Quando forem:
 | Migrações | Etapa do pipeline de deploy com `DATABASE_URL_MIGRATOR`, antes do código novo (*expand/contract*) |
 | Web | Vercel, com `APP_ENV` e `DATABASE_URL_APP` como variáveis do projeto |
 | Worker | Container (PD-07) com `APP_ENV` e `DATABASE_URL_WORKER` |
+| Monitor | Render Cron (G-21/G-22, a cada 5 min) com `APP_ENV` e `DATABASE_URL_MONITOR` |
 | Conexão do worker | Conexão direta ou *session pooler* (pg-boss mantém sessões longas); não usar *transaction pooler* |
 | API de dados do Supabase | Não expor os schemas `app`, `ops` e `pgboss` (manter só os padrões) |
 | Segredos | Somente nos gerenciadores de cada plataforma; nunca em `.env` versionado |

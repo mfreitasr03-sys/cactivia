@@ -1080,8 +1080,10 @@ describe('B1 — monitoramento (§11.8)', () => {
     const failed = await listFailedSweepJobs(workerDb, { limit: 10 });
     expect(failed.some((j) => j.id === failedId)).toBe(true);
     // M5 — sem instância viva do worker neste processo, heartbeat nulo.
+    // `heartbeatSeconds` é null junto (G-21/G-22: M5 estendido para ler o
+    // `heartbeat_seconds` da linha — Adendo de Precisão, ponto 1).
     const hb = await getSweepWorkerHeartbeat(workerDb, 'retorna-worker-inexistente');
-    expect(hb).toEqual({ lastHeartbeat: null, instanceCount: 0 });
+    expect(hb).toEqual({ lastHeartbeat: null, instanceCount: 0, heartbeatSeconds: null });
   });
 
   it('reconciliação do registro (§5.6.3-C): CLI do migrador com GUC por org restaura linha perdida', async () => {

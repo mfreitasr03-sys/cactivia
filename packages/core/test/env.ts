@@ -7,4 +7,5 @@ function required(name: string): string {
 export const urls = {
   migrator: required('DATABASE_URL_MIGRATOR'),
   app: required('DATABASE_URL_APP'),
+  monitor: required('DATABASE_URL_MONITOR'),
 };

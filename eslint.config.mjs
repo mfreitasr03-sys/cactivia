@@ -17,6 +17,7 @@ export const WITH_TENANT_ALLOWED = [
   'packages/core/src/imports/file-purge-sweep.ts', // PR B1/X1: varredor (worker) e manual (CLI) rodam em contexto de sistema por organização (ator system), sem usuário — a organização vem da descoberta (registro) ou de --org explícito, e F1 revalida sob RLS forçada
   'packages/core/test/file-purge-sweep.int.test.ts', // PR B1/X1: testes do varredor — semeadura de sistema (sem requisição de usuário); a org vem do contexto de teste e F1 revalida sob RLS forçada
   'packages/core/test/purge-imports-cli.int.test.ts', // PR B1/X1: testes do CLI manual — semeadura de sistema (sem requisição de usuário); a org vem do contexto de teste
+  'packages/core/test/monitor-check.int.test.ts', // G-21/G-22: testes do executor de monitoramento — semeadura de sistema (sem requisição de usuário); a org vem do contexto de teste e o executor roda como o papel de sistema retorna_monitor
   'packages/core/scripts/bench-file-purge-sweep.ts', // PR B1/X1: benchmark BM-1 — semeadura de sistema por org com GUC explícito (sem requisição de usuário), como bench-erasure.ts
   'packages/core/src/policy/suppression.ts', // PR 2.7a: fluxos de sistema de supressão/revogação (ator system, papel worker) operam por organização sem usuário; os fluxos de usuário do mesmo arquivo usam withMember
   'packages/core/src/policy/eligibility.ts', // PR 2.7b: a variante de sistema do motor de elegibilidade avalia por organização sem usuário (worker/send gate futuro); a variante de usuário usa withMember

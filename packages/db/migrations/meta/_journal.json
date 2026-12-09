@@ -169,6 +169,13 @@
       "when": 1796725297165,
       "tag": "0023_etapa2_pending_purge_orgs",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796775275389,
+      "tag": "0024_etapa2_monitor_g21_g22",
+      "breakpoints": true
     }
   ]
 }

@@ -464,6 +464,12 @@ validados para produção.
 - **G-22 (canal de alerta)**: única lacuna que impede declarar o
   monitoramento "pronto". G-08, G-12–G-18, G-21, G-23, G-24, PD-07/PD-09
   e V2 não são resolvidos por B1/X1.
+- **Executor G-21/G-22 implementado (Etapa 2.7c-3, PR em andamento)**:
+  migration 0024 (`ops.monitor_check_runs`, papel `retorna_monitor`) +
+  `packages/core/scripts/monitor-check.ts` +
+  `packages/core/src/imports/monitor.ts` (M1–M7, veredito, `alert_due`,
+  heartbeat). G-21/G-22 seguem ABERTOS: só se consideram atendidos após
+  o drill B-9 em staging.
 - **D-B1-3–D-B1-9**: seguidas como recomendação da especificação e ainda
   pendentes de decisão do CTO (ver Decisões B1/X1 acima).
 - **L18 (clock skew)**: não testável localmente sem alterar o relógio do

@@ -15,6 +15,7 @@ const env = loadEnv(
     RETORNA_MIGRATOR_PASSWORD: z.string().min(12),
     RETORNA_APP_PASSWORD: z.string().min(12),
     RETORNA_WORKER_PASSWORD: z.string().min(12),
+    RETORNA_MONITOR_PASSWORD: z.string().min(12),
   }),
 );
 
@@ -25,6 +26,7 @@ const roles: [string, string][] = [
   [ROLES.migrator, env.RETORNA_MIGRATOR_PASSWORD],
   [ROLES.app, env.RETORNA_APP_PASSWORD],
   [ROLES.worker, env.RETORNA_WORKER_PASSWORD],
+  [ROLES.monitor, env.RETORNA_MONITOR_PASSWORD],
 ];
 
 try {

@@ -56,6 +56,25 @@ export async function runMigrations(connectionString: string): Promise<void> {
       alter default privileges in schema ${s} grant usage, select on sequences to ${worker}, ${app};
       alter default privileges in schema ${s} grant execute on functions to ${worker}, ${app};
     `);
+
+    // G-21/G-22 (migration 0024): grants do papel de monitor sobre o schema
+    // do pg-boss — SELECT por coluna (Adendo de Precisão, ponto 1). Vivem
+    // aqui, e não na 0024, porque o schema `pgboss` só existe depois do
+    // `boss.start()` acima; um GRANT na migration falharia em banco novo
+    // com `schema "pgboss" does not exist` (verificado em 2026-12-08).
+    // Reaplicados a cada `db:migrate` (GRANT é idempotente). Sem ALTER
+    // DEFAULT PRIVILEGES: tabelas futuras do `pgboss` nascem sem acesso ao
+    // monitor (fail-closed). Explicitamente NÃO concedidos: `job.data`,
+    // `schedule.data/options`, `instance.workers/metrics/config/host/pid`,
+    // `warning.message`.
+    const monitor = `"${ROLES.monitor}"`;
+    await db.$client.query(`
+      grant usage on schema ${s} to ${monitor};
+      grant select (name, state, id, created_on, completed_on, output) on ${s}.job to ${monitor};
+      grant select (application_name, heartbeat_on, heartbeat_seconds, stopped_on) on ${s}.instance to ${monitor};
+      grant select (name, cron, sent_on, last_job_id) on ${s}.schedule to ${monitor};
+      grant select (type, created_on, data) on ${s}.warning to ${monitor};
+    `);
   } finally {
     await db.$client.end();
   }

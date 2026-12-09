@@ -77,10 +77,16 @@ export const workerEnvSchema = base.extend({
   SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1),
 });
 export const migratorEnvSchema = base.extend({ DATABASE_URL_MIGRATOR: postgresUrl });
+export const monitorEnvSchema = base.extend({
+  DATABASE_URL_MONITOR: postgresUrl,
+  /** URL do heartbeat do UptimeRobot; sem ela, o executor não pinga. */
+  UPTIMEROBOT_HEARTBEAT_URL: httpUrl.optional(),
+});
 
 export type AppEnv = z.infer<typeof appEnvSchema>;
 export type WorkerEnv = z.infer<typeof workerEnvSchema>;
 export type MigratorEnv = z.infer<typeof migratorEnvSchema>;
+export type MonitorEnv = z.infer<typeof monitorEnvSchema>;
 
 export class EnvValidationError extends Error {
   constructor(public readonly issues: string[]) {
