@@ -53,8 +53,8 @@ jobs:
       DATABASE_URL_MIGRATOR: postgres://retorna_migrator:ci-migrator-pass@localhost:5432/postgres
       DATABASE_URL_APP: postgres://retorna_app:ci-app-password@localhost:5432/postgres
       DATABASE_URL_WORKER: postgres://retorna_worker:ci-worker-pass@localhost:5432/postgres
-            RETORNA_MONITOR_PASSWORD: ci-worker-pass
-            DATABASE_URL_MONITOR: postgres://retorna_monitor:ci-worker-pass@localhost:5432/postgres
+      RETORNA_MONITOR_PASSWORD: ci-worker-pass
+      DATABASE_URL_MONITOR: postgres://retorna_monitor:ci-worker-pass@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
