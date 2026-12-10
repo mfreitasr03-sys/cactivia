@@ -2050,6 +2050,36 @@ describe('Etapa 2.7c-3b — W1/S1: intenções de expurgo + tentativa síncrona'
     if (out.status !== 'erased') throw new Error('unreachable');
     expect(out.filePurge).toBe('not_applicable');
     expect(await intentsFor(ctx.organizationId, contactId)).toHaveLength(0);
+
+    // Isolamento entre arquivos (PR #27, G-21/G-22): a exclusão acima deixa
+    // um evento `contact.erased` numa org SEM job. Esse evento é resíduo
+    // entre arquivos: o `coverDanglingErasedEvents` do monitor só consegue
+    // cobri-lo se a org tiver um job (o `join lateral` busca o job mais
+    // recente para criar a intenção), e sem cobertura a M7 entra em
+    // `breach` quando o monitor roda depois deste arquivo.
+    //
+    // Por que um job vazio, e não apagar o evento ou criar a intenção
+    // direto: o evento NÃO pode ser apagado (`app.audit_log` é append-only
+    // — FORCE RLS, só policies de SELECT/INSERT, e o migrador não tem
+    // BYPASSRLS); e a intenção exige um `import_job_id` real (NOT NULL +
+    // FK composta para `app.import_jobs`). Qualquer intenção criada aqui
+    // seria apagada pelo TRUNCATE do setup antes do monitor rodar — só o
+    // job sobrevive, porque nada o trunca.
+    //
+    // O job é criado DEPOIS das asserções acima, então não altera nada do
+    // que a F3 afirma (nenhuma intenção, agregado `not_applicable`): ele
+    // não tem nenhuma linha/arquivo do contato, e `preReadPurgeJobs` só
+    // cria intenção para job com staging casado. Não é staging — o contato
+    // continua sem nenhuma linha ou arquivo em qualquer job.
+    await withMember(webDb, ctx, async (tx) => {
+      const src = await tx.execute<{ id: string }>(sql`
+        insert into app.data_sources (organization_id, type, name, created_by)
+        values (${ctx.organizationId}, 'csv', ${`Fonte ${randomUUID().slice(0, 8)}`}, ${ctx.userId})
+        returning id`);
+      await tx.execute(sql`
+        insert into app.import_jobs (organization_id, data_source_id, kind, status, created_by)
+        values (${ctx.organizationId}, ${src.rows[0]!.id}, 'contacts', 'uploading', ${ctx.userId})`);
+    });
   });
 
   it('F4: orçamento S1 zerado ⇒ nenhuma tentativa; intenção fica pending e agregado é pending', async () => {
