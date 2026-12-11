@@ -5,6 +5,7 @@ export {
   withMember,
   withTenant,
   withUser,
+  type DbOrTx,
   type MemberContext,
   type Tx,
 } from './tenant';

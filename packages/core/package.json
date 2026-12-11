@@ -18,6 +18,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "purge:imports": "tsx scripts/purge-imports.ts",
     "reconcile:pending-purge-orgs": "tsx scripts/reconcile-pending-purge-orgs.ts",
+    "monitor:check": "tsx scripts/monitor-check.ts",
     "bench:erasure": "tsx scripts/bench-erasure.ts",
     "bench:file-purge-sweep": "tsx scripts/bench-file-purge-sweep.ts"
   },

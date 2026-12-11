@@ -8,4 +8,5 @@ export const urls = {
   migrator: required('DATABASE_URL_MIGRATOR'),
   app: required('DATABASE_URL_APP'),
   worker: required('DATABASE_URL_WORKER'),
+  monitor: required('DATABASE_URL_MONITOR'),
 };

@@ -79,6 +79,38 @@ export const pendingPurgeOrgs = opsSchema.table(
   (t) => [check('pending_purge_orgs_pending_jobs', sql`${t.pendingJobs} >= 0`)],
 );
 
+/**
+ * Linha de estado de cada execução do monitor (Etapa 2.7c-3, G-21/G-22 —
+ * D-3, alternativa A; fechamento de precisão §1.2A/§1.3). Uma linha por
+ * execução: veredito global + vereditos por check (jsonb) + decisão de
+ * alerta (`alert_due`: registra a DECISÃO de sinalizar breach — transição
+ * ok→breach ou lembrete de 60 min — não a emissão do sinal, nem o
+ * processamento da notificação, nem a entrega do e-mail) + resultado do
+ * ping de heartbeat (`heartbeat_pinged`: NULL = resultado não registrado;
+ * true = ping confirmado enviado; false = ping tentado e falho).
+ * Vive em `ops` (não em `app`) para não tocar o guarda global de RLS:
+ * RLS ENABLE sem FORCE + policy como defesa em profundidade; o único
+ * write do papel `retorna_monitor` é aqui (SELECT/INSERT/DELETE +
+ * UPDATE só de `heartbeat_pinged`). Retenção 90 dias (D-3); a purga é
+ * feita pelo próprio executor (DELETE das linhas com mais de 90 dias).
+ */
+export const monitorCheckRuns = opsSchema.table(
+  'monitor_check_runs',
+  {
+    runId: uuid('run_id').primaryKey().defaultRandom(),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull(),
+    verdict: text('verdict').notNull(),
+    checks: jsonb('checks').notNull(),
+    heartbeatPinged: boolean('heartbeat_pinged'),
+    alertDue: boolean('alert_due').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('monitor_check_runs_verdict', sql`${t.verdict} in ('ok', 'breach', 'error')`),
+    index('monitor_check_runs_checked_at_idx').on(t.checkedAt.desc()),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // Tenancy e auditoria (Etapa 1). RLS, políticas e grants: migração 0004.
 // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { withTenant, type Database } from '@retorna/db';
+import { withTenant, type Database, type DbOrTx } from '@retorna/db';
 import { recordAudit } from '../audit';
 
 /**
@@ -177,7 +177,7 @@ function erasurePurgedMetadata(input: {
  * e o INSERT, ou bug). Instrumento de monitoramento do reconciliador.
  */
 export async function findErasedContactsWithoutIntent(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
 ): Promise<{ contactId: string; erasedAt: string; requestRef: string | null }[]> {
   return withTenant(db, organizationId, async (tx) =>

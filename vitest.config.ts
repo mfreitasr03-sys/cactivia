@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import { DeterministicSequencer } from './vitest.sequencer.ts';
 
 export default defineConfig({
   test: {
@@ -21,6 +22,10 @@ export default defineConfig({
           fileParallelism: false,
           testTimeout: 60_000,
           hookTimeout: 60_000,
+          // G-21/G-22 (PR #27): ordem determinística dos arquivos — ver
+          // vitest.sequencer.ts. Sem ela, local e CI rodavam ordens
+          // diferentes e a M7 decidia o veredito pela ordem.
+          sequence: { sequencer: DeterministicSequencer },
           // R2-MÉDIO-1: limpa as tabelas do mecanismo de expurgo antes de
           // cada arquivo — sem reset, as intenções `pending` acumulam entre
           // execuções e famintam as intenções novas (teto de 100/tique).

@@ -4,6 +4,13 @@ import type { MemberRole } from './schema';
 
 export type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 
+/**
+ * Banco ou transação aninhável (G-21/G-22): as leituras do monitor rodam
+ * dentro da transação externa do executor e aninham como savepoint — o
+ * `SET LOCAL` de `withTenant` sobrevive ao `RELEASE` (fechamento S1/S2).
+ */
+export type DbOrTx = Database | Tx;
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class TenantContextError extends Error {
@@ -44,7 +51,7 @@ async function setContext(tx: Tx, key: 'organization_id' | 'user_id', value: str
  * `options.userId` só é necessário na criação de organização (antes de existir membership).
  */
 export async function withTenant<T>(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
   fn: (tx: Tx) => Promise<T>,
   options: { userId?: string } = {},

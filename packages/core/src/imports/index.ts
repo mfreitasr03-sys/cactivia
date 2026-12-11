@@ -20,6 +20,9 @@ export {
 } from './purge';
 export {
   FILE_PURGE_SWEEP_LIMITS,
+  getLastSweepSuccess,
+  getOldestStuckSweepJob,
+  getRecentClockSkewWarnings,
   getSweepQueueStats,
   getSweepWorkerHeartbeat,
   listFailedSweepJobs,
@@ -34,6 +37,15 @@ export {
   type PurgedJobCounts,
   type SweepPendingPurgesResult,
 } from './file-purge-sweep';
+export {
+  runMonitorCheck,
+  type MonitorCheckOutcome,
+  type MonitorCheckStatus,
+  type MonitorChecks,
+  type MonitorEvent,
+  type MonitorVerdict,
+  type RunMonitorCheckOptions,
+} from './monitor';
 export {
   appendPart,
   cancelImport,
