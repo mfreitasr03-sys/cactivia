@@ -10,7 +10,7 @@ A CactivIA analisa históricos de CRM, identifica clientes e leads inativos, rec
 
 ## Status
 
-🟡 **Etapa 0 — fundação técnica.** Arquitetura aprovada; monorepo, banco com papéis separados e RLS, worker com fila e CI. Ainda sem funcionalidades de produto. Ver [roadmap](docs/development/roadmap.md).
+🟡 **Etapa 2.7c — em andamento.** Fundação técnica concluída (monorepo, banco com papéis separados e RLS, worker com fila e CI); importação de base, Context Engine, elegibilidade e lista priorizada em desenvolvimento, com monitoramento (PRs #24–#27). Ver [roadmap](docs/development/roadmap.md).
 
 ## Como funciona (visão curta)
 
