@@ -213,14 +213,23 @@ describe('somente inserção em timeline_events e field_observations', () => {
     }
   });
 
-  it('as políticas também são só de SELECT e INSERT (segunda barreira)', async () => {
-    const { rows: r } = await migrator.query<{ tablename: string; cmd: string }>(
-      `select tablename, cmd from pg_policies where schemaname = 'app'
+  it('políticas: SELECT/INSERT + DELETE estreito só do migrator (2.7c-5)', async () => {
+    const { rows: r } = await migrator.query<{
+      tablename: string;
+      cmd: string;
+      roles: string;
+    }>(
+      `select tablename, cmd, roles from pg_policies where schemaname = 'app'
        and tablename = any($1) order by 1, 2`,
       [APPEND_ONLY],
     );
     for (const t of APPEND_ONLY) {
-      expect(r.filter((p) => p.tablename === t).map((p) => p.cmd)).toEqual(['INSERT', 'SELECT']);
+      const policies = r.filter((p) => p.tablename === t);
+      expect(policies.map((p) => p.cmd)).toEqual(['DELETE', 'INSERT', 'SELECT']);
+      // A única policy de DELETE é a da fase records da exclusão
+      // assíncrona: TO retorna_migrator (dono das funções controladas).
+      // Web/worker seguem sem DELETE (grant e policy).
+      expect(policies.find((p) => p.cmd === 'DELETE')!.roles).toEqual('{retorna_migrator}');
     }
   });
 });

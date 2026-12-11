@@ -62,6 +62,23 @@ export {
   type ErasureReasonCode,
 } from './erasure';
 export {
+  ERASURE_ASYNC_LIMITS,
+  ERASURE_ASYNC_PHASES,
+  listErasureRequests,
+  listPendingErasureOrgs,
+  processErasureRequest,
+  requeueFailedErasureRequest,
+  runErasureAsyncTick,
+  type ErasureAsyncLimits,
+  type ErasureAsyncPhase,
+  type ErasureAsyncTickResult,
+  type ErasureRequestSummary,
+  type PendingErasureOrg,
+  type ProcessErasureRequestOptions,
+  type ProcessErasureRequestOutcome,
+  type ProcessErasureRequestResult,
+} from './erasure-async';
+export {
   buildErasureCanonical,
   loadErasureSigner,
   privateKeyFromSeed,

@@ -5,13 +5,17 @@
  * obrigatórios, sem defaults — falta → falha fechada ANTES de conectar):
  *   pnpm --filter @retorna/core monitor:check -- \
  *     --max-pending-age-minutes 30 --max-no-success-minutes 15 \
- *     --max-heartbeat-age-seconds 90 --skew-window-minutes 60 [--dry-run]
+ *     --max-heartbeat-age-seconds 90 --skew-window-minutes 60 \
+ *     --max-erasure-request-age-minutes 30 [--dry-run]
  *
  * Limiares (D-1): M1 idade > `--max-pending-age-minutes`; M2 job travado
  * e M4 sem sucesso > `--max-no-success-minutes` (os dois são "> 1
  * intervalo" em D-1, por isso compartilham o valor); M3 qualquer failed;
  * M5 heartbeat mais velho que `--max-heartbeat-age-seconds`; M6 qualquer
- * warning `clock_skew` na janela; M7 qualquer ocorrência.
+ * warning `clock_skew` na janela; M7 qualquer ocorrência; M8 solicitação
+ * de exclusão assíncrona ativa mais velha que
+ * `--max-erasure-request-age-minutes` (2.7c-5, D-7: 2× o intervalo do
+ * executor).
  *
  * Exit: 0 ok (ou execução ignorada por sobreposição); 2 breach com
  * `alert_due`; 1 erro operacional (sem ping). A orquestração, o veredito
@@ -36,6 +40,7 @@ interface Args {
   maxNoSuccessMinutes: number;
   maxHeartbeatAgeSeconds: number;
   skewWindowMinutes: number;
+  maxErasureRequestAgeMinutes: number;
   dryRun: boolean;
 }
 
@@ -51,6 +56,7 @@ function parseArgs(argv: string[]): Args {
   let maxNoSuccessMinutes: number | undefined;
   let maxHeartbeatAgeSeconds: number | undefined;
   let skewWindowMinutes: number | undefined;
+  let maxErasureRequestAgeMinutes: number | undefined;
   let dryRun = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -62,11 +68,14 @@ function parseArgs(argv: string[]): Args {
     else if (arg === '--max-heartbeat-age-seconds')
       maxHeartbeatAgeSeconds = parsePositiveInt(argv[++i], arg);
     else if (arg === '--skew-window-minutes') skewWindowMinutes = parsePositiveInt(argv[++i], arg);
+    else if (arg === '--max-erasure-request-age-minutes')
+      maxErasureRequestAgeMinutes = parsePositiveInt(argv[++i], arg);
     else if (arg === '--dry-run') dryRun = true;
     else if (arg === '--help' || arg === '-h') {
       console.info(
         'uso: monitor-check --max-pending-age-minutes <n> --max-no-success-minutes <n> ' +
-          '--max-heartbeat-age-seconds <n> --skew-window-minutes <n> [--dry-run]',
+          '--max-heartbeat-age-seconds <n> --skew-window-minutes <n> ' +
+          '--max-erasure-request-age-minutes <n> [--dry-run]',
       );
       process.exit(0);
     } else {
@@ -77,11 +86,14 @@ function parseArgs(argv: string[]): Args {
   if (maxNoSuccessMinutes === undefined) fail('--max-no-success-minutes é obrigatório');
   if (maxHeartbeatAgeSeconds === undefined) fail('--max-heartbeat-age-seconds é obrigatório');
   if (skewWindowMinutes === undefined) fail('--skew-window-minutes é obrigatório');
+  if (maxErasureRequestAgeMinutes === undefined)
+    fail('--max-erasure-request-age-minutes é obrigatório');
   return {
     maxPendingAgeMinutes,
     maxNoSuccessMinutes,
     maxHeartbeatAgeSeconds,
     skewWindowMinutes,
+    maxErasureRequestAgeMinutes,
     dryRun,
   };
 }
@@ -101,6 +113,7 @@ async function main(): Promise<void> {
       maxNoSuccessMinutes: args.maxNoSuccessMinutes,
       maxHeartbeatAgeSeconds: args.maxHeartbeatAgeSeconds,
       skewWindowMinutes: args.skewWindowMinutes,
+      maxErasureRequestAgeMinutes: args.maxErasureRequestAgeMinutes,
       dryRun: args.dryRun,
       heartbeatUrl: env.UPTIMEROBOT_HEARTBEAT_URL,
       appEnv: env.APP_ENV,

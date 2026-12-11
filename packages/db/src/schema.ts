@@ -80,6 +80,28 @@ export const pendingPurgeOrgs = opsSchema.table(
 );
 
 /**
+ * Registro derivado de organizações com solicitações de exclusão assíncrona
+ * pendentes/em processamento (Etapa 2.7c-5, D-3 — mesmo padrão D-B1-2 da
+ * 0023). Só ids, timestamps e contagens — nenhuma PII. É a única fonte que
+ * o executor lê sem contexto de tenant (via
+ * `app.list_pending_erasure_orgs()`); as solicitações continuam sob RLS +
+ * FORCE em `app`, lidas por org com GUC. A manutenção é por recompute
+ * (`app.refresh_pending_erasure_org()`), na mesma transação que cria ou
+ * resolve a solicitação. RLS ENABLE sem FORCE + policy como defesa em
+ * profundidade; nenhum DML direto a app/worker.
+ */
+export const pendingErasureOrgs = opsSchema.table(
+  'pending_erasure_orgs',
+  {
+    organizationId: uuid('organization_id').primaryKey(),
+    oldestPendingAt: timestamp('oldest_pending_at', { withTimezone: true }).notNull(),
+    pendingRequests: integer('pending_requests').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check('pending_erasure_orgs_pending_requests', sql`${t.pendingRequests} >= 0`)],
+);
+
+/**
  * Linha de estado de cada execução do monitor (Etapa 2.7c-3, G-21/G-22 —
  * D-3, alternativa A; fechamento de precisão §1.2A/§1.3). Uma linha por
  * execução: veredito global + vereditos por check (jsonb) + decisão de
@@ -442,6 +464,81 @@ export const filePurgeIntents = appSchema.table(
       sql`${t.completedRowsDeleted} is null or ${t.completedRowsDeleted} >= 0`,
     ),
     check('file_purge_intents_attempts', sql`${t.attempts} >= 0`),
+  ],
+);
+
+/**
+ * Solicitação durável de exclusão assíncrona (Etapa 2.7c-5, D-1–D-9).
+ * Criada por `eraseContact` (papel app) na mesma chamada em que o caminho
+ * síncrono devolve `erasure_requires_async`; é a autorização que o executor
+ * (worker) executa em fases via funções controladas (D-5 opção (c): sem
+ * assinatura — solicitação durável + função controlada + grants mínimos).
+ *
+ * `contact_id` SEM FK de propósito (§2.2.2 da especificação): a FK seria
+ * destruída pela própria conclusão (o DELETE do contato apagaria o
+ * registro da operação) ou perderia a chave da operação (SET NULL). A
+ * integridade é do protocolo: a conclusão só transita a solicitação que ela
+ * mesma executou.
+ *
+ * `identities` guarda o snapshot de identidades + tuplas HMAC do pedido
+ * (§2.1: contagens, identidades e jobs): as fases derivam predicados e
+ * blocks dele sem depender dos canais (apagados na fase `records`) e sem a
+ * chave HMAC no banco. É limpo (`'{}'`) na transação de fechamento — a
+ * solicitação concluída não retém PII do titular. `purge_jobs` guarda, por
+ * job, as contagens da descoberta (a lista `purge_job_ids` é a forma
+ * indexável/legível da mesma informação) para a criação das intenções no
+ * fechamento, quando o staging já foi apagado.
+ */
+export const erasureRequests = appSchema.table(
+  'erasure_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    contactId: uuid('contact_id').notNull(),
+    requestedBy: uuid('requested_by').notNull(),
+    reasonCode: text('reason_code').notNull(),
+    requestRef: text('request_ref'),
+    counts: jsonb('counts').notNull(),
+    purgeJobIds: uuid('purge_job_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
+    purgeJobs: jsonb('purge_jobs').notNull().default([]),
+    identities: jsonb('identities').notNull().default({}),
+    deletedCounts: jsonb('deleted_counts').notNull().default({}),
+    suppressionsEnsured: integer('suppressions_ensured').notNull().default(0),
+    status: text('status').notNull().default('pending'),
+    phase: text('phase').notNull().default('suppressions'),
+    closingRounds: integer('closing_rounds').notNull().default(0),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    index('erasure_requests_org_status_created_idx').on(t.organizationId, t.status, t.createdAt),
+    uniqueIndex('erasure_requests_org_contact_active_idx')
+      .on(t.organizationId, t.contactId)
+      .where(sql`${t.status} in ('pending', 'processing')`),
+    check(
+      'erasure_requests_reason_code',
+      sql`${t.reasonCode} in ('titular_request', 'legal_order', 'internal_review')`,
+    ),
+    check(
+      'erasure_requests_request_ref',
+      sql`${t.requestRef} is null or ${t.requestRef} ~ '^[A-Za-z0-9._:-]{1,100}$'`,
+    ),
+    check(
+      'erasure_requests_status',
+      sql`${t.status} in ('pending', 'processing', 'completed', 'failed')`,
+    ),
+    check(
+      'erasure_requests_phase',
+      sql`${t.phase} in ('suppressions', 'staging', 'deals', 'records', 'closing', 'finalize')`,
+    ),
+    check('erasure_requests_suppressions_ensured', sql`${t.suppressionsEnsured} >= 0`),
+    check('erasure_requests_closing_rounds', sql`${t.closingRounds} >= 0`),
+    check('erasure_requests_attempts', sql`${t.attempts} >= 0`),
   ],
 );
 

@@ -3,12 +3,20 @@ import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
 import type { SuppressionKeyring } from '@retorna/core/config';
 import { createDatabase } from '@retorna/db';
 import { exampleHandler } from './jobs/example';
+import { erasureAsyncHandler } from './jobs/erasure-async';
 import { filePurgeSweepHandler } from './jobs/file-purge-sweep';
 import { importHandler } from './jobs/import';
 
 /** Expressão cron do varredor B1 (G-20: a cada 15 min, UTC, `missed: 'once'`). */
 export const FILE_PURGE_SWEEP_CRON = '*/15 * * * *';
 export const FILE_PURGE_SWEEP_SCHEDULE_OPTIONS = {
+  tz: 'UTC',
+  missed: 'once',
+} as const;
+
+/** Expressão cron do executor de exclusão assíncrona (2.7c-5, D-3: 15 min). */
+export const ERASURE_ASYNC_CRON = '*/15 * * * *';
+export const ERASURE_ASYNC_SCHEDULE_OPTIONS = {
   tz: 'UTC',
   missed: 'once',
 } as const;
@@ -30,6 +38,8 @@ export interface WorkerOptions {
   sweepCronOverride?: string;
   /** Somente testes: pausa entre jobs do sweep (simula tique longo). */
   sweepHoldBetweenJobsMs?: number;
+  /** Somente testes: expressão cron do executor assíncrono. */
+  erasureCronOverride?: string;
 }
 
 /**
@@ -58,27 +68,42 @@ export function createWorker(opts: WorkerOptions) {
     // B1 (§5.3 registro (b)): re-registro idempotente do schedule. Sem a
     // fila, `schedule` lança (`Queue ... not found`) — loga sem derrubar o
     // boot (L8); o registro (a) do migrate garante a fila antes do deploy.
-    // Cron de teste com campo de segundos exige `precision: 'second'`.
-    const cron = opts.sweepCronOverride ?? FILE_PURGE_SWEEP_CRON;
-    const precision = cron.trim().split(/\s+/).length === 6 ? 'second' : 'minute';
-    try {
-      await boss.schedule(
-        QUEUES.sweep.name,
-        cron,
-        {},
-        {
-          ...FILE_PURGE_SWEEP_SCHEDULE_OPTIONS,
-          precision,
-        },
-      );
-    } catch (e) {
-      console.error(
-        JSON.stringify({
-          event: 'worker.sweep_schedule_failed',
-          queue: QUEUES.sweep.name,
-          code: (e as { code?: string }).code,
-        }),
-      );
+    const schedules = [
+      {
+        queue: QUEUES.sweep.name,
+        cron: opts.sweepCronOverride ?? FILE_PURGE_SWEEP_CRON,
+        options: FILE_PURGE_SWEEP_SCHEDULE_OPTIONS,
+        failedEvent: 'worker.sweep_schedule_failed',
+      },
+      {
+        queue: QUEUES.erasureAsync.name,
+        cron: opts.erasureCronOverride ?? ERASURE_ASYNC_CRON,
+        options: ERASURE_ASYNC_SCHEDULE_OPTIONS,
+        failedEvent: 'worker.erasure_async_schedule_failed',
+      },
+    ];
+    for (const schedule of schedules) {
+      // Cron de teste com campo de segundos exige `precision: 'second'`.
+      const precision = schedule.cron.trim().split(/\s+/).length === 6 ? 'second' : 'minute';
+      try {
+        await boss.schedule(
+          schedule.queue,
+          schedule.cron,
+          {},
+          {
+            ...schedule.options,
+            precision,
+          },
+        );
+      } catch (e) {
+        console.error(
+          JSON.stringify({
+            event: schedule.failedEvent,
+            queue: schedule.queue,
+            code: (e as { code?: string }).code,
+          }),
+        );
+      }
     }
     await boss.work(
       opts.testQueueName ?? QUEUES.example.name,
@@ -98,6 +123,11 @@ export function createWorker(opts: WorkerOptions) {
         QUEUES.sweep.name,
         { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
         filePurgeSweepHandler(db, { holdBetweenJobsMs: opts.sweepHoldBetweenJobsMs }),
+      );
+      await boss.work(
+        QUEUES.erasureAsync.name,
+        { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
+        erasureAsyncHandler(db, { keyring: opts.suppressionKeyring }),
       );
     }
   }

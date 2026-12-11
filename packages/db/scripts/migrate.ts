@@ -41,6 +41,16 @@ export async function runMigrations(connectionString: string): Promise<void> {
     // puro e nenhum disparo ocorre no processo do migrate. A fila já existe
     // neste ponto (loop acima) — sem ela, `schedule` lançaria.
     await boss.schedule(QUEUES.sweep.name, '*/15 * * * *', {}, { tz: 'UTC', missed: 'once' });
+    // 2.7c-5 (D-3): schedule do executor de exclusão assíncrona, idem.
+    await boss.schedule(
+      QUEUES.erasureAsync.name,
+      '*/15 * * * *',
+      {},
+      {
+        tz: 'UTC',
+        missed: 'once',
+      },
+    );
     await boss.stop({ graceful: false, close: true });
 
     const s = `"${PGBOSS_SCHEMA}"`;

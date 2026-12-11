@@ -17,6 +17,14 @@ describe('filas (packages/config)', () => {
     expect(QUEUES.sweep.options.retryBackoff).toBe(true);
   });
 
+  it('a fila do executor assíncrono se chama retorna-erasure-async (2.7c-5, D-3)', () => {
+    expect(QUEUES.erasureAsync.name).toBe('retorna-erasure-async');
+    expect(QUEUES.erasureAsync.options.expireInSeconds).toBe(600);
+    expect(QUEUES.erasureAsync.options.retryLimit).toBe(1);
+    expect(QUEUES.erasureAsync.options.retryDelay).toBe(60);
+    expect(QUEUES.erasureAsync.options.retryBackoff).toBe(true);
+  });
+
   it('nomes de fila são únicos', () => {
     const names = Object.values(QUEUES).map((q) => q.name);
     expect(new Set(names).size).toBe(names.length);

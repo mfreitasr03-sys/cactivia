@@ -132,16 +132,28 @@ export type ErasureOutcome =
   | { status: 'contact_not_found' }
   | { status: 'erasure_busy' }
   | { status: 'erasure_unstable' }
-  | { status: 'erasure_requires_async'; counts: ErasureCounts };
+  /**
+   * Etapa 2.7c-5 (D-2 opção (a)): acima do teto síncrono, a solicitação
+   * durável já foi registrada nesta mesma chamada — `requestId` é o id da
+   * solicitação em `app.erasure_requests` que o executor assíncrono vai
+   * processar. Nunca devolvido sem solicitação registrada (fail-closed).
+   */
+  | { status: 'erasure_requires_async'; counts: ErasureCounts; requestId: string }
+  /**
+   * Etapa 2.7c-5 (D-8 opção (a)): já existe solicitação
+   * `pending`/`processing` para o contato; nenhuma segunda solicitação é
+   * criada e nada é executado em paralelo com o executor.
+   */
+  | { status: 'erasure_async_pending'; counts: ErasureCounts; requestId: string };
 
-interface IdentitySnapshot {
+export interface IdentitySnapshot {
   companyId: string | null;
   fullName: string | null;
   channels: { channel: string; value: string }[];
   externalRefs: { dataSourceId: string; externalId: string }[];
 }
 
-async function readIdentity(tx: Tx, contactId: string): Promise<IdentitySnapshot | null> {
+export async function readIdentity(tx: Tx, contactId: string): Promise<IdentitySnapshot | null> {
   const contact = await tx.execute<{ companyId: string | null; fullName: string | null }>(sql`
     select company_id as "companyId", full_name as "fullName"
       from app.contacts where id = ${contactId}`);
@@ -162,7 +174,7 @@ async function readIdentity(tx: Tx, contactId: string): Promise<IdentitySnapshot
   };
 }
 
-function identitiesOf(snap: IdentitySnapshot): ErasureIdentities {
+export function identitiesOf(snap: IdentitySnapshot): ErasureIdentities {
   return {
     emails: snap.channels.filter((c) => c.channel === 'email').map((c) => c.value),
     phones: [...new Set(snap.channels.filter((c) => c.channel !== 'email').map((c) => c.value))],
@@ -180,7 +192,7 @@ async function assertErasureRole(tx: Tx, userId: string): Promise<void> {
 }
 
 /** Tuplas assinadas: identificador + HMAC atual + HMACs de todas as versões. */
-function tuplesOf(
+export function tuplesOf(
   orgId: string,
   ring: SuppressionKeyring,
   ids: ErasureIdentities,
@@ -274,6 +286,13 @@ export interface ErasureHooks {
   afterErasureCommit?: (attempt: number) => Promise<void>;
   /** Somente testes: substitui os tetos da tentativa síncrona S1. */
   s1LimitsOverride?: FilePurgeS1Limits;
+  /**
+   * Somente testes (2.7c-5, T3): chamado imediatamente antes da transação
+   * que registra a solicitação assíncrona; lançar aqui simula a falha da
+   * criação — a chamada deve falhar (fail-closed), nunca devolver
+   * `erasure_requires_async` sem solicitação.
+   */
+  beforeAsyncRequestCreate?: () => Promise<void>;
 }
 
 interface FunctionResult {
@@ -344,7 +363,7 @@ function lockKeysOf(ids: ErasureIdentities): Set<string> {
   return keys;
 }
 
-interface RawMatchDiscovery {
+export interface RawMatchDiscovery {
   /** Ids de linhas casadas pelo passo 1 em TS (fora da transação). */
   matchedRowIds: string[];
   /** Mapas por job (entrada da rede SQL do passo 1). */
@@ -360,15 +379,20 @@ interface RawMatchDiscovery {
  * continua valendo. Roda ANTES do hook afterPreRead: linhas inseridas
  * pelo hook depois daqui só são vistas pela rede SQL dentro da transação.
  */
-async function discoverRawMatches(
-  db: Database,
-  ctx: MemberCtx,
+/**
+ * Variante por executor de transação: o caminho síncrono roda com
+ * `withMember` (web) e o executor assíncrono (2.7c-5, re-scan de
+ * fechamento) com `withTenant` (worker) — mesma descoberta, mesmo
+ * predicado, sem deriva entre os caminhos.
+ */
+export async function discoverRawMatchesWith(
+  run: <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>,
   ids: ErasureIdentities,
 ): Promise<RawMatchDiscovery> {
   const emails = new Set(ids.emails);
   const phones = new Set(ids.phones);
   const refs = ids.externalRefs;
-  return withMember(db, ctx, async (tx) => {
+  return run(async (tx) => {
     const jobs = await tx.execute<{
       id: string;
       dataSourceId: string;
@@ -458,7 +482,15 @@ async function discoverRawMatches(
   });
 }
 
-type PreReadPurgeJob = {
+async function discoverRawMatches(
+  db: Database,
+  ctx: MemberCtx,
+  ids: ErasureIdentities,
+): Promise<RawMatchDiscovery> {
+  return discoverRawMatchesWith((fn) => withMember(db, ctx, fn), ids);
+}
+
+export type PreReadPurgeJob = {
   importJobId: string;
   stagingRowsMatched: number;
   filesPresent: number;
@@ -506,7 +538,7 @@ function textArray(items: readonly string[]): ReturnType<typeof sql> {
  * para telefone, com e sem o prefixo 55). `id IN (tsMatched)` inclui as
  * linhas casadas fora da transação.
  */
-async function preReadPurgeJobs(
+export async function preReadPurgeJobs(
   tx: Tx,
   organizationId: string,
   contactId: string,
@@ -830,13 +862,39 @@ export async function eraseContact(
   const deadlineMs = hooks.totalDeadlineMsOverride ?? ERASURE_LIMITS.totalDeadlineMs;
   const startedAt = monotonicNow();
   const remainingMs = () => deadlineMs - (monotonicNow() - startedAt);
+  // Desfecho requires_async aguardando o registro da solicitação (2.7c-5),
+  // feito fora do try/watchdog da tentativa, em transação separada.
+  let asyncPending: {
+    counts: ErasureCounts;
+    purgeJobs: PreReadPurgeJob[];
+    ids: ErasureIdentities;
+    tuples: ErasureIdentityTuple[];
+  } | null = null;
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     // Pré-leitura FORA da transação da tentativa (leitura própria).
-    const pre = await withMember(db, ctx, async (tx) => {
+    const preRead = await withMember(db, ctx, async (tx) => {
       await assertErasureRole(tx, ctx.userId);
-      return readIdentity(tx, input.contactId);
+      const identity = await readIdentity(tx, input.contactId);
+      // Dedupe 2.7c-5 (D-8): solicitação ativa para o contato ⇒ a
+      // exclusão já está em andamento; nunca executar em paralelo com o
+      // executor (nem mesmo se o volume tiver caído abaixo do teto).
+      const active = await tx.execute<{ id: string; counts: ErasureCounts }>(sql`
+        select id, counts from app.erasure_requests
+         where organization_id = ${ctx.organizationId}
+           and contact_id = ${input.contactId}
+           and status in ('pending', 'processing')
+         order by created_at limit 1`);
+      return { identity, active: active.rows[0] ?? null };
     });
+    if (preRead.active) {
+      return {
+        status: 'erasure_async_pending',
+        counts: preRead.active.counts,
+        requestId: preRead.active.id,
+      };
+    }
+    const pre = preRead.identity;
     if (!pre) return { status: 'contact_not_found' };
     const ids = identitiesOf(pre);
     // Passo 1 em TS (W1): antes do hook — linhas inseridas pelo hook só
@@ -867,7 +925,7 @@ export async function eraseContact(
     const cancelClient: CancelClient = await db.$client.connect();
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await withMember(db, ctx, async (tx) => {
+      const { result, purgeJobs } = await withMember(db, ctx, async (tx) => {
         await tx.execute(sql`select set_config('lock_timeout', ${String(lockMs)}, true)`);
         await tx.execute(sql`select set_config('statement_timeout', ${String(stmtMs)}, true)`);
         const pidRows = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
@@ -938,7 +996,10 @@ export async function eraseContact(
             await tx.execute(sql`select app.refresh_pending_purge_org()`);
           }
         }
-        return fnResult;
+        // purgeJobs sai da transação para o registro da solicitação
+        // assíncrona (2.7c-5): no desfecho requires_async a transação não
+        // escreveu nada, e a lista descoberta seria perdida no rollback.
+        return { result: fnResult, purgeJobs };
       });
       if (result.outcome === 'erased') {
         // S1 roda APÓS o COMMIT de D12 (as intenções já são duráveis). O
@@ -955,7 +1016,8 @@ export async function eraseContact(
       }
       if (result.outcome === 'contact_not_found') return { status: 'contact_not_found' };
       if (result.outcome === 'erasure_requires_async') {
-        return { status: 'erasure_requires_async', counts: result.counts! };
+        asyncPending = { counts: result.counts!, purgeJobs, ids, tuples };
+        break;
       }
       // erasure_unstable: divergência — no máximo UMA segunda tentativa.
       if (attempt === 2) return { status: 'erasure_unstable' };
@@ -971,6 +1033,72 @@ export async function eraseContact(
       if (watchdog) clearTimeout(watchdog);
       cancelClient.release();
     }
+  }
+  if (asyncPending) {
+    // Etapa 2.7c-5 (D-2 opção (a)): registra a solicitação durável na
+    // mesma chamada, em transação separada após o rollback/encerramento da
+    // tentativa síncrona (que nada escreveu). Reutiliza a descoberta de
+    // jobs da tentativa (purgeJobs) — na conclusão o staging já terá sido
+    // apagado pelas fases e a descoberta não funcionaria mais (§2.2.3).
+    // Falha na criação é exceção operacional (fail-closed): nunca devolver
+    // requires_async sem solicitação registrada.
+    await hooks.beforeAsyncRequestCreate?.();
+    const identities = {
+      emails: asyncPending.ids.emails,
+      phones: asyncPending.ids.phones,
+      externalRefs: asyncPending.ids.externalRefs,
+      tuples: asyncPending.tuples,
+      suppressionVersion: ring.currentVersion,
+    };
+    const created = await withMember(db, ctx, async (tx) => {
+      await assertErasureRole(tx, ctx.userId);
+      const inserted = await tx.execute<{ id: string }>(sql`
+        insert into app.erasure_requests
+          (organization_id, contact_id, requested_by, reason_code, request_ref,
+           counts, purge_job_ids, purge_jobs, identities, status, phase)
+        values (${ctx.organizationId}, ${input.contactId}, ${ctx.userId},
+                ${input.reasonCode}, ${input.requestRef ?? null},
+                ${JSON.stringify(asyncPending!.counts)}::jsonb,
+                ${uuidArray(asyncPending!.purgeJobs.map((j) => j.importJobId))},
+                ${JSON.stringify(asyncPending!.purgeJobs)}::jsonb,
+                ${JSON.stringify(identities)}::jsonb, 'pending', 'suppressions')
+        on conflict do nothing
+        returning id`);
+      if (inserted.rows[0]) {
+        // Registro de descoberta na mesma transação (padrão 0023):
+        // solicitação sem registro seria invisível ao executor.
+        await tx.execute(sql`select app.refresh_pending_erasure_org()`);
+        return { requestId: inserted.rows[0].id, deduplicated: false };
+      }
+      // Dedupe (D-8): corrida com outra chamada — a UNIQUE parcial já
+      // garantiu uma única solicitação ativa; devolve a existente.
+      const existing = await tx.execute<{ id: string; counts: ErasureCounts }>(sql`
+        select id, counts from app.erasure_requests
+         where organization_id = ${ctx.organizationId}
+           and contact_id = ${input.contactId}
+           and status in ('pending', 'processing')
+         order by created_at limit 1`);
+      if (!existing.rows[0]) {
+        throw new Error('erasure: async request creation conflict without active request');
+      }
+      return {
+        requestId: existing.rows[0].id,
+        deduplicated: true,
+        counts: existing.rows[0].counts,
+      };
+    });
+    if (created.deduplicated) {
+      return {
+        status: 'erasure_async_pending',
+        counts: created.counts ?? asyncPending.counts,
+        requestId: created.requestId,
+      };
+    }
+    return {
+      status: 'erasure_requires_async',
+      counts: asyncPending.counts,
+      requestId: created.requestId,
+    };
   }
   return { status: 'erasure_unstable' };
 }

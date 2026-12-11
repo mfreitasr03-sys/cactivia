@@ -10,6 +10,7 @@ import { sql } from 'drizzle-orm';
 import { QUEUES } from '@retorna/core/jobs';
 import { createDatabase, withTenant } from '@retorna/db';
 import { createWorker } from '../src/worker';
+import { erasureAsyncHandler } from '../src/jobs/erasure-async';
 import { filePurgeSweepHandler } from '../src/jobs/file-purge-sweep';
 import { bossClient, effectCount, exited, spawnWorker, urls, waitFor } from './helpers';
 import { TEST_HMAC_CURRENT_VERSION, TEST_HMAC_KEYS, TEST_KEYRING } from './helpers';
@@ -814,4 +815,43 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     // observável). Registrado como limitação conhecida, não como PASS.
     expect(true).toBe(true);
   });
+  it('2.7c-5: fila e schedule do executor assíncrono existem; tique emite completed', async () => {
+    const { rows: queues } = await migratorDb.execute<{ name: string }>(
+      sql`select name from pgboss.queue where name = ${QUEUES.erasureAsync.name}`,
+    );
+    expect(queues).toHaveLength(1);
+    const { rows: schedules } = await migratorDb.execute<{
+      name: string;
+      cron: string;
+      options: { tz?: string; missed?: string };
+    }>(sql`select name, cron, options from pgboss.schedule
+           where name = ${QUEUES.erasureAsync.name}`);
+    expect(schedules).toHaveLength(1);
+    expect(schedules[0]).toMatchObject({ name: QUEUES.erasureAsync.name, cron: '*/15 * * * *' });
+    expect(schedules[0]!.options.tz).toBe('UTC');
+    expect(schedules[0]!.options.missed).toBe('once');
+
+    const infos: string[] = [];
+    const spy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      infos.push(String(args[0]));
+    });
+    try {
+      const handler = erasureAsyncHandler(workerDb, { keyring: TEST_KEYRING });
+      await handler([{ id: 'test-tick-erasure-async' } as never]);
+    } finally {
+      spy.mockRestore();
+    }
+    const completed = infos
+      .map((l) => {
+        try {
+          return JSON.parse(l) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .find((o) => o?.['event'] === 'erasure_async_tick_completed');
+    expect(completed).toBeTruthy();
+    expect(completed!['tickJobId']).toBe('test-tick-erasure-async');
+    expect(typeof completed!['oldestPendingAgeMs']).toBe('number');
+  }, 60_000);
 });
