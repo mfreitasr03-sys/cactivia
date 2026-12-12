@@ -1,9 +1,10 @@
 /**
  * Benchmark T12 da Etapa 2.7c-5 (especificação §2.3.6/§4): semeia volumes
  * acima do teto síncrono (25 mil, 50 mil, 100 mil e 250 mil linhas de
- * staging + negócios em volume), cria a solicitação pelo caminho real
- * (`eraseContact` → `erasure_requires_async`) e executa o executor fase a
- * fase medindo duração por chamada de fase/lote.
+ * staging + negócios em volume + cadeia supersedes de permissões acima
+ * do lote — regressão A-1 das auditorias da PR #29), cria a solicitação
+ * pelo caminho real (`eraseContact` → `erasure_requires_async`) e executa
+ * o executor fase a fase medindo duração por chamada de fase/lote.
  *
  * Critério (mesmo de D4): folga ≥ 2× — o lote mais lento deve caber em
  * metade do `statement_timeout` de fase (10 s → teto de 5 s por lote).
@@ -129,11 +130,32 @@ async function runVolume(volume: number, batchSize: number): Promise<VolumeResul
       [ctx.organizationId],
     );
     const cid = ct[0]!.id;
-    await c.query(
+    const { rows: channels } = await c.query<{ id: string; channel: string }>(
       `insert into app.contact_channels (organization_id, contact_id, channel, value_normalized)
-       values ($1::uuid, $2::uuid, 'email', $3), ($1::uuid, $2::uuid, 'whatsapp', '+5511987654321')`,
+       values ($1::uuid, $2::uuid, 'email', $3), ($1::uuid, $2::uuid, 'whatsapp', '+5511987654321')
+       returning id, channel`,
       [ctx.organizationId, cid, email],
     );
+    // Cadeia supersedes acima do lote no canal email (A-1): a fase
+    // records precisa apagar folha→raiz sem violar a FK NO ACTION.
+    const emailChannelId = channels.find((ch) => ch.channel === 'email')!.id;
+    const chainLength = batchSize + 1_000;
+    const chainIds = Array.from({ length: chainLength }, () => randomUUID());
+    for (let start = 0; start < chainIds.length; start += 500) {
+      const chunk = chainIds.slice(start, start + 500);
+      const prevs = chunk.map((_, i) => (start + i === 0 ? null : chainIds[start + i - 1]!));
+      await c.query(
+        `insert into app.communication_permissions
+           (id, organization_id, contact_channel_id, channel, purpose, legal_basis, status,
+            source, evidence, captured_at, supersedes_id)
+         select u.id, $1::uuid, $2::uuid, 'email', 'commercial_reactivation', 'consent',
+                'granted', 'csv_import', '{"kind":"csv_row"}'::jsonb,
+                '2026-01-10T10:00:00Z', u.prev
+           from unnest($3::uuid[], $4::uuid[]) with ordinality as u(id, prev, ord)
+          order by u.ord`,
+        [ctx.organizationId, emailChannelId, chunk, prevs],
+      );
+    }
     await c.query(
       `insert into app.timeline_events
          (organization_id, contact_id, type, occurred_at, source, dedup_key, summary)

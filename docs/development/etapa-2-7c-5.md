@@ -39,7 +39,11 @@ deploy/staging/produção e fechamento de gates.
    novas da janela entram via refresh validado) → `staging` (DELETE em
    lotes de 5.000 pelo mesmo predicado da 0019) → `deals` (desvínculo
    sanitizado com empresa; anonimização sem empresa) → `records`
-   (permissões, timeline, observações, refs, canais) → `closing`
+   (permissões da folha para a raiz — a FK `supersedes` é `NO ACTION` e
+   lote por id cortava a cadeia, travando a fase (A-1 das auditorias da
+   PR #29); canais só depois de esgotar as permissões, para nenhuma
+   permissão morrer por CASCADE sem contar (A-1b) —, timeline,
+   observações, refs, canais) → `closing`
    (recontagem com a mesma definição da 0019 + re-scan de `raw`; divergência
    volta a `suppressions`, limite de 3 voltas → `failed`/
    `closing_divergence`) → `finalize` (transação única: revalida zero,
@@ -65,9 +69,15 @@ em `erasure_requests`. Toda escrita de fase é função `SECURITY DEFINER`
 (`SET search_path = app, pg_catalog`, sem SQL dinâmico, EXECUTE só para
 `retorna_worker`) que revalida tenant, solicitação ativa e fase; recusa é
 desfecho jsonb sem efeito parcial. Grants da tabela: app SELECT+INSERT;
-worker SELECT + UPDATE só das colunas de estado; monitor SELECT só
+worker SELECT + UPDATE só de `status`/`attempts`/`last_error`/`updated_at`
+(registrar a tentativa e devolver a `pending`); monitor SELECT só
 `(status, created_at)` para o M8 (policy global dedicada, padrão da
-exceção D-4 da 0024). `contact_id` não tem FK: a solicitação precisa
+exceção D-4 da 0024). Uma guarda de transição (trigger `BEFORE UPDATE`,
+função `SECURITY INVOKER`) recusa qualquer mudança de
+`status`/`phase`/`completed_at` fora das funções controladas — SQL direto
+do worker não conclui, não falha e não pula fase escondendo a
+solicitação do M8 (spec §2.4; achado médio das auditorias da PR #29).
+`contact_id` não tem FK: a solicitação precisa
 sobreviver ao DELETE do contato.
 
 Duas funções recebem dados do executor além de identificadores, sempre
@@ -98,7 +108,8 @@ GUC. Nenhum papel de execução ganhou DELETE direto.
 ## Benchmark T12
 
 `pnpm --filter @retorna/core bench:erasure-async` semeia 25 mil, 50 mil,
-100 mil e 250 mil linhas de staging + negócios em volume (volume/10),
+100 mil e 250 mil linhas de staging + negócios em volume (volume/10) +
+cadeia `supersedes` de permissões acima do lote (`batchSize + 1.000`),
 cria a solicitação pelo caminho real e executa fase a fase medindo cada
 lote. Critério: lote mais lento ≤ 5 s (folga ≥ 2× sobre o
 `statement_timeout` de 10 s).
@@ -131,6 +142,16 @@ ficaram abaixo de 1 s por chamada em todos os volumes. Uma solicitação de
 
 Os lotes/orçamentos propostos (5.000 / 10 s / 300 s / 100 por tique) foram
 mantidos.
+
+Correção pós-auditoria (A-1/A-1b + guarda do status, PR #29): a tabela
+acima é da medição original, sem permissões semeadas — o buraco que
+escondia o A-1. Com a cadeia de 6.000 permissões semeada, o volume de
+25 mil foi remedido no banco local: completou, lote mais lento de
+309 ms, fase `records` em 60 chamadas (3,6 s) apagando folha→raiz,
+executor total de 5,7 s. Sensibilidade conhecida: o primeiro lote de
+`staging` logo após a inserção em massa pode estourar o
+`statement_timeout` sob contenção de CPU (pending list do GIN); o desenho
+absorve como erro transitório e o próximo tique retoma.
 
 ## Riscos residuais e desvios
 

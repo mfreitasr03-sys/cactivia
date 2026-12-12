@@ -753,6 +753,254 @@ describe('2.7c-5 — M8 e tenancy/privilégios (T9–T10)', () => {
   });
 });
 
+describe('2.7c-5 — regressões das auditorias da PR #29 (A-1/A-1b + guarda)', () => {
+  /** Semeia uma cadeia supersedes de permissões num canal/finalidade. */
+  async function seedPermissionChain(
+    orgId: string,
+    channelId: string,
+    channel: string,
+    purpose: string,
+    length: number,
+    rootId: string | null = null,
+  ): Promise<void> {
+    await withOrg(orgId, async (c) => {
+      let prev = rootId;
+      for (let i = 0; i < length; i++) {
+        const { rows } = await c.query<{ id: string }>(
+          `insert into app.communication_permissions
+             (organization_id, contact_channel_id, channel, purpose, legal_basis, status,
+              source, evidence, captured_at, supersedes_id)
+           values ($1, $2, $3, $4, 'consent', 'granted', 'csv_import',
+                   '{"kind":"csv_row"}'::jsonb, '2026-01-10T10:00:00Z', $5)
+           returning id`,
+          [orgId, channelId, channel, purpose, prev],
+        );
+        prev = rows[0]!.id;
+      }
+    });
+  }
+
+  it('A-1: cadeias supersedes acima do lote completam (folha→raiz), contagens exatas', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx, { whatsapp: '+5511987654321' });
+    // seedPerson: canal email + 1 permissão (raiz commercial) + canal whatsapp.
+    const { emailChannelId, rootPermissionId, whatsappChannelId } = await withOrg(
+      ctx.organizationId,
+      async (c) => {
+        const { rows: ch } = await c.query<{ id: string; channel: string }>(
+          `select id, channel from app.contact_channels where contact_id=$1`,
+          [s.contactId],
+        );
+        const email = ch.find((r) => r.channel === 'email')!;
+        const whatsapp = ch.find((r) => r.channel === 'whatsapp')!;
+        const { rows: root } = await c.query<{ id: string }>(
+          `select id from app.communication_permissions where contact_channel_id=$1`,
+          [email.id],
+        );
+        return {
+          emailChannelId: email.id,
+          rootPermissionId: root[0]!.id,
+          whatsappChannelId: whatsapp.id,
+        };
+      },
+    );
+    // Cadeias: email/commercial 1+4=5, email/service 3, whatsapp/commercial 4,
+    // whatsapp/service 2 → 14 permissões em 2 canais, lote de 2 corta cadeias.
+    await seedPermissionChain(
+      ctx.organizationId,
+      emailChannelId,
+      'email',
+      'commercial_reactivation',
+      4,
+      rootPermissionId,
+    );
+    await seedPermissionChain(ctx.organizationId, emailChannelId, 'email', 'service_followup', 3);
+    await seedPermissionChain(
+      ctx.organizationId,
+      whatsappChannelId,
+      'whatsapp',
+      'commercial_reactivation',
+      4,
+    );
+    await seedPermissionChain(
+      ctx.organizationId,
+      whatsappChannelId,
+      'whatsapp',
+      'service_followup',
+      2,
+    );
+
+    const out = await requestAsync(ctx, s.contactId);
+    const done = await runProcess(ctx.organizationId, out.requestId, {
+      limits: { batchSize: 2 },
+    });
+    expect(done.outcome).toBe('completed');
+    const row = await requestRow(ctx.organizationId, out.requestId);
+    expect(row.deletedCounts).toMatchObject({
+      permissions: 14,
+      channels: 2,
+      timelineEvents: 1,
+      observations: 1,
+      stagingRows: 2,
+    });
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(await count(c, `select count(*)::int n from app.communication_permissions`, [])).toBe(
+        0,
+      );
+      expect(await count(c, `select count(*)::int n from app.contact_channels`, [])).toBe(0);
+      const { rows: audit } = await c.query(
+        `select metadata from app.audit_log where action='contact.erased'`,
+      );
+      expect(audit).toHaveLength(1);
+      expect(audit[0].metadata.counts).toMatchObject({ permissions: 14, channels: 2 });
+    });
+  });
+
+  it('A-1b: canais/permissões acima do lote não subcontam via CASCADE', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx);
+    // Segunda finalidade no mesmo canal: 2 permissões, 1 canal, lote 1 —
+    // apagar o canal com permissão restante mataria a outra por CASCADE
+    // sem contar (deleted_counts e evento subcontariam).
+    const emailChannelId = await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `select id from app.contact_channels where contact_id=$1`,
+        [s.contactId],
+      );
+      return rows[0]!.id;
+    });
+    await seedPermissionChain(ctx.organizationId, emailChannelId, 'email', 'service_followup', 1);
+
+    const out = await requestAsync(ctx, s.contactId);
+    const done = await runProcess(ctx.organizationId, out.requestId, {
+      limits: { batchSize: 1 },
+    });
+    expect(done.outcome).toBe('completed');
+    const row = await requestRow(ctx.organizationId, out.requestId);
+    expect(row.deletedCounts).toMatchObject({ permissions: 2, channels: 1 });
+    await withOrg(ctx.organizationId, async (c) => {
+      expect(await count(c, `select count(*)::int n from app.communication_permissions`, [])).toBe(
+        0,
+      );
+      const { rows: audit } = await c.query(
+        `select metadata from app.audit_log where action='contact.erased'`,
+      );
+      expect(audit[0].metadata.counts).toMatchObject({ permissions: 2, channels: 1 });
+    });
+  });
+
+  it('guarda do status: worker não conclui/falha nem pula fase por SQL direto', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx);
+    const out = await requestAsync(ctx, s.contactId);
+
+    const worker = new pg.Client({ connectionString: process.env['DATABASE_URL_WORKER']! });
+    await worker.connect();
+    try {
+      const denied = async (fn: () => Promise<unknown>) => {
+        await expect(fn()).rejects.toMatchObject({ code: '42501' });
+      };
+      await worker.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      // Esconder do M8 concluindo/falhando sem apagar: recusado.
+      await denied(() =>
+        worker.query(`update app.erasure_requests set status='completed' where id=$1`, [
+          out.requestId,
+        ]),
+      );
+      await denied(() =>
+        worker.query(`update app.erasure_requests set status='failed' where id=$1`, [
+          out.requestId,
+        ]),
+      );
+      // Pular fase / forjar contagens / carimbar conclusão: sem grant.
+      await denied(() =>
+        worker.query(`update app.erasure_requests set phase='closing' where id=$1`, [
+          out.requestId,
+        ]),
+      );
+      await denied(() =>
+        worker.query(
+          `update app.erasure_requests set deleted_counts='{"permissions":999}'::jsonb where id=$1`,
+          [out.requestId],
+        ),
+      );
+      await denied(() =>
+        worker.query(`update app.erasure_requests set suppressions_ensured=999 where id=$1`, [
+          out.requestId,
+        ]),
+      );
+      await denied(() =>
+        worker.query(`update app.erasure_requests set completed_at=now() where id=$1`, [
+          out.requestId,
+        ]),
+      );
+      // Registro de erro transitório (pending→pending) segue permitido.
+      await worker.query(
+        `update app.erasure_requests
+            set attempts = attempts + 1, last_error = '57014', status = 'pending',
+                updated_at = now()
+          where id=$1`,
+        [out.requestId],
+      );
+      expect(await requestRow(ctx.organizationId, out.requestId)).toMatchObject({
+        status: 'pending',
+        attempts: 1,
+      });
+
+      // Avança uma fase (transição legítima via função controlada) e
+      // devolve a pending por SQL direto (processing→pending permitido).
+      await runProcess(ctx.organizationId, out.requestId, { maxPhaseCalls: 1 });
+      expect((await requestRow(ctx.organizationId, out.requestId)).status).toBe('processing');
+      await worker.query(`update app.erasure_requests set status='pending' where id=$1`, [
+        out.requestId,
+      ]);
+      await denied(() =>
+        worker.query(`update app.erasure_requests set status='completed' where id=$1`, [
+          out.requestId,
+        ]),
+      );
+    } finally {
+      await worker.end();
+    }
+
+    // Executor completa pelas funções controladas.
+    expect((await runProcess(ctx.organizationId, out.requestId)).outcome).toBe('completed');
+
+    // Requeue manual: failed→pending direto é recusado; via função, ok.
+    const s2 = await seedPerson(ctx, { email: `outro-${randomUUID().slice(0, 8)}@x.com` });
+    const out2 = await requestAsync(ctx, s2.contactId);
+    await withOrg(ctx.organizationId, async (c) => {
+      await c.query(
+        `update app.erasure_requests
+            set status='failed', last_error='closing_divergence', completed_at=now()
+          where id=$1`,
+        [out2.requestId],
+      );
+      await c.query(`select app.refresh_pending_erasure_org()`);
+    });
+    const worker2 = new pg.Client({ connectionString: process.env['DATABASE_URL_WORKER']! });
+    await worker2.connect();
+    try {
+      await worker2.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      await expect(
+        worker2.query(`update app.erasure_requests set status='pending' where id=$1`, [
+          out2.requestId,
+        ]),
+      ).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await worker2.end();
+    }
+    expect(await requeueFailedErasureRequest(workerDb, ctx.organizationId, out2.requestId)).toBe(
+      'requeued',
+    );
+    expect((await runProcess(ctx.organizationId, out2.requestId)).outcome).toBe('completed');
+  });
+});
+
 describe('2.7c-5 — CLI manual', () => {
   async function runCli(args: string[]) {
     const env: Record<string, string> = {

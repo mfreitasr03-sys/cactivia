@@ -45,6 +45,11 @@ CREATE UNIQUE INDEX "erasure_requests_org_contact_active_idx" ON "app"."erasure_
 -- autorizada em 2026-12-11, com D-5 na opção (c) — solicitação durável +
 -- função controlada, sem assinatura Ed25519 — e D-4 na opção (a) — função
 -- controlada com ator `system` (ressalva jurídica registrada como risco).
+-- Correção pós-auditoria (PR #29, autorizada por Marlon em 2026-12-11;
+-- a 0025 só existia nesta PR, sem aplicação em nenhum ambiente): A-1/A-1b
+-- na fase records (permissões folha→raiz, canais só após esgotá-las) e
+-- guarda de transição de status/phase + grant de UPDATE do worker
+-- estreitado — ver comentários nos pontos.
 -- A parte acima (tabelas + FK + índices) foi gerada por `drizzle-kit
 -- generate` a partir de packages/db/src/schema.ts; abaixo, a parte manual
 -- (RLS, policies, grants, funções controladas), no padrão 0021/0023/0024.
@@ -94,9 +99,12 @@ CREATE POLICY erasure_requests_monitor_select ON app.erasure_requests FOR SELECT
   TO retorna_monitor USING (true);
 --> statement-breakpoint
 -- Neutraliza os default privileges da 0001 e o acesso público; concessões
--- estreitas por papel (§2.6). Criação só pelo app; progresso só pelo
--- worker, só nas colunas de estado; sem DELETE para nenhum papel de
--- execução; monitor só lê (status, created_at) para o M8.
+-- estreitas por papel (§2.6). Criação só pelo app; o worker só registra a
+-- tentativa e devolve a solicitação a `pending` (attempts/last_error/
+-- status/updated_at) — fase, contagens e conclusão só mudam dentro das
+-- funções controladas (guarda de transição abaixo, achado médio das
+-- auditorias da PR #29); sem DELETE para nenhum papel de execução;
+-- monitor só lê (status, created_at) para o M8.
 REVOKE ALL ON app.erasure_requests FROM PUBLIC;
 --> statement-breakpoint
 REVOKE ALL ON app.erasure_requests FROM retorna_app, retorna_worker, retorna_monitor;
@@ -105,11 +113,47 @@ GRANT SELECT, INSERT ON app.erasure_requests TO retorna_app;
 --> statement-breakpoint
 GRANT SELECT ON app.erasure_requests TO retorna_worker;
 --> statement-breakpoint
-GRANT UPDATE (status, phase, attempts, last_error, deleted_counts,
-  suppressions_ensured, updated_at, completed_at)
+GRANT UPDATE (status, attempts, last_error, updated_at)
   ON app.erasure_requests TO retorna_worker;
 --> statement-breakpoint
 GRANT SELECT (status, created_at) ON app.erasure_requests TO retorna_monitor;
+--> statement-breakpoint
+-- Guarda de transição (spec §2.4; achado médio das auditorias da PR #29):
+-- status/phase/completed_at só mudam dentro das funções controladas
+-- (SECURITY DEFINER: current_user = retorna_migrator). UPDATE direto do
+-- worker só devolve a solicitação a `pending` (processing->pending, ou
+-- pending->pending no registro de erro transitório) — nunca conclui,
+-- falha ou pula fase escondendo a solicitação do M8. A função da guarda
+-- é SECURITY INVOKER de propósito: o current_user de quem executa o
+-- UPDATE é o que distingue função controlada de SQL direto.
+CREATE OR REPLACE FUNCTION app.erasure_requests_transition_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = app, pg_catalog
+AS $$
+BEGIN
+  IF current_user = 'retorna_migrator' THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.phase IS DISTINCT FROM OLD.phase
+     OR NEW.completed_at IS DISTINCT FROM OLD.completed_at
+     OR (NEW.status IS DISTINCT FROM OLD.status
+         AND NOT (OLD.status = 'processing' AND NEW.status = 'pending')) THEN
+    RAISE EXCEPTION
+      'erasure_requests: transicao de status/phase recusada fora da funcao controlada'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION app.erasure_requests_transition_guard() FROM PUBLIC;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS erasure_requests_transition_guard ON app.erasure_requests;
+--> statement-breakpoint
+CREATE TRIGGER erasure_requests_transition_guard
+  BEFORE UPDATE ON app.erasure_requests
+  FOR EACH ROW EXECUTE FUNCTION app.erasure_requests_transition_guard();
 --> statement-breakpoint
 -- Índice do predicado de staging da exclusão (contenção em normalized):
 -- sem ele cada lote/recontagem do executor varre import_rows inteira
@@ -890,8 +934,10 @@ GRANT EXECUTE ON FUNCTION app.async_erasure_deals(uuid, int) TO retorna_worker;
 --> statement-breakpoint
 -- Fase 4 — records: permissões, timeline, observações, external_refs e
 -- canais em lotes limitados (a cascata do DELETE final faria o mesmo; a
--- fase torna o fechamento barato e previsível — D-1). Permissões antes
--- dos canais (FK). Avança quando não resta registro do contato.
+-- fase torna o fechamento barato e previsível — D-1). Permissões da
+-- folha para a raiz e esgotadas antes dos canais (A-1/A-1b das
+-- auditorias da PR #29, ver abaixo). Avança quando não resta registro
+-- do contato.
 CREATE OR REPLACE FUNCTION app.async_erasure_records(
   p_request_id uuid, p_batch_size int)
 RETURNS jsonb
@@ -903,6 +949,9 @@ DECLARE
   v_refusal jsonb;
   v_req app.erasure_requests%ROWTYPE;
   v_permissions int := 0;
+  v_deleted_round int := 0;
+  v_next_ids uuid[];
+  v_round int;
   v_timeline int := 0;
   v_observations int := 0;
   v_refs int := 0;
@@ -917,14 +966,55 @@ BEGIN
   END IF;
   SELECT * INTO v_req FROM app.erasure_requests WHERE id = p_request_id;
   PERFORM app.erasure_async_identity_locks(v_req.contact_id, v_req.identities);
-  WITH candidates AS (
-    SELECT p.id FROM app.communication_permissions p
-      JOIN app.contact_channels c ON c.id = p.contact_channel_id
-     WHERE c.contact_id = v_req.contact_id
-     ORDER BY p.id LIMIT p_batch_size
-  )
-  DELETE FROM app.communication_permissions p USING candidates c WHERE p.id = c.id;
-  GET DIAGNOSTICS v_permissions = ROW_COUNT;
+  -- A-1 (auditorias da PR #29): a FK supersedes é NO ACTION e o histórico
+  -- de permissões é cadeia — lote por id cortava a cadeia (apagava a
+  -- substituída sem a substituta), violava a FK, rollback integral e
+  -- retry infinito determinístico. Só folhas são apagadas (sem sucessora
+  -- dentro do conjunto do contato), da folha para a raiz: a primeira
+  -- volta encontra as folhas; as seguintes apagam as predecessoras das
+  -- folhas recém-apagadas (que viram folhas — o índice one_successor
+  -- garante sucessora única), sem revarrer o conjunto. O teto de voltas
+  -- limita o tempo da chamada em cadeias muito longas; cada volta apaga
+  -- ao menos uma folha, então há progresso a cada chamada.
+  v_next_ids := NULL;
+  FOR v_round IN 1..100 LOOP
+    EXIT WHEN v_permissions >= p_batch_size;
+    IF v_round = 1 THEN
+      WITH candidates AS (
+        SELECT p.id FROM app.communication_permissions p
+          JOIN app.contact_channels c ON c.id = p.contact_channel_id
+         WHERE c.contact_id = v_req.contact_id
+           AND p.organization_id = v_req.organization_id
+           AND NOT EXISTS (
+             SELECT 1 FROM app.communication_permissions s
+              WHERE s.organization_id = p.organization_id
+                AND s.supersedes_id = p.id)
+         LIMIT p_batch_size - v_permissions
+      ), del AS (
+        DELETE FROM app.communication_permissions p USING candidates c
+         WHERE p.id = c.id
+        RETURNING p.supersedes_id
+      )
+      SELECT count(*)::int,
+             array_agg(supersedes_id) FILTER (WHERE supersedes_id IS NOT NULL)
+        INTO v_deleted_round, v_next_ids
+        FROM del;
+    ELSE
+      EXIT WHEN v_next_ids IS NULL;
+      WITH del AS (
+        DELETE FROM app.communication_permissions p
+         WHERE p.organization_id = v_req.organization_id
+           AND p.id = ANY (v_next_ids[1 : p_batch_size - v_permissions])
+        RETURNING p.supersedes_id
+      )
+      SELECT count(*)::int,
+             array_agg(supersedes_id) FILTER (WHERE supersedes_id IS NOT NULL)
+        INTO v_deleted_round, v_next_ids
+        FROM del;
+    END IF;
+    v_permissions := v_permissions + v_deleted_round;
+    EXIT WHEN v_deleted_round = 0;
+  END LOOP;
   WITH candidates AS (
     SELECT id FROM app.timeline_events
      WHERE contact_id = v_req.contact_id ORDER BY id LIMIT p_batch_size
@@ -944,12 +1034,25 @@ BEGIN
   )
   DELETE FROM app.external_refs x USING candidates c WHERE x.id = c.id;
   GET DIAGNOSTICS v_refs = ROW_COUNT;
-  WITH candidates AS (
-    SELECT id FROM app.contact_channels
-     WHERE contact_id = v_req.contact_id ORDER BY id LIMIT p_batch_size
-  )
-  DELETE FROM app.contact_channels ch USING candidates c WHERE ch.id = c.id;
-  GET DIAGNOSTICS v_channels = ROW_COUNT;
+  -- A-1b (auditorias da PR #29): canais só depois de esgotar as
+  -- permissões — apagar canal com permissão restante mataria permissões
+  -- por ON DELETE CASCADE sem entrar em deleted_counts, e o evento
+  -- contact.erased subcontaria. Sem permissão restante, nenhuma cascata
+  -- acontece e as contagens são exatas em qualquer tamanho de lote.
+  v_channels := 0;
+  IF NOT EXISTS (
+    SELECT 1 FROM app.communication_permissions p
+      JOIN app.contact_channels c ON c.id = p.contact_channel_id
+     WHERE c.contact_id = v_req.contact_id
+       AND p.organization_id = v_req.organization_id
+  ) THEN
+    WITH candidates AS (
+      SELECT id FROM app.contact_channels
+       WHERE contact_id = v_req.contact_id ORDER BY id LIMIT p_batch_size
+    )
+    DELETE FROM app.contact_channels ch USING candidates c WHERE ch.id = c.id;
+    GET DIAGNOSTICS v_channels = ROW_COUNT;
+  END IF;
   PERFORM app.erasure_async_bump_deleted(p_request_id, 'permissions', v_permissions);
   PERFORM app.erasure_async_bump_deleted(p_request_id, 'timelineEvents', v_timeline);
   PERFORM app.erasure_async_bump_deleted(p_request_id, 'observations', v_observations);

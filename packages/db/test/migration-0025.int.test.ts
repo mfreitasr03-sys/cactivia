@@ -200,6 +200,23 @@ describe('2.7c-5 — migration 0025 (funções controladas no catálogo)', () =>
       expect(h.app, h.proname).toBe(false);
     }
   });
+  it('guarda de transição: trigger BEFORE UPDATE, função SECURITY INVOKER', async () => {
+    // INVOKER de propósito: o current_user de quem executa o UPDATE
+    // distingue função controlada (migrator) de SQL direto do worker.
+    const { rows } = await migrator.query(
+      `select t.tgname, p.prosecdef, p.proconfig
+         from pg_trigger t
+         join pg_class c on c.oid = t.tgrelid
+         join pg_namespace n on n.oid = c.relnamespace
+         join pg_proc p on p.oid = t.tgfoid
+        where n.nspname = 'app' and c.relname = 'erasure_requests'
+          and not t.tgisinternal`,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].tgname).toBe('erasure_requests_transition_guard');
+    expect(rows[0].prosecdef).toBe(false);
+    expect(rows[0].proconfig).toContain('search_path=app, pg_catalog');
+  });
 });
 
 describe('2.7c-5 — migration 0025 (privilégios efetivos por papel)', () => {
@@ -231,6 +248,43 @@ describe('2.7c-5 — migration 0025 (privilégios efetivos por papel)', () => {
     );
     await expectDenied(() =>
       worker.query(`update app.erasure_requests set purge_job_ids='{}' where id=$1`, [requestId]),
+    );
+    // Guarda do status (auditorias da PR #29): fase/contagens/conclusão
+    // sem grant; concluir/falhar por SQL direto recusado pela guarda de
+    // transição (esconderia a solicitação do M8 sem apagar nada).
+    await expectDenied(() =>
+      worker.query(`update app.erasure_requests set phase='closing' where id=$1`, [requestId]),
+    );
+    await expectDenied(() =>
+      worker.query(
+        `update app.erasure_requests set deleted_counts='{"permissions":999}'::jsonb where id=$1`,
+        [requestId],
+      ),
+    );
+    await expectDenied(() =>
+      worker.query(`update app.erasure_requests set suppressions_ensured=999 where id=$1`, [
+        requestId,
+      ]),
+    );
+    await expectDenied(() =>
+      worker.query(`update app.erasure_requests set completed_at=now() where id=$1`, [requestId]),
+    );
+    await expectDenied(() =>
+      worker.query(`update app.erasure_requests set status='completed' where id=$1`, [requestId]),
+    );
+    await expectDenied(() =>
+      worker.query(`update app.erasure_requests set status='failed' where id=$1`, [requestId]),
+    );
+    await expectDenied(() =>
+      worker.query(`update app.erasure_requests set status='processing' where id=$1`, [requestId]),
+    );
+    // Registro de erro transitório segue permitido (pending→pending).
+    await worker.query(
+      `update app.erasure_requests
+          set attempts = attempts + 1, last_error = '57014', status = 'pending',
+              updated_at = now()
+        where id=$1`,
+      [requestId],
     );
     // Descoberta sem GUC (registro derivado).
     const orgs = await worker.query(
