@@ -54,15 +54,24 @@ export interface ContactListPage {
 export async function listContacts(
   db: Database,
   ctx: MemberCtx,
-  opts: { page?: number; pageSize?: number; universe?: string } = {},
+  opts: { page?: number; pageSize?: number; universe?: string; query?: string } = {},
 ): Promise<ContactListPage> {
   const page = Math.max(1, Math.floor(opts.page ?? 1));
   const pageSize = Math.min(100, Math.max(1, Math.floor(opts.pageSize ?? 20)));
   const universe = opts.universe === 'customer' || opts.universe === 'lead' ? opts.universe : null;
+  // Busca (F2): nome ou empresa, somente leitura e parametrizada. Os
+  // curingas do LIKE são escapados — o texto do usuário nunca vira padrão.
+  const query = opts.query?.trim().slice(0, 100) || null;
+  const pattern = query ? `%${query.replace(/[\\%_]/g, '\\$&')}%` : null;
+  const search = pattern
+    ? sql`(c.full_name ilike ${pattern} escape '\\' or co.name ilike ${pattern} escape '\\')`
+    : sql`true`;
   return withMember(db, ctx, async (tx) => {
     const { rows: countRows } = await tx.execute<{ n: number }>(sql`
       select count(*)::int as n from app.contacts c
-       where ${universe ? sql`c.universe = ${universe}` : sql`true`}`);
+        left join app.companies co on co.id = c.company_id
+       where ${universe ? sql`c.universe = ${universe}` : sql`true`}
+         and ${search}`);
     const total = countRows[0]?.n ?? 0;
 
     const { rows } = await tx.execute<{
@@ -104,6 +113,7 @@ export async function listContacts(
         from app.contacts c
         left join app.companies co on co.id = c.company_id
        where ${universe ? sql`c.universe = ${universe}` : sql`true`}
+         and ${search}
        order by c.created_at asc, c.id asc
        limit ${pageSize} offset ${(page - 1) * pageSize}`);
     return {

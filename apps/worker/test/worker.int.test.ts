@@ -70,6 +70,16 @@ async function sweepJobCountSince(since: Date) {
   return rows[0]!.n;
 }
 
+/** Jobs do sweep criados em [from, to) — janela de uma única ocorrência (L4). */
+async function sweepJobCountBetween(from: Date, to: Date) {
+  const { rows } = await migratorDb.execute<{ n: number }>(
+    sql`select count(*)::int as n from pgboss.job
+          where name = ${QUEUES.sweep.name}
+            and created_on >= ${from} and created_on < ${to}`,
+  );
+  return rows[0]!.n;
+}
+
 async function restoreSweepSchedule() {
   await migratorBoss.schedule(
     QUEUES.sweep.name,
@@ -418,21 +428,53 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     // gap — pg-boss 12.41), o que não é duplicata de timekeeper e sim
     // catch-up de janela; a L4 mede o singleton por ocorrência, que só é
     // observável com granularidade de minuto.
-    const since = new Date();
+    //
+    // Corrida original (CI da PR #32, 3× n=0): sleep fixo de 70 s a partir
+    // do spawn + contagem única. O `ready` do spawnWorker só vem após o
+    // registro do schedule, mas a fronteira de minuto seguinte pode cair
+    // até 60 s DEPOIS do registro — boot lento sob carga empurra a
+    // ocorrência para além dos 70 s e a contagem lê zero sem defeito
+    // algum do timekeeper. Desenho atual: com os dois workers prontos e
+    // o schedule de minuto confirmado na linha, ancora-se numa ÚNICA
+    // fronteira de minuto futura (≥10 s à frente, para nenhum catch-up
+    // de boot/missed cair na janela) e exige-se EXATAMENTE 1 job criado
+    // nela — duplicata de timekeeper daria 2, ausência daria 0 (timeout
+    // do waitFor). A janela fecha antes da fronteira seguinte, então
+    // nenhuma segunda ocorrência legítima entra na conta.
     const a = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '* * * * *' });
     const b = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '* * * * *' });
     children.push(a, b);
     try {
-      await new Promise((r) => setTimeout(r, 70_000));
-      const n = await sweepJobCountSince(since);
-      // 70 s com cron de 1 min: 1–2 ocorrências; duplicata daria 3+.
-      expect(n).toBeGreaterThanOrEqual(1);
-      expect(n).toBeLessThanOrEqual(3);
+      await waitFor(async () => (await sweepScheduleRow())?.cron === '* * * * *', {
+        what: 'schedule de minuto do varredor registrado',
+        timeoutMs: 30_000,
+      });
+      const boundaryMs = Math.ceil((Date.now() + 10_000) / 60_000) * 60_000;
+      // Épsilon de 2 s antes da fronteira só para skew de relógio entre o
+      // processo do teste e o `created_on` do banco; o fim em +55 s
+      // exclui a ocorrência seguinte.
+      const windowStart = new Date(boundaryMs - 2_000);
+      const windowEnd = new Date(boundaryMs + 55_000);
+      await waitFor(async () => (await sweepJobCountBetween(windowStart, windowEnd)) >= 1, {
+        what: 'job da ocorrência ancorada',
+        timeoutMs: Math.max(1, boundaryMs + 45_000 - Date.now()),
+      });
+      // Graça para a duplicata aparecer: observa até fronteira+30 s (ou
+      // 5 s após o primeiro job, se ele atrasou; teto fronteira+50 s). O
+      // supervise de teste roda a cada 1 s — duplicata não leva 30 s.
+      const observeUntilMs = Math.min(
+        boundaryMs + 50_000,
+        Math.max(boundaryMs + 30_000, Date.now() + 5_000),
+      );
+      await new Promise((r) => setTimeout(r, Math.max(0, observeUntilMs - Date.now())));
+      expect(await sweepJobCountBetween(windowStart, windowEnd)).toBe(1);
     } finally {
       expect(await stopChild(a)).toBe(0);
       expect(await stopChild(b)).toBe(0);
     }
-  }, 120_000);
+    // Pior caso: boot lento dos dois + até ~70 s até a fronteira ancorada
+    // + 50 s de observação + encerramento gracioso.
+  }, 240_000);
 
   it('L5/L6: reinício do worker — linha sobrevive, sent_on preservado', async () => {
     // Semântica real do pg-boss: `sent_on` guarda o instante AGENDADO da

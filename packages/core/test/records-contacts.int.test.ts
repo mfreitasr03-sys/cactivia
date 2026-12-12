@@ -317,6 +317,58 @@ describe('contatos importados (PR 2.6c)', () => {
     expect(byChannel.get(seeded.second)).toBe('service_followup');
   });
 
+  it('busca por nome e por empresa, sem resultado e com isolamento (F2)', async () => {
+    const a = await makeOrg();
+    const b = await makeOrg();
+    await withOrgSql(a.ctx.organizationId, async (c) => {
+      const { rows: company } = await c.query<{ id: string }>(
+        `insert into app.companies (organization_id, name, name_normalized)
+         values ($1, 'Padaria Central', 'padaria central') returning id`,
+        [a.ctx.organizationId],
+      );
+      await c.query(
+        `insert into app.contacts (organization_id, full_name, universe, company_id)
+         values ($1, 'Ana Silva', 'lead', $2), ($1, 'Bruno Costa', 'customer', null)`,
+        [a.ctx.organizationId, company[0]!.id],
+      );
+    });
+    await withOrgSql(b.ctx.organizationId, async (c) => {
+      await c.query(
+        `insert into app.contacts (organization_id, full_name, universe)
+         values ($1, 'Ana Silva', 'lead')`,
+        [b.ctx.organizationId],
+      );
+    });
+
+    const byName = await listContacts(webDb, a.ctx, { query: 'ana sil' });
+    expect(byName.total).toBe(1);
+    expect(byName.contacts[0]!.fullName).toBe('Ana Silva');
+
+    const byCompany = await listContacts(webDb, a.ctx, { query: 'PADARIA' });
+    expect(byCompany.total).toBe(1);
+    expect(byCompany.contacts[0]!.companyName).toBe('Padaria Central');
+
+    const none = await listContacts(webDb, a.ctx, { query: 'inexistente' });
+    expect(none.total).toBe(0);
+    expect(none.contacts).toEqual([]);
+
+    // Curinga do usuário é texto, não padrão: '%' não casa tudo.
+    const wildcard = await listContacts(webDb, a.ctx, { query: '%' });
+    expect(wildcard.total).toBe(0);
+
+    // Busca combinada com universo e contagem coerente.
+    const leadOnly = await listContacts(webDb, a.ctx, { query: 'a', universe: 'lead' });
+    expect(leadOnly.total).toBe(1);
+    expect(leadOnly.contacts[0]!.fullName).toBe('Ana Silva');
+
+    // Isolamento: a busca da org B não enxerga contatos/empresa da org A.
+    const otherOrg = await listContacts(webDb, b.ctx, { query: 'padaria' });
+    expect(otherOrg.total).toBe(0);
+    const ownOrg = await listContacts(webDb, b.ctx, { query: 'ana' });
+    expect(ownOrg.total).toBe(1);
+    expect(ownOrg.contacts[0]!.companyName).toBeNull();
+  });
+
   it('isolamento: outra organização não lista nem abre o contato', async () => {
     const a = await makeOrg();
     const b = await makeOrg();

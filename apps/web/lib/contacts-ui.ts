@@ -68,6 +68,101 @@ export const ELIGIBILITY_RESULT_LABELS: Record<string, string> = {
   unknown: 'Não foi possível verificar',
 };
 
+/**
+ * Apresentação modelo conversa (F2): iniciais do avatar, data amigável e
+ * traduções de códigos conhecidos. Código desconhecido é exibido como veio —
+ * nunca inventar tradução nem conteúdo.
+ */
+
+/** Iniciais para o avatar circular; sem nome utilizável, null (símbolo neutro). */
+export function contactInitials(fullName: string | null): string | null {
+  const words = (fullName ?? '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return null;
+  const first = words[0]!.charAt(0).toUpperCase();
+  if (words.length === 1) return first;
+  return first + words[words.length - 1]!.charAt(0).toUpperCase();
+}
+
+/**
+ * Data amigável estilo lista de conversas: hoje → hora; ontem → "ontem";
+ * mesmo ano → dd/mm; outro ano → dd/mm/aaaa. Sem data ou inválida → "—".
+ */
+export function friendlyDate(iso: string | null, now: Date): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (diffDays === 0) {
+    return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  }
+  if (diffDays === 1) return 'ontem';
+  const dayMonth = date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  return date.getFullYear() === now.getFullYear() ? dayMonth : `${dayMonth}/${date.getFullYear()}`;
+}
+
+export const UNIVERSE_LABELS: Record<string, string> = {
+  customer: 'Cliente',
+  lead: 'Lead',
+};
+
+export const CHANNEL_LABELS: Record<string, string> = {
+  email: 'E-mail',
+  whatsapp: 'WhatsApp',
+  phone: 'Telefone',
+};
+
+export const PURPOSE_LABELS: Record<string, string> = {
+  commercial_reactivation: 'Reativação comercial',
+  service_followup: 'Acompanhamento de serviço',
+};
+
+export const LEGAL_BASIS_LABELS: Record<string, string> = {
+  consent: 'Consentimento',
+  legitimate_interest: 'Legítimo interesse',
+  contract: 'Contrato',
+};
+
+export const PERMISSION_SOURCE_LABELS: Record<string, string> = {
+  csv_import: 'Importação',
+  crm_sync: 'Sincronização de CRM',
+  whatsapp_inbound: 'WhatsApp recebido',
+  web_form: 'Formulário web',
+  manual: 'Registro manual',
+};
+
+export const TIMELINE_TYPE_LABELS: Record<string, string> = {
+  call: 'Ligação',
+  email: 'E-mail',
+  message: 'Mensagem',
+  meeting: 'Reunião',
+  proposal: 'Proposta',
+  note: 'Anotação',
+  stage_change: 'Mudança de etapa',
+  purchase: 'Compra',
+  other: 'Outro',
+};
+
+export const DIRECTION_LABELS: Record<string, string> = {
+  inbound: 'Recebida',
+  outbound: 'Enviada',
+};
+
+/**
+ * Parâmetro de busca da URL (`searchParams` do Next): aceita só string —
+ * parâmetro repetido (`?q=a&q=b`) chega como array e vira ausente, nunca
+ * erro. Devolve o texto sem espaços das pontas, ou `undefined` se vazio.
+ */
+export function normalizeSearchParam(value: string | string[] | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.trim() || undefined;
+}
+
+/** Rótulo traduzido quando conhecido; o código original quando não. */
+export function labelOrRaw(labels: Record<string, string>, code: string): string {
+  return labels[code] ?? code;
+}
+
 export const ELIGIBILITY_REASON_LABELS: Record<string, string> = {
   permission_granted: 'permissão vigente e nenhuma supressão aplicável',
   no_channel: 'destino não encontrado nesta organização',
