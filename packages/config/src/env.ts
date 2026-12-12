@@ -75,6 +75,10 @@ export const workerEnvSchema = base.extend({
    * elas o processo nem inicia (fail-fast); o gate falha fechado sem keyring. */
   SUPPRESSION_HMAC_KEYS: z.string().min(1),
   SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1),
+  /** Porta do health HTTP mínimo (hospedagem free que exige porta, ex.:
+   * Render web service). Opcional: sem PORT o worker não abre porta
+   * nenhuma — comportamento anterior preservado em dev/CI/background. */
+  PORT: z.coerce.number().int().min(1).max(65535).optional(),
 });
 export const migratorEnvSchema = base.extend({ DATABASE_URL_MIGRATOR: postgresUrl });
 export const monitorEnvSchema = base.extend({
