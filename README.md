@@ -38,6 +38,8 @@ Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architect
 
 ## Documentação
 
+Índice completo: [docs/README.md](docs/README.md).
+
 | Documento | Conteúdo |
 |---|---|
 | [`docs/product/vision.md`](docs/product/vision.md) | Visão, universos, diferenciais, princípios |
