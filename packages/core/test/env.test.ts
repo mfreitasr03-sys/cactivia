@@ -35,5 +35,19 @@ describe('loadEnv', () => {
       SUPPRESSION_HMAC_CURRENT_VERSION: 'v1',
     });
     expect(env.APP_ENV).toBe('test');
+    expect(env.PORT).toBeUndefined();
+  });
+
+  it('PORT opcional do health HTTP: aceita válida, recusa fora da faixa', () => {
+    const base = {
+      APP_ENV: 'staging',
+      DATABASE_URL_WORKER: 'postgres://u@h:5432/db',
+      SUPPRESSION_HMAC_KEYS: `v1:${Buffer.alloc(32, 1).toString('base64')}`,
+      SUPPRESSION_HMAC_CURRENT_VERSION: 'v1',
+    };
+    expect(loadEnv(workerEnvSchema, { ...base, PORT: '10000' }).PORT).toBe(10000);
+    expect(() => loadEnv(workerEnvSchema, { ...base, PORT: '0' })).toThrow(EnvValidationError);
+    expect(() => loadEnv(workerEnvSchema, { ...base, PORT: '70000' })).toThrow(EnvValidationError);
+    expect(() => loadEnv(workerEnvSchema, { ...base, PORT: 'abc' })).toThrow(EnvValidationError);
   });
 });

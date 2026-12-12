@@ -1,4 +1,5 @@
 import { loadEnv, parseSuppressionKeyring, workerEnvSchema } from '@retorna/core/config';
+import { startHealthServer, type HealthServer } from './health';
 import { createWorker } from './worker';
 
 const env = loadEnv(workerEnvSchema);
@@ -14,12 +15,14 @@ const worker = createWorker({
   suppressionKeyring: keyring,
 });
 
+let health: HealthServer | undefined;
 let stopping = false;
 async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
   console.info(`Worker recebeu ${signal}; encerrando com segurança...`);
   try {
+    await health?.stop();
     await worker.stop();
     process.exit(0);
   } catch (e) {
@@ -31,4 +34,10 @@ process.on('SIGTERM', () => void shutdown('SIGTERM'));
 process.on('SIGINT', () => void shutdown('SIGINT'));
 
 await worker.start();
+// Health HTTP só quando a hospedagem define PORT (ex.: Render free).
+// Sem PORT, nenhuma porta é aberta — comportamento anterior intacto.
+if (env.PORT !== undefined) {
+  health = await startHealthServer(env.PORT);
+  console.info(`Health HTTP escutando na porta ${health.port} (/health).`);
+}
 console.info(`Worker iniciado (APP_ENV=${env.APP_ENV}).`);
