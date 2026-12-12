@@ -48,6 +48,7 @@ const BASE_OPTS = {
   maxNoSuccessMinutes: 15,
   maxHeartbeatAgeSeconds: 90,
   skewWindowMinutes: 60,
+  maxErasureRequestAgeMinutes: 30,
   appEnv: 'test',
 } as const;
 
@@ -60,6 +61,8 @@ const CLI_ARGS = [
   '90',
   '--skew-window-minutes',
   '60',
+  '--max-erasure-request-age-minutes',
+  '30',
 ] as const;
 
 const SWEEP_QUEUE = 'retorna-file-purge-sweep';

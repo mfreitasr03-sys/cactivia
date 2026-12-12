@@ -31,7 +31,14 @@ import { urls } from './env';
 
 const pool = new pg.Pool({ connectionString: urls.migrator });
 try {
-  await pool.query(`TRUNCATE TABLE app.file_purge_intents, ops.pending_purge_orgs;`);
+  // Etapa 2.7c-5: idem para as solicitações de exclusão assíncrona e o
+  // registro derivado — uma solicitação `pending` de outro arquivo seria
+  // processada pelo executor/monitor (M8) de outro arquivo e vazaria estado
+  // entre arquivos (mesma justificativa R2-MÉDIO-1 acima).
+  await pool.query(
+    `TRUNCATE TABLE app.file_purge_intents, ops.pending_purge_orgs,
+       app.erasure_requests, ops.pending_erasure_orgs;`,
+  );
 } finally {
   await pool.end();
 }

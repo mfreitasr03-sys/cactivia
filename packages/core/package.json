@@ -20,7 +20,9 @@
     "reconcile:pending-purge-orgs": "tsx scripts/reconcile-pending-purge-orgs.ts",
     "monitor:check": "tsx scripts/monitor-check.ts",
     "bench:erasure": "tsx scripts/bench-erasure.ts",
-    "bench:file-purge-sweep": "tsx scripts/bench-file-purge-sweep.ts"
+    "bench:file-purge-sweep": "tsx scripts/bench-file-purge-sweep.ts",
+    "erasure:async": "tsx scripts/erasure-async.ts",
+    "bench:erasure-async": "tsx scripts/bench-erasure-async.ts"
   },
   "dependencies": {
     "@retorna/config": "workspace:*",
