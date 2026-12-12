@@ -780,6 +780,16 @@
             "id",
             "channel"
           ]
+        },
+        "contact_channels_org_contact_id_channel": {
+          "name": "contact_channels_org_contact_id_channel",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "contact_id",
+            "id",
+            "channel"
+          ]
         }
       },
       "policies": {},
@@ -1134,6 +1144,15 @@
             "contact_id",
             "engine_version",
             "input_fingerprint"
+          ]
+        },
+        "context_snapshots_org_contact_id": {
+          "name": "context_snapshots_org_contact_id",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "contact_id",
+            "id"
           ]
         }
       },
@@ -4236,15 +4255,17 @@
           "schemaTo": "app",
           "columnsFrom": [
             "organization_id",
+            "contact_id",
             "chosen_channel_id",
             "chosen_channel"
           ],
           "columnsTo": [
             "organization_id",
+            "contact_id",
             "id",
             "channel"
           ],
-          "onDelete": "no action",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         },
         "recovery_candidates_snapshot_fk": {
@@ -4254,13 +4275,15 @@
           "schemaTo": "app",
           "columnsFrom": [
             "organization_id",
+            "contact_id",
             "context_snapshot_id"
           ],
           "columnsTo": [
             "organization_id",
+            "contact_id",
             "id"
           ],
-          "onDelete": "no action",
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },

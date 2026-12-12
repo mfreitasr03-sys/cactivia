@@ -6,6 +6,7 @@ import {
   computePriority,
   predominantCurrency,
   valuePercentiles,
+  valuePercentilesByContact,
   type PriorityInput,
 } from '../src/recovery';
 
@@ -123,6 +124,31 @@ describe('valuePercentiles e predominantCurrency (D-4)', () => {
     expect(predominantCurrency(['USD', 'BRL'])).toBe('BRL');
     expect(predominantCurrency([null, null])).toBeNull();
     expect(predominantCurrency([])).toBeNull();
+  });
+
+  it('valor sem moeda não ganha percentil, mesmo se todos forem sem moeda', () => {
+    const allNull = valuePercentilesByContact([
+      { contactId: 'a', amount: 100, currency: null },
+      { contactId: 'b', amount: 9000, currency: null },
+    ]);
+    expect(allNull.currency).toBeNull();
+    expect(allNull.percentileByContact.size).toBe(0);
+  });
+
+  it('moeda mista: só a predominante pontua; sem moeda e minoritária valem 0', () => {
+    const mixed = valuePercentilesByContact([
+      { contactId: 'a', amount: 100, currency: 'BRL' },
+      { contactId: 'b', amount: 300, currency: 'BRL' },
+      { contactId: 'c', amount: 99999, currency: null },
+      { contactId: 'd', amount: 99999, currency: 'USD' },
+      { contactId: 'e', amount: 0, currency: 'BRL' },
+      { contactId: 'f', amount: null, currency: 'BRL' },
+    ]);
+    expect(mixed.currency).toBe('BRL');
+    expect([...mixed.percentileByContact.entries()].sort()).toEqual([
+      ['a', 0],
+      ['b', 100],
+    ]);
   });
 });
 

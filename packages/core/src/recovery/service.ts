@@ -14,8 +14,7 @@ import {
   aggregateEligibility,
   compareCandidates,
   computePriority,
-  predominantCurrency,
-  valuePercentiles,
+  valuePercentilesByContact,
   type PriorityFactor,
 } from './priority';
 
@@ -58,9 +57,12 @@ export type RecoveryChannel = (typeof RECOVERY_CHANNELS)[number];
 /**
  * Limite honesto da montagem síncrona (D-6): acima dele o cálculo recusa com
  * erro claro em vez de travar a tela — fila é decisão futura, não timeout
- * silencioso. Benchmark registrado em docs/development/etapa-2-9.md.
+ * silencioso. Medido no cálculo completo (bench:recovery-full, Postgres
+ * descartável local): 1.000 contatos ≈ 7,1 s frio / 3,1 s recálculo;
+ * 5.000 ≈ 27,0 s / 17,1 s segurando transação e trava — sem folga para o
+ * síncrono, por isso o teto é 1.000. Registro em docs/development/etapa-2-9.md.
  */
-export const RECOVERY_CALCULATION_MAX_CONTACTS = 5000;
+export const RECOVERY_CALCULATION_MAX_CONTACTS = 1000;
 
 export interface RecoveryListSummary {
   id: string;
@@ -565,24 +567,18 @@ export async function calculateRecoveryList(
     }
 
     // Valor relativo (D-4): percentil dentro da lista calculada, só entre
-    // elegíveis com valor na moeda predominante; o resto vale 0 declarado.
-    const eligibleWithValue = prepared.filter(
-      (p) =>
-        p.aggregated.result === 'eligible' &&
-        (relevantDeal.get(p.contactId)?.amount ?? null) !== null &&
-        relevantDeal.get(p.contactId)!.amount! > 0,
+    // elegíveis com valor positivo e moeda explícita na moeda predominante;
+    // valor sem moeda nunca ganha pontos (moeda nunca assumida) e o resto
+    // vale 0 declarado.
+    const { currency, percentileByContact } = valuePercentilesByContact(
+      prepared
+        .filter((p) => p.aggregated.result === 'eligible')
+        .map((p) => ({
+          contactId: p.contactId,
+          amount: relevantDeal.get(p.contactId)?.amount ?? null,
+          currency: relevantDeal.get(p.contactId)?.currency ?? null,
+        })),
     );
-    const currency = predominantCurrency(
-      eligibleWithValue.map((p) => relevantDeal.get(p.contactId)!.currency),
-    );
-    const inCurrency = eligibleWithValue.filter(
-      (p) => relevantDeal.get(p.contactId)!.currency === currency,
-    );
-    const percentiles = valuePercentiles(
-      inCurrency.map((p) => relevantDeal.get(p.contactId)!.amount!),
-    );
-    const percentileByContact = new Map<string, number>();
-    inCurrency.forEach((p, i) => percentileByContact.set(p.contactId, percentiles[i]!));
 
     const counts = { total: 0, eligible: 0, blocked: 0, ineligible: 0, unknown: 0 };
     for (const p of prepared) {

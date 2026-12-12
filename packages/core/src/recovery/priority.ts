@@ -226,6 +226,24 @@ export function predominantCurrency(currencies: (string | null)[]): string | nul
   return best;
 }
 
+/**
+ * Percentil de valor por contato (D-4): só entram valores positivos com
+ * moeda explícita — moeda nunca é assumida, então valor sem moeda vale 0
+ * declarado (fora do mapa), mesmo se todos os valores forem sem moeda.
+ * A comparação é só dentro da moeda predominante; as demais valem 0.
+ */
+export function valuePercentilesByContact(
+  entries: { contactId: string; amount: number | null; currency: string | null }[],
+): { currency: string | null; percentileByContact: Map<string, number> } {
+  const withValue = entries.filter((e) => e.amount !== null && e.amount > 0 && e.currency !== null);
+  const currency = predominantCurrency(withValue.map((e) => e.currency));
+  const inCurrency = currency === null ? [] : withValue.filter((e) => e.currency === currency);
+  const percentiles = valuePercentiles(inCurrency.map((e) => e.amount!));
+  const percentileByContact = new Map<string, number>();
+  inCurrency.forEach((e, i) => percentileByContact.set(e.contactId, percentiles[i]!));
+  return { currency, percentileByContact };
+}
+
 // ---------------------------------------------------------------------------
 // Agregação de elegibilidade por contato (D-3): elegível se ≥1 destino
 // elegível nos canais da lista; destino escolhido determinístico (ordem de

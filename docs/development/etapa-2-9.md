@@ -27,8 +27,9 @@ template ou ativação — a abordagem é das Etapas 3–7.
 - **Prioridade explicada (D-4/D-5)** — soma de pontos por fator, configuração
   versionada `priority@1`, tetos por fator (recência 30, estágio 25, valor
   15, compra 15, suficiência 15). Valor por faixas relativas à distribuição
-  da própria lista, só na moeda predominante entre elegíveis; sem valor
-  comparável, fator 0 declarado. Sem conversão cambial. Cada fator grava
+  da própria lista, só entre elegíveis com valor positivo e moeda
+  explícita na moeda predominante — valor sem moeda nunca ganha pontos
+  (moeda nunca assumida); sem valor comparável, fator 0 declarado. Sem conversão cambial. Cada fator grava
   `{code, points, detail}` com detalhe em código/faixa — nunca valor bruto
   nem texto do cliente. Desempate: score desc, `contact_id` asc. Não
   elegível nunca recebe nota — na função, no serviço e por CHECK no banco.
@@ -38,7 +39,8 @@ template ou ativação — a abordagem é das Etapas 3–7.
 - **Geração síncrona (D-6)** — montar/recalcular sob demanda, com trava
   consultiva por lista e avaliação de elegibilidade em lote reusando
   `decideEligibility` puro (equivalência lote × individual provada em
-  integração). Teto síncrono declarado de 5.000 contatos no universo;
+  integração). Teto síncrono de 1.000 contatos no universo (medido no
+  cálculo completo, abaixo);
   acima disso, erro claro `universe_too_large` — fila é etapa futura, sem
   timeout silencioso. Sem fila nem check novo no monitor.
 - **Recálculo explícito (D-7)** — data do cálculo visível na tela, sem
@@ -63,12 +65,17 @@ template ou ativação — a abordagem é das Etapas 3–7.
 - **Auditoria** — `recovery_list.created` e `recovery_list.calculated` com
   metadados só de contagens, versões, universo/finalidade/canais. Sem dados
   pessoais.
-- **Exclusão/retenção** — candidato morre com o contato por FK CASCADE; a
-  pré-contagem do teto síncrono de exclusão não conta candidatos (bound
-  pequeno e declarado). Nenhum expurgo automático; retenção depende de
-  PD-13.
+- **Exclusão/retenção** — as FKs do candidato para contato, canal
+  escolhido e snapshot são compostas com `contact_id` (destino/snapshot são
+  do próprio contato por construção; INSERT apontando para outra pessoa da
+  organização é recusado) e têm ON DELETE CASCADE: a exclusão assíncrona
+  (2.7c-5) apaga canais em lotes antes do contato, e canal/snapshot apagado
+  remove a foto do candidato (recálculo recria) sem travar a exclusão do
+  titular. A pré-contagem do teto síncrono de exclusão não conta candidatos
+  (bound pequeno e declarado). Nenhum expurgo automático; retenção depende
+  de PD-13.
 
-## Benchmark (parte pura)
+## Benchmark
 
 `pnpm --filter @retorna/core bench:recovery` — agregação + prioridade +
 ordenação, máquina de desenvolvimento, 2026-12-12:
@@ -76,13 +83,25 @@ ordenação, máquina de desenvolvimento, 2026-12-12:
 | Universo | Tempo | Por contato |
 | --- | ---: | ---: |
 | 1.000 | 10,9 ms | 0,011 ms |
-| 5.000 (teto síncrono) | 28,9 ms | 0,006 ms |
+| 5.000 | 28,9 ms | 0,006 ms |
 | 10.000 | 56,5 ms | 0,006 ms |
 
-A parte pura não é o gargalo. O cálculo completo também lê o banco e
-constrói/reaproveita o snapshot de contexto de cada contato (sequencial,
-com dedupe); esse custo é provado na integração do CI, não neste benchmark,
-e o teto de 5.000 é o limite honesto do síncrono nesta versão.
+A parte pura não é o gargalo. Cálculo **completo**
+(`pnpm --filter @retorna/core bench:recovery-full` — elegibilidade em lote
++ snapshot por contato + prioridade + upserts, todos elegíveis com canal,
+permissão, deal e evento; Postgres 19 descartável local, CPU compartilhada,
+2026-12-12):
+
+| Universo | Montagem (fria) | Recálculo (dedupe) |
+| --- | ---: | ---: |
+| 1.000 | 7.088 ms | 3.132 ms |
+| 5.000 | 27.041 ms | 17.078 ms |
+
+5.000 segura transação e trava por ~27 s — sem folga para montagem
+síncrona em tela. O teto honesto desta versão é **1.000 contatos**
+(~7 s frio no ambiente medido); acima disso, `universe_too_large` e a
+montagem em fila é etapa futura. Otimizar o snapshot sequencial ou
+enfileirar é decisão própria, não timeout silencioso.
 
 ## Divergências da especificação (registradas)
 
@@ -90,10 +109,11 @@ e o teto de 5.000 é o limite honesto do síncrono nesta versão.
 - Engine de contexto **`context@1.1.0`** (endurecimento pós-2.8), com
   `getLatestContextSnapshot` filtrando a versão corrente.
 - Coluna **`chosen_channel`** além de `chosen_channel_id`: permite FK
-  composta para `contact_channels(organization_id, id, channel)`, amarrando
-  destino e canal ao registro real.
-- Limite síncrono de **5.000** contatos por universo, declarado na tela e
-  na API (`universe_too_large`, HTTP 422).
+  composta para `contact_channels(organization_id, contact_id, id,
+  channel)`, amarrando destino e canal ao registro do próprio contato.
+- Limite síncrono de **1.000** contatos por universo (benchmark do cálculo
+  completo acima; a especificação previa medir antes de fixar), erro
+  `universe_too_large`, HTTP 422.
 - Playwright: o servidor web de browser do CI não recebe o keyring de
   supressão e workflows não são tocados nesta etapa; sem keyring a
   elegibilidade falha fechada (`unknown`). O cenário de navegador prova

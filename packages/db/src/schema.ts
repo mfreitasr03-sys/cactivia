@@ -606,6 +606,13 @@ export const contactChannels = appSchema.table(
     unique('contact_channels_org_value').on(t.organizationId, t.channel, t.valueNormalized),
     // PR 2.3 (I7): alvo da FK que garante o canal da permissão igual ao do destino.
     unique('contact_channels_org_id_channel').on(t.organizationId, t.id, t.channel),
+    // Etapa 2.9: alvo da FK que amarra o destino escolhido ao próprio contato.
+    unique('contact_channels_org_contact_id_channel').on(
+      t.organizationId,
+      t.contactId,
+      t.id,
+      t.channel,
+    ),
     index('contact_channels_contact_idx').on(t.organizationId, t.contactId),
     foreignKey({
       name: 'contact_channels_contact_fk',
@@ -1297,6 +1304,8 @@ export const contextSnapshots = appSchema.table(
   },
   (t) => [
     unique('context_snapshots_org_id').on(t.organizationId, t.id),
+    // Etapa 2.9: alvo da FK que amarra o snapshot ao próprio contato.
+    unique('context_snapshots_org_contact_id').on(t.organizationId, t.contactId, t.id),
     // Dedupe idempotente (D-6): mesma entrada + mesma versão = mesma linha.
     unique('context_snapshots_dedupe').on(
       t.organizationId,
@@ -1475,17 +1484,33 @@ export const recoveryCandidates = appSchema.table(
       foreignColumns: [contacts.organizationId, contacts.id],
     }).onDelete('cascade'),
     // Destino escolhido é canal do próprio contato, na mesma organização:
-    // a FK composta amarra (org, destino, canal) ao canal registrado.
+    // a FK composta inclui contact_id, então o banco recusa apontar para o
+    // canal de outra pessoa. ON DELETE CASCADE: a exclusão assíncrona
+    // (2.7c-5) apaga canais em lotes antes do contato — canal apagado
+    // remove a foto do candidato (recálculo recria), nunca trava a
+    // exclusão do titular.
     foreignKey({
       name: 'recovery_candidates_chosen_channel_fk',
-      columns: [t.organizationId, t.chosenChannelId, t.chosenChannel],
-      foreignColumns: [contactChannels.organizationId, contactChannels.id, contactChannels.channel],
-    }),
+      columns: [t.organizationId, t.contactId, t.chosenChannelId, t.chosenChannel],
+      foreignColumns: [
+        contactChannels.organizationId,
+        contactChannels.contactId,
+        contactChannels.id,
+        contactChannels.channel,
+      ],
+    }).onDelete('cascade'),
+    // Snapshot também é do próprio contato (FK com contact_id). CASCADE
+    // pelo mesmo princípio: snapshot apagado (exclusão do contato ou
+    // expurgo futuro) remove a foto, nunca trava a exclusão.
     foreignKey({
       name: 'recovery_candidates_snapshot_fk',
-      columns: [t.organizationId, t.contextSnapshotId],
-      foreignColumns: [contextSnapshots.organizationId, contextSnapshots.id],
-    }),
+      columns: [t.organizationId, t.contactId, t.contextSnapshotId],
+      foreignColumns: [
+        contextSnapshots.organizationId,
+        contextSnapshots.contactId,
+        contextSnapshots.id,
+      ],
+    }).onDelete('cascade'),
     check(
       'recovery_candidates_result',
       sql`${t.eligibilityResult} in (${list(RECOVERY_ELIGIBILITY_RESULTS)})`,

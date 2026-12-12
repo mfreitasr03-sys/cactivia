@@ -27,7 +27,8 @@
     "erasure:async": "tsx scripts/erasure-async.ts",
     "bench:erasure-async": "tsx scripts/bench-erasure-async.ts",
     "bench:context": "tsx scripts/bench-context.ts",
-    "bench:recovery": "tsx scripts/bench-recovery.ts"
+    "bench:recovery": "tsx scripts/bench-recovery.ts",
+    "bench:recovery-full": "tsx scripts/bench-recovery-full.ts"
   },
   "dependencies": {
     "@retorna/config": "workspace:*",

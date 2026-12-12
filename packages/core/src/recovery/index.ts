@@ -11,6 +11,7 @@ export {
   daysBetweenUtc,
   predominantCurrency,
   valuePercentiles,
+  valuePercentilesByContact,
   type AggregatedEligibility,
   type PriorityConfig,
   type PriorityFactor,

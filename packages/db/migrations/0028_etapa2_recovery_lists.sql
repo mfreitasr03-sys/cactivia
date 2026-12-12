@@ -56,11 +56,13 @@ CREATE TABLE "app"."recovery_lists" (
 	CONSTRAINT "recovery_lists_calculation" CHECK (("app"."recovery_lists"."last_calculated_at" is null) = ("app"."recovery_lists"."calculation_version" is null))
 );
 --> statement-breakpoint
+ALTER TABLE "app"."contact_channels" ADD CONSTRAINT "contact_channels_org_contact_id_channel" UNIQUE("organization_id","contact_id","id","channel");--> statement-breakpoint
+ALTER TABLE "app"."context_snapshots" ADD CONSTRAINT "context_snapshots_org_contact_id" UNIQUE("organization_id","contact_id","id");--> statement-breakpoint
 ALTER TABLE "app"."recovery_candidates" ADD CONSTRAINT "recovery_candidates_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "app"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "app"."recovery_candidates" ADD CONSTRAINT "recovery_candidates_list_fk" FOREIGN KEY ("organization_id","list_id") REFERENCES "app"."recovery_lists"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "app"."recovery_candidates" ADD CONSTRAINT "recovery_candidates_contact_fk" FOREIGN KEY ("organization_id","contact_id") REFERENCES "app"."contacts"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "app"."recovery_candidates" ADD CONSTRAINT "recovery_candidates_chosen_channel_fk" FOREIGN KEY ("organization_id","chosen_channel_id","chosen_channel") REFERENCES "app"."contact_channels"("organization_id","id","channel") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "app"."recovery_candidates" ADD CONSTRAINT "recovery_candidates_snapshot_fk" FOREIGN KEY ("organization_id","context_snapshot_id") REFERENCES "app"."context_snapshots"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "app"."recovery_candidates" ADD CONSTRAINT "recovery_candidates_chosen_channel_fk" FOREIGN KEY ("organization_id","contact_id","chosen_channel_id","chosen_channel") REFERENCES "app"."contact_channels"("organization_id","contact_id","id","channel") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "app"."recovery_candidates" ADD CONSTRAINT "recovery_candidates_snapshot_fk" FOREIGN KEY ("organization_id","contact_id","context_snapshot_id") REFERENCES "app"."context_snapshots"("organization_id","contact_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "app"."recovery_lists" ADD CONSTRAINT "recovery_lists_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "app"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "recovery_candidates_order_idx" ON "app"."recovery_candidates" USING btree ("organization_id","list_id","priority_score" DESC NULLS LAST,"contact_id");--> statement-breakpoint
 CREATE INDEX "recovery_lists_org_created_idx" ON "app"."recovery_lists" USING btree ("organization_id","created_at" DESC NULLS LAST);--> statement-breakpoint
@@ -74,9 +76,12 @@ CREATE INDEX "recovery_lists_org_created_idx" ON "app"."recovery_lists" USING bt
 -- SELECT/INSERT/UPDATE nas listas (sem DELETE: excluir lista não existe na
 -- v1, D-7) e SELECT/INSERT/UPDATE/DELETE nos candidatos (recalcular
 -- atualiza a linha e remove quem saiu do universo). Worker e monitor sem
--- acesso (nenhuma fila, nenhum check novo). A FK composta com ON DELETE
--- CASCADE remove o candidato na exclusão do contato (D12) sem tocar nas
--- funções de exclusão; a pré-contagem do teto síncrono não soma candidatos
+-- acesso (nenhuma fila, nenhum check novo). As FKs compostas incluem
+-- contact_id (destino/snapshot são do próprio contato, por construção) e
+-- têm ON DELETE CASCADE: a exclusão assíncrona (2.7c-5) apaga canais em
+-- lotes antes do contato, e canal/snapshot apagado remove a foto do
+-- candidato (recálculo recria) sem travar a exclusão do titular (D12) e
+-- sem tocar nas funções de exclusão; a pré-contagem do teto síncrono não soma candidatos
 -- (1 linha por lista — bound pequeno e declarado, especificação §2.9).
 -- Nenhum expurgo automático (retenção depende de PD-13).
 ALTER TABLE app.recovery_lists ENABLE ROW LEVEL SECURITY;

@@ -1,8 +1,8 @@
 /**
  * Benchmark da Etapa 2.9 (parte pura): agregação de elegibilidade,
- * prioridade e ordenação de universos sintéticos de 1.000, 5.000 (teto
- * síncrono) e 10.000 contatos. O cálculo completo também lê o banco e
- * constrói snapshots de contexto — medido na integração/CI, não aqui.
+ * prioridade e ordenação de universos sintéticos de 1.000 (teto síncrono),
+ * 5.000 e 10.000 contatos. O cálculo completo (banco + snapshots) é medido
+ * em bench:recovery-full, não aqui.
  * Uso: pnpm --filter @retorna/core bench:recovery
  */
 import {

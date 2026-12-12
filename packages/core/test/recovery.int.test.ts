@@ -393,6 +393,83 @@ describe('lista de reativação (2.9)', () => {
     });
   });
 
+  it('canal escolhido apagado remove o candidato; destino/snapshot de outro contato é recusado', async () => {
+    const { ctx } = await makeOrg();
+    const a = await seedContact(ctx.organizationId, {
+      name: 'Alvo A',
+      channels: [{ channel: 'email', value: 'alvo-a@x.com', permission: 'granted' }],
+    });
+    const b = await seedContact(ctx.organizationId, {
+      name: 'Alvo B',
+      channels: [{ channel: 'email', value: 'alvo-b@x.com', permission: 'granted' }],
+    });
+    const list = await createRecoveryList(webDb, ctx, {
+      name: 'FKs',
+      universe: 'lead',
+      channels: ['email'],
+    });
+    await calculateRecoveryList(webDb, ctx, ring, list.id, { asOf: AS_OF });
+
+    // INSERT direto apontando para canal/snapshot de outra pessoa da mesma
+    // organização: recusado por construção (FK inclui contact_id).
+    const other = await createRecoveryList(webDb, ctx, {
+      name: 'FKs 2',
+      universe: 'lead',
+      channels: ['email'],
+    });
+    await withOrgSql(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{
+        contact_id: string;
+        chosen_channel_id: string;
+        context_snapshot_id: string;
+      }>(
+        `select contact_id, chosen_channel_id, context_snapshot_id
+           from app.recovery_candidates where list_id = $1`,
+        [list.id],
+      );
+      const rowA = rows.find((r) => r.contact_id === a)!;
+      const rowB = rows.find((r) => r.contact_id === b)!;
+      await expect(
+        c.query(
+          `insert into app.recovery_candidates
+             (organization_id, list_id, contact_id, eligibility_result,
+              eligibility_reason, chosen_channel_id, chosen_channel,
+              priority_score, priority_factors, priority_version, evaluated_at)
+           values ($1, $2, $3, 'eligible', 'permission_granted', $4, 'email',
+                   10, '[]'::jsonb, 'priority@1', now())`,
+          [ctx.organizationId, other.id, a, rowB.chosen_channel_id],
+        ),
+      ).rejects.toThrow();
+      await expect(
+        c.query(
+          `insert into app.recovery_candidates
+             (organization_id, list_id, contact_id, eligibility_result,
+              eligibility_reason, context_snapshot_id, evaluated_at)
+           values ($1, $2, $3, 'ineligible', 'no_evidence', $4, now())`,
+          [ctx.organizationId, other.id, a, rowB.context_snapshot_id],
+        ),
+      ).rejects.toThrow();
+      expect(rowA.chosen_channel_id).not.toBe(rowB.chosen_channel_id);
+    });
+
+    // Exclusão assíncrona (2.7c-5) apaga canais em lotes antes do contato:
+    // apagar o canal escolhido remove a foto do candidato, sem travar e
+    // sem apagar o contato; o outro candidato fica.
+    await withOrgSql(ctx.organizationId, async (c) => {
+      await c.query(`delete from app.contact_channels where contact_id = $1`, [a]);
+      const { rows } = await c.query<{ contact_id: string }>(
+        `select contact_id from app.recovery_candidates where list_id = $1`,
+        [list.id],
+      );
+      expect(rows.map((r) => r.contact_id)).toEqual([b]);
+      const { rows: contacts } = await c.query<{ n: number }>(
+        `select count(*)::int as n from app.contacts where id = $1`,
+        [a],
+      );
+      expect(contacts[0]!.n).toBe(1);
+    });
+  });
+
   it('equivalência lote × individual da elegibilidade (R5)', async () => {
     const { ctx } = await makeOrg();
     const cases: {
