@@ -10,6 +10,7 @@ import {
   buildContextSnapshotsForOrg,
   getLatestContextSnapshotForMember,
 } from '../src/context';
+import { validateEvidenceInDb } from '../src/context/service';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import { urls } from './env';
 
@@ -283,6 +284,110 @@ describe('Context Engine v1 (2.8)', () => {
       }),
     );
     expect(again).toMatchObject({ requested: 2, built: 0, reused: 2, failed: [] });
+  });
+
+  it('endurecimento 1: evidência contact/company de outro id é recusada no banco', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    const built = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    const { withTenant } = await import('@retorna/db');
+    for (const type of ['contact', 'company'] as const) {
+      const forged = structuredClone(built.package);
+      forged.facts = [
+        {
+          id: 'fact:forged',
+          kind: 'owner',
+          statement: 'Forjado',
+          evidence: [{ type, id: randomUUID() }],
+          origin: 'structured',
+        },
+      ];
+      await expect(
+        withTenant(workerDb, ctx.organizationId, (tx) =>
+          validateEvidenceInDb(tx, contactId, null, forged),
+        ),
+      ).rejects.toMatchObject({ name: 'ContextError', code: 'evidence_invalid' });
+    }
+  });
+
+  it('endurecimento 2: INSERT direto sem forma/evidência é recusado pelo banco (0027)', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    const built = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    const client = await appPool.connect();
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const insert = (pkg: unknown, fingerprint: string) =>
+        client.query(
+          `insert into app.context_snapshots
+             (organization_id, contact_id, engine_version, as_of, input_fingerprint,
+              universe, stage, interruption, sufficiency_level, sufficiency_score,
+              strategy, requires_human_review, package)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
+          [
+            ctx.organizationId,
+            contactId,
+            built.package.engineVersion,
+            AS_OF.toISOString(),
+            fingerprint,
+            built.package.universe,
+            built.package.stage,
+            built.package.interruption,
+            built.package.sufficiency.level,
+            built.package.sufficiency.score,
+            built.package.strategy,
+            built.package.requiresHumanReview,
+            JSON.stringify(pkg),
+          ],
+        );
+      await expect(insert({}, 'b'.repeat(64))).rejects.toThrow(/check constraint/i);
+      const noEvidence = structuredClone(built.package);
+      noEvidence.facts[0]!.evidence = [];
+      noEvidence.inputFingerprint = 'c'.repeat(64);
+      await expect(insert(noEvidence, 'c'.repeat(64))).rejects.toThrow(/check constraint/i);
+      const incoherent = structuredClone(built.package);
+      incoherent.stage = 'lost';
+      incoherent.inputFingerprint = 'd'.repeat(64);
+      await expect(insert(incoherent, 'd'.repeat(64))).rejects.toThrow(/check constraint/i);
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+  });
+
+  it('endurecimento 3+4: asOf recorta futuro no serviço; lote explícito tem teto e dedupe', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    await withOrgSql(ctx.organizationId, (c) =>
+      c.query(
+        `insert into app.timeline_events
+           (organization_id, contact_id, type, direction, occurred_at, sensitivity, source, dedup_key)
+         values ($1, $2, 'purchase', 'inbound', '2027-01-01T00:00:00Z', 'normal', 'csv_import', $3)`,
+        [ctx.organizationId, contactId, randomUUID()],
+      ),
+    );
+    const built = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    expect(built.package.timelineTotal).toBe(2);
+    expect(built.package.facts.map((f) => f.kind)).not.toContain('purchase');
+
+    const { withTenant } = await import('@retorna/db');
+    await expect(
+      withTenant(workerDb, ctx.organizationId, (tx) =>
+        buildContextSnapshotsForOrg(tx, ctx.organizationId, {
+          asOf: AS_OF,
+          contactIds: Array.from({ length: 5001 }, () => randomUUID()),
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'ContextError', code: 'batch_too_large' });
+    const deduped = await withTenant(workerDb, ctx.organizationId, (tx) =>
+      buildContextSnapshotsForOrg(tx, ctx.organizationId, {
+        asOf: AS_OF,
+        contactIds: [contactId, contactId],
+      }),
+    );
+    expect(deduped).toMatchObject({ requested: 1, reused: 1, failed: [] });
   });
 
   it('erro tipado para contato inexistente', async () => {

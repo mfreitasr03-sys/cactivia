@@ -18,7 +18,7 @@ import { contextPackageSchema, type ContextPackage, type ContextProjection } fro
 
 export class ContextError extends Error {
   constructor(
-    readonly code: 'contact_not_found' | 'evidence_invalid',
+    readonly code: 'contact_not_found' | 'evidence_invalid' | 'batch_too_large',
     message: string,
   ) {
     super(message);
@@ -52,7 +52,15 @@ function iso(value: string | null): string | null {
   return value === null ? null : new Date(value).toISOString();
 }
 
-async function readProjection(tx: Tx, contactId: string): Promise<ContextProjection> {
+/**
+ * Projeção recortada no `asOf` (endurecimento 3), mesma semântica da função
+ * pura: eventos por `occurred_at`, deals por `coalesce(opened_at,
+ * created_at)`, observações por `coalesce(observed_at, recorded_at)` —
+ * sempre `<= asOf`. O extrator e a validação de evidência só veem o que já
+ * existia no `asOf`.
+ */
+async function readProjection(tx: Tx, contactId: string, asOf: Date): Promise<ContextProjection> {
+  const asOfIso = asOf.toISOString();
   const { rows: contacts } = await tx.execute<{
     id: string;
     universe: 'customer' | 'lead';
@@ -85,7 +93,9 @@ async function readProjection(tx: Tx, contactId: string): Promise<ContextProject
     select id, title, stage, status, amount::text as amount, currency,
            product_names as "productNames", loss_reason_code as "lossReasonCode",
            opened_at::text as "openedAt", closed_at::text as "closedAt"
-      from app.deals where contact_id = ${contactId}`);
+      from app.deals
+     where contact_id = ${contactId}
+       and coalesce(opened_at, created_at) <= ${asOfIso}::timestamptz`);
 
   // D-5: só eventos normais; sem summary/body/author — só a existência.
   const { rows: events } = await tx.execute<ContextProjection['events'][number]>(sql`
@@ -95,6 +105,7 @@ async function readProjection(tx: Tx, contactId: string): Promise<ContextProject
            (body is not null and btrim(body) <> '') as "hasBody"
       from app.timeline_events
      where contact_id = ${contactId} and sensitivity = 'normal'
+       and occurred_at <= ${asOfIso}::timestamptz
      order by occurred_at, id`);
 
   const dealIds = deals.map((d) => d.id);
@@ -105,9 +116,10 @@ async function readProjection(tx: Tx, contactId: string): Promise<ContextProject
            coalesce(contact_id, company_id, deal_id) as "entityId",
            field, observed_at::text as "observedAt", applied
       from app.field_observations
-     where contact_id = ${contactId}
+     where (contact_id = ${contactId}
         or (${contact.companyId}::uuid is not null and company_id = ${contact.companyId})
-        or (${dealIds.length} > 0 and deal_id = any(${uuidArray(dealIds)}))`);
+        or (${dealIds.length} > 0 and deal_id = any(${uuidArray(dealIds)})))
+       and coalesce(observed_at, recorded_at) <= ${asOfIso}::timestamptz`);
 
   return {
     contact: { ...contact, lastInteractionAt: iso(contact.lastInteractionAt) },
@@ -123,7 +135,8 @@ async function readProjection(tx: Tx, contactId: string): Promise<ContextProject
  * à empresa dele) nesta organização. Referência inválida aborta a
  * construção — nenhum snapshot parcial.
  */
-async function validateEvidenceInDb(
+/** Exportada só para o teste de regressão do endurecimento 1 (não vai ao index). */
+export async function validateEvidenceInDb(
   tx: Tx,
   contactId: string,
   companyId: string | null,
@@ -157,15 +170,19 @@ async function validateEvidenceInDb(
                     and id = any(${uuidArray(idsOf('field_observation'))})`,
     },
     {
+      // Endurecimento 1: os ids citados são conferidos um a um — evidência
+      // contact:<outro-uuid> não passa contando a existência do contato.
       type: 'contact',
       ids: idsOf('contact'),
-      query: sql`select count(*)::int as n from app.contacts where id = ${contactId}`,
+      query: sql`select count(*)::int as n from app.contacts
+                  where id = ${contactId} and id = any(${uuidArray(idsOf('contact'))})`,
     },
     {
       type: 'company',
       ids: idsOf('company'),
       query: sql`select count(*)::int as n from app.companies
-                  where ${companyId}::uuid is not null and id = ${companyId}`,
+                  where ${companyId}::uuid is not null and id = ${companyId}
+                    and id = any(${uuidArray(idsOf('company'))})`,
     },
   ];
   for (const check of checks) {
@@ -206,7 +223,7 @@ export async function buildContextSnapshot(
   organizationId: string,
   input: { contactId: string } & BuildContextOptions,
 ): Promise<ContextSnapshot> {
-  const projection = await readProjection(tx, input.contactId);
+  const projection = await readProjection(tx, input.contactId, input.asOf);
   const pkg = buildContextPackage(projection, input.asOf);
 
   // D-7: a porta é exercitada, mas nenhum item extraído vira fato na v1 —
@@ -306,14 +323,25 @@ export interface ContextBatchSummary {
   failed: { contactId: string; code: string }[];
 }
 
+/** Teto duro do lote, seleção automática ou lista explícita (endurecimento 4). */
+export const CONTEXT_BATCH_MAX = 5000;
+
 /** Lote sob demanda (demo/2.9): sequencial, com resumo por contato. */
 export async function buildContextSnapshotsForOrg(
   tx: Tx,
   organizationId: string,
   input: { asOf: Date; contactIds?: string[]; limit?: number; extractor?: LlmProvider },
 ): Promise<ContextBatchSummary> {
-  const limit = Math.min(5000, Math.max(1, Math.floor(input.limit ?? 1000)));
-  let contactIds = input.contactIds;
+  const limit = Math.min(CONTEXT_BATCH_MAX, Math.max(1, Math.floor(input.limit ?? 1000)));
+  // Lista explícita deduplicada (contadores honestos) e sob o mesmo teto:
+  // acima dele é erro claro, nunca truncamento silencioso.
+  let contactIds = input.contactIds ? [...new Set(input.contactIds)] : undefined;
+  if (contactIds && contactIds.length > CONTEXT_BATCH_MAX) {
+    throw new ContextError(
+      'batch_too_large',
+      `Lote de ${contactIds.length} contatos acima do teto de ${CONTEXT_BATCH_MAX}; divida a chamada.`,
+    );
+  }
   if (!contactIds) {
     const { rows } = await tx.execute<{ id: string }>(sql`
       select id from app.contacts order by created_at, id limit ${limit}`);

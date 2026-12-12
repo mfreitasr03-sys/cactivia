@@ -1,0 +1,6 @@
+-- Endurecimento pós-2.8 (auditorias da PR #35, ordem de Marlon em
+-- 2026-12-12): o `package` jsonb do snapshot ganha forma mínima e coerência
+-- com as colunas no próprio banco — INSERT direto de papel de execução não
+-- grava mais '{}' nem fato sem evidência. Checks de forma, não de rubrica:
+-- chaves extras de versões futuras passam; a validação completa continua
+-- sendo o schema do serviço. Gerado por drizzle-kit a partir de schema.ts.
