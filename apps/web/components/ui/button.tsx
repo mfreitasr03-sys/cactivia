@@ -5,7 +5,7 @@ type Variant = 'primario' | 'secundario' | 'discreto' | 'perigo';
 const base =
   'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-campo)] px-4 h-10 text-[0.95rem] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55';
 const variants: Record<Variant, string> = {
-  primario: 'bg-petroleo text-white hover:bg-petroleo-escuro',
+  primario: 'bg-petroleo text-sobre-acento hover:opacity-90',
   secundario:
     'border border-linha bg-superficie text-tinta hover:border-petroleo hover:text-petroleo',
   discreto: 'text-petroleo hover:bg-petroleo-claro',
