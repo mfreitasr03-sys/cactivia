@@ -202,7 +202,7 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
                jsonb_build_object(
                  'engineVersion', 'context@1.1.0', 'contactId', id,
                  'universe', 'lead', 'asOf', '2026-12-12T12:00:00.000Z',
-                 'inputFingerprint', ${'a'.repeat(64)},
+                 'inputFingerprint', ${'a'.repeat(64)}::text,
                  'timeline', '[]'::jsonb, 'timelineTotal', 0,
                  'facts', '[]'::jsonb, 'inferences', '[]'::jsonb,
                  'unknowns', '[]'::jsonb, 'conflicts', '[]'::jsonb,
