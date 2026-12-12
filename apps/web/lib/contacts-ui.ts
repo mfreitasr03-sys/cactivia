@@ -148,6 +148,16 @@ export const DIRECTION_LABELS: Record<string, string> = {
   outbound: 'Enviada',
 };
 
+/**
+ * Parâmetro de busca da URL (`searchParams` do Next): aceita só string —
+ * parâmetro repetido (`?q=a&q=b`) chega como array e vira ausente, nunca
+ * erro. Devolve o texto sem espaços das pontas, ou `undefined` se vazio.
+ */
+export function normalizeSearchParam(value: string | string[] | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.trim() || undefined;
+}
+
 /** Rótulo traduzido quando conhecido; o código original quando não. */
 export function labelOrRaw(labels: Record<string, string>, code: string): string {
   return labels[code] ?? code;

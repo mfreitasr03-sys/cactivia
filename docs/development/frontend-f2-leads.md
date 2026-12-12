@@ -16,7 +16,9 @@ leitura; nenhuma regra de permissão, elegibilidade ou exclusão muda.
   contagem, paginação anterior/próxima e estado vazio com caminho para
   Importações.
 - **Busca**: campo no topo (formulário GET, sem JavaScript obrigatório),
-  parâmetro `q` preservado em chips e paginação.
+  parâmetro `q` preservado em chips e paginação. Parâmetro repetido na URL
+  (`?q=a&q=b`, que o Next entrega como array) é tratado como ausente por
+  `normalizeSearchParam` — vale também para `page` e `universe`, nunca erro.
   `listContacts` (`packages/core/src/records/contacts.ts`) ganha
   `opts.query` opcional: somente leitura via `withMember`, SQL
   parametrizado com `ilike` escapado (`%`, `_` e `\` do usuário são texto,

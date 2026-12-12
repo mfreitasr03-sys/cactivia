@@ -8,6 +8,7 @@ import {
   maskChannelValue,
   maskEmail,
   maskPhone,
+  normalizeSearchParam,
   PERMISSION_SOURCE_LABELS,
   PURPOSE_LABELS,
   summarizePermission,
@@ -87,6 +88,17 @@ describe('contacts-ui: apresentação modelo conversa (F2)', () => {
     expect(friendlyDate(iso(new Date(2025, 0, 5, 10, 0)), now)).toBe('05/01/2025');
     expect(friendlyDate(null, now)).toBe('—');
     expect(friendlyDate('não é data', now)).toBe('—');
+  });
+
+  it('parâmetro da URL: só string vale; repetido (array) vira ausente, sem erro', () => {
+    expect(normalizeSearchParam('ana')).toBe('ana');
+    expect(normalizeSearchParam('  ana  ')).toBe('ana');
+    expect(normalizeSearchParam('')).toBeUndefined();
+    expect(normalizeSearchParam('   ')).toBeUndefined();
+    expect(normalizeSearchParam(undefined)).toBeUndefined();
+    // ?q=a&q=b chega como string[] no searchParams do Next: nunca lança.
+    expect(normalizeSearchParam(['a', 'b'])).toBeUndefined();
+    expect(normalizeSearchParam([])).toBeUndefined();
   });
 
   it('traduções conhecidas; código desconhecido volta como veio', () => {

@@ -10,6 +10,7 @@ import {
   friendlyDate,
   labelOrRaw,
   maskChannelValue,
+  normalizeSearchParam,
   PERMISSION_STATE_LABELS,
   summarizePermission,
   UNIVERSE_LABELS,
@@ -60,13 +61,21 @@ export default async function ContatosPage({
   searchParams,
 }: {
   params: Promise<{ orgId: string }>;
-  searchParams: Promise<{ page?: string; universe?: string; q?: string }>;
+  searchParams: Promise<{
+    page?: string | string[];
+    universe?: string | string[];
+    q?: string | string[];
+  }>;
 }) {
   const { orgId } = await params;
   const sp = await searchParams;
-  const page = Math.max(1, Number(sp.page ?? '1') || 1);
-  const universe = sp.universe === 'customer' || sp.universe === 'lead' ? sp.universe : undefined;
-  const query = sp.q?.trim().slice(0, 100) || undefined;
+  // Parâmetro repetido na URL chega como array: normalizeSearchParam o trata
+  // como ausente (nunca erro) para page, universe e q.
+  const page = Math.max(1, Number(normalizeSearchParam(sp.page) ?? '1') || 1);
+  const universeParam = normalizeSearchParam(sp.universe);
+  const universe =
+    universeParam === 'customer' || universeParam === 'lead' ? universeParam : undefined;
+  const query = normalizeSearchParam(sp.q)?.slice(0, 100);
   const { user, organization } = await requireMemberPage(orgId, `/o/${orgId}/contatos`);
   const result = await listContacts(
     getDb(),
