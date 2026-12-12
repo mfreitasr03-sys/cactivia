@@ -1,0 +1,40 @@
+# Documentação — CactivIA
+
+Índice da documentação do projeto, agrupado por área. Para a visão geral e como rodar localmente, ver o [README](../README.md).
+
+## Produto
+
+- [Visão](product/vision.md) — visão, universos, diferenciais e princípios do produto.
+- [Requisitos do produto](product/product-requirements.md) — requisitos funcionais, não funcionais e regras de governança.
+- [Escopo do MVP](product/mvp-scope.md) — o que entra no MVP, o que fica fora e real × sandbox × simulação.
+
+## Arquitetura
+
+- [Visão geral da arquitetura](architecture/overview.md) — arquitetura geral, módulos, fluxos, filas, testes e deploy.
+- [Decisões de arquitetura (ADRs)](architecture/architecture-decisions.md) — registro das decisões arquiteturais e suas justificativas.
+- [Modelo de dados](architecture/data-model.md) — modelo inicial de entidades.
+- [Context Engine](architecture/context-engine.md) — especificação do Context Engine.
+- [Autonomy Engine](architecture/autonomy-engine.md) — autonomia, send gate, escalonamento e kill switch.
+- [WhatsApp](architecture/whatsapp.md) — canal WhatsApp: templates, janela de 24 h, contexto, custos e qualidade.
+- [Integrações](architecture/integrations.md) — CSV, CRMs, e-mail, WhatsApp, LLM e webhooks.
+- [Segurança](architecture/security.md) — multi-tenancy, LGPD, auditoria e segurança.
+
+## Desenvolvimento
+
+- [Roadmap](development/roadmap.md) — etapas, critérios de aceite e riscos.
+- [Ambientes](development/environments.md) — ambientes local, teste e produção; papéis de banco e versões.
+- [Diretrizes de desenvolvimento](development/development-guidelines.md) — regras de código, testes, banco e PRs.
+- [Etapa 2 — Núcleo Operacional](development/etapa-2.md) — especificação da Etapa 2.
+- [Etapa 2.7a — Infraestrutura HMAC e serviço de supressão](development/etapa-2-7a.md) — HMAC e supressão de contatos.
+- [Etapa 2.7c-1 — Núcleo de exclusão de contato (D12)](development/etapa-2-7c-1.md) — exclusão de contato.
+- [Etapa 2.7c-2 — Anti-ressurreição na consolidação](development/etapa-2-7c-2.md) — impedir retorno de contato excluído na consolidação.
+- [Etapa 2.7c-3 — Expurgo de arquivos-fonte](development/etapa-2-7c-3.md) — expurgo de arquivos-fonte (W1/S1/G1/A1 + B1/X1).
+- [Etapa 2.7c-5 — Exclusão assíncrona](development/etapa-2-7c-5.md) — exclusão assíncrona acima do teto síncrono.
+- [Etapa 2.8 — Context Engine v1 determinístico](development/etapa-2-8.md) — primeira versão determinística do Context Engine.
+- [Frontend F1 — Casca + temas](development/frontend-f1-casca-temas.md) — casca da interface e temas.
+- [Frontend F2 — Contatos em modelo conversa](development/frontend-f2-leads.md) — tela de contatos/leads em modelo conversa.
+- [Frontend F3 — Importações em modelo conversa](development/frontend-f3-importacoes.md) — tela de importações em modelo conversa.
+
+## Decisões abertas
+
+- [Decisões pendentes](open-decisions.md) — decisões pendentes de aprovação.
