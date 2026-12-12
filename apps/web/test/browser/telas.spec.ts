@@ -214,7 +214,11 @@ test('7. reativação: criar lista em rascunho, montar e recalcular (celular, te
   await owner.evaluate(() => window.localStorage.setItem('cactivia-tema', 'dark'));
   await owner.reload();
   await expect(owner.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await owner.getByRole('link', { name: 'Reativação' }).click();
+  await owner
+    .getByRole('navigation', { name: 'Navegação' })
+    .last()
+    .getByRole('link', { name: 'Reativação', exact: true })
+    .click();
   await expect(owner).toHaveURL(new RegExp(`/o/${orgId}/reativacao$`));
   await expect(owner.getByRole('heading', { name: 'Reativação' })).toBeVisible();
   await expect(owner.getByText('Nenhuma lista ainda.')).toBeVisible();
@@ -228,7 +232,7 @@ test('7. reativação: criar lista em rascunho, montar e recalcular (celular, te
   // (Elegível ordenado e bloqueado sem nota são provados na integração:
   // o servidor de browser do CI não recebe o keyring de supressão, e sem
   // ele a elegibilidade falha fechada como "não confirmado".)
-  await expect(owner.getByText('0 contato(s)')).toBeVisible();
+  await expect(owner.getByText(/0 contato\(s\):/)).toBeVisible();
 
   await Promise.all([
     owner.waitForResponse(
