@@ -51,6 +51,20 @@ negócio muda.
     truncamentos principais com `title`, estado vazio menciona o filtro
     ativo, identificador interno da importação fora da lista.
 
+## Correções da auditoria (antes do merge)
+
+- **"Buscando…" de verdade**: a busca intercepta o envio e navega pelo
+  roteador dentro de uma transição — o estado pendente existe até a tela
+  nova chegar, com anúncio para leitor de tela. A URL final é idêntica à
+  do GET nativo (mesmos parâmetros e ordem, filtro preservado), provado
+  em `search-ui.test.ts`.
+- **Criar lista sem formulário morto**: se a montagem falhar, o formulário
+  destrava com alerta, link para a lista criada e "Tentar montar de novo"
+  remontando a mesma lista (sem duplicar; campos travados). Se a abertura
+  da lista travar por mais de 8 segundos, destrava com o mesmo link. No
+  caminho feliz o anti-flash continua: nada de "Nenhuma lista ainda"
+  piscando antes da navegação.
+
 ## Limites registrados
 
 - Latência estrutural da demonstração (worker em Virginia, banco em

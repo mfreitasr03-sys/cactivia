@@ -1,21 +1,18 @@
 'use client';
 
-import { useFormStatus } from 'react-dom';
-import type { ReactNode } from 'react';
-
-function SubmitButton({ className }: { className: string }) {
-  const { pending } = useFormStatus();
-  return (
-    <button type="submit" disabled={pending} aria-busy={pending || undefined} className={className}>
-      {pending ? 'Buscando…' : 'Buscar'}
-    </button>
-  );
-}
+import { useTransition, type FormEvent, type ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
+import { buildSearchHref } from '../../lib/search-ui';
 
 /**
- * Busca por GET com feedback no botão. A caixa é remontada quando o termo
- * da URL muda (`key` no input, em quem chama): ao voltar pelo navegador,
- * o texto exibido volta a ser o da URL, não o da busca anterior.
+ * Busca com feedback real no botão: o envio é interceptado e a navegação
+ * acontece pelo roteador dentro de uma transição, então o estado
+ * pendente existe até a tela nova substituir a atual. (Com GET nativo o
+ * `pending` nunca ligava e o "Buscando…" não aparecia.) A URL final é a
+ * mesma do GET — mesmos parâmetros, mesma ordem — e o Voltar do
+ * navegador continua funcionando. A caixa é remontada quando o termo da
+ * URL muda (`key` no input, em quem chama): ao voltar, o texto exibido
+ * volta a ser o da URL, não o da busca anterior.
  */
 export function SearchForm({
   action,
@@ -28,10 +25,42 @@ export function SearchForm({
   submitClassName: string;
   children: ReactNode;
 }) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const entries: [string, string][] = [];
+    new FormData(event.currentTarget).forEach((value, name) => {
+      if (typeof value === 'string') entries.push([name, value]);
+    });
+    const href = buildSearchHref(action, entries);
+    startTransition(() => {
+      router.push(href);
+    });
+  }
+
   return (
-    <form method="get" action={action} role="search" className={className}>
+    <form
+      method="get"
+      action={action}
+      role="search"
+      aria-busy={pending || undefined}
+      className={className}
+      onSubmit={onSubmit}
+    >
       {children}
-      <SubmitButton className={submitClassName} />
+      <button
+        type="submit"
+        disabled={pending}
+        aria-busy={pending || undefined}
+        className={submitClassName}
+      >
+        {pending ? 'Buscando…' : 'Buscar'}
+      </button>
+      <span role="status" aria-live="polite" className="sr-only">
+        {pending ? 'Buscando…' : ''}
+      </span>
     </form>
   );
 }
