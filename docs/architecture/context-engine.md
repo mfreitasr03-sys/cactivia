@@ -70,7 +70,7 @@ type Fact = {
   kind: "last_interaction" | "product_interest" | "proposal_sent" | "loss_reason" | "purchase" | "meeting" | "owner" | "other";
   statement: string;                // frase neutra, ex.: "Proposta enviada em 2025-03-10"
   value?: unknown;                  // dado estruturado
-  evidenceEventIds: string[];       // obrigatório, ≥ 1
+  evidence: { type: 'timeline_event' | 'deal' | 'field_observation' | 'contact' | 'company'; id: string }[]; // obrigatório, ≥ 1 (D-2 da 2.8)
   origin: "structured" | "extracted";
 };
 
@@ -78,7 +78,7 @@ type Inference = {
   id: string;
   statement: string;                // ex.: "Provável objeção de preço"
   rationale: string;
-  evidenceEventIds: string[];
+  evidence: { type: string; id: string }[]; // evidência tipada (D-2 da 2.8)
   confidence: number;               // 0..1
   usableInMessage: boolean;         // decidido por regra (§7)
 };
@@ -183,9 +183,10 @@ Calculada em `recovery` sobre o `ContextPackage` e a elegibilidade; determiníst
 ## 11. Interfaces
 
 ```ts
-interface ContextEngine {
-  build(input: { organizationId: string; contactId: string; campaignId: string }): Promise<ContextPackage>;
-}
+// Etapa 2.8 (D-1): snapshot ancorado em (organização, contato), sem
+// campaignId — campanha/candidato nascem na 2.9 e referenciam o snapshot.
+buildContextSnapshot(tx, organizationId, { contactId, asOf }): Promise<{ snapshotId, package, reused }>
+getLatestContextSnapshot(tx, { contactId }): Promise<Snapshot | null>
 ```
 
-Persistência: cada `build` gera um `context_snapshots` imutável vinculado ao candidato e às `ai_invocations` usadas.
+Persistência: cada construção gera (ou reutiliza, por fingerprint) um `context_snapshots` imutável vinculado ao contato; o candidato da 2.9 guarda a referência ao snapshot usado. `ai_invocations` nasce na 2.10.

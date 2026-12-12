@@ -1,0 +1,297 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createDatabase } from '@retorna/db';
+import { FakeLlm } from '../src/ai';
+import {
+  ContextError,
+  buildContextSnapshotForMember,
+  buildContextSnapshotSystem,
+  buildContextSnapshotsForOrg,
+  getLatestContextSnapshotForMember,
+} from '../src/context';
+import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
+import { urls } from './env';
+
+/**
+ * Etapa 2.8: Context Engine v1 ponta a ponta — persistência imutável,
+ * dedupe por fingerprint, cadeia supersedes, isolamento entre organizações,
+ * sensível/raw fora do snapshot, sem histórico → neutral, cascata na
+ * exclusão do contato e porta LLM sem vazar fato.
+ */
+
+const webDb = createDatabase(urls.app, 'test-core-context-web');
+const workerDb = createDatabase(process.env['DATABASE_URL_WORKER']!, 'test-core-context-worker');
+const migrator = new pg.Pool({ connectionString: urls.migrator });
+const appPool = new pg.Pool({ connectionString: urls.app });
+const AS_OF = new Date('2026-12-12T12:00:00.000Z');
+
+let seq = 0;
+async function makeOrg() {
+  seq++;
+  const user: AuthenticatedUser = {
+    id: randomUUID(),
+    email: `context-${seq}-${randomUUID()}@x.test`,
+  };
+  const org = await createOrganization(
+    webDb,
+    user,
+    { name: `Org Contexto ${seq}`, timezone: 'America/Sao_Paulo' },
+    { allowedEmails: [user.email] },
+  );
+  return { ctx: { organizationId: org.organizationId, userId: user.id } };
+}
+
+async function withOrgSql<T>(orgId: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  const client = await migrator.connect();
+  try {
+    await client.query(`select set_config('app.organization_id', $1, false)`, [orgId]);
+    return await fn(client);
+  } finally {
+    await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+    client.release();
+  }
+}
+
+/** Contato completo com segredos plantados em raw, nota livre e evento sensível. */
+async function seedComplete(orgId: string): Promise<string> {
+  return withOrgSql(orgId, async (c) => {
+    const { rows: co } = await c.query<{ id: string }>(
+      `insert into app.companies (organization_id, name, name_normalized, segment, raw)
+       values ($1, 'Empresa Exemplo', 'empresa exemplo', 'varejo', '{"segredo":"RAW-EMPRESA"}'::jsonb)
+       returning id`,
+      [orgId],
+    );
+    const { rows: ct } = await c.query<{ id: string }>(
+      `insert into app.contacts
+         (organization_id, full_name, universe, owner_name, company_id, raw)
+       values ($1, 'Pessoa', 'lead', 'Ana', $2, '{"segredo":"RAW-CONTATO"}'::jsonb)
+       returning id`,
+      [orgId, co[0]!.id],
+    );
+    const contactId = ct[0]!.id;
+    await c.query(
+      `insert into app.deals
+         (organization_id, contact_id, stage, status, product_names, loss_reason_raw, opened_at, raw)
+       values ($1, $2, 'proposal', 'open', array['Plano Pro'], 'TEXTO-LIVRE-PERDA',
+               '2026-11-01T00:00:00Z', '{"segredo":"RAW-DEAL"}'::jsonb)`,
+      [orgId, contactId],
+    );
+    await c.query(
+      `insert into app.timeline_events
+         (organization_id, contact_id, type, direction, occurred_at, summary, body, sensitivity, source, dedup_key)
+       values
+         ($1, $2, 'message', 'inbound', '2026-11-20T00:00:00Z', 'RESUMO-SECRETO', 'CORPO-SECRETO', 'normal', 'csv_import', $3),
+         ($1, $2, 'proposal', 'outbound', '2026-11-22T00:00:00Z', null, null, 'normal', 'csv_import', $4),
+         ($1, $2, 'note', null, '2026-11-25T00:00:00Z', 'EVENTO-SENSIVEL', null, 'sensitive', 'csv_import', $5)`,
+      [orgId, contactId, randomUUID(), randomUUID(), randomUUID()],
+    );
+    return contactId;
+  });
+}
+
+async function seedEmpty(orgId: string): Promise<string> {
+  return withOrgSql(orgId, async (c) => {
+    const { rows } = await c.query<{ id: string }>(
+      `insert into app.contacts (organization_id, full_name, universe)
+       values ($1, 'Sem Histórico', 'lead') returning id`,
+      [orgId],
+    );
+    return rows[0]!.id;
+  });
+}
+
+afterAll(async () => {
+  await Promise.allSettled([
+    webDb.$client.end(),
+    workerDb.$client.end(),
+    migrator.end(),
+    appPool.end(),
+  ]);
+});
+
+describe('Context Engine v1 (2.8)', () => {
+  it('constrói, persiste e deduplica por fingerprint; sensível/raw/texto livre fora', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+
+    const first = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    expect(first.reused).toBe(false);
+    expect(first.package.sufficiency.level).toBe('sufficient');
+    expect(first.package.strategy).toBe('contextual');
+    expect(first.package.inferences).toEqual([]);
+    expect(first.package.facts.every((f) => f.evidence.length >= 1)).toBe(true);
+    const serialized = JSON.stringify(first.package);
+    for (const secret of [
+      'RAW-EMPRESA',
+      'RAW-CONTATO',
+      'RAW-DEAL',
+      'TEXTO-LIVRE-PERDA',
+      'RESUMO-SECRETO',
+      'CORPO-SECRETO',
+      'EVENTO-SENSIVEL',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    // Evento sensível nem entra na timeline resumida.
+    expect(first.package.timelineTotal).toBe(2);
+
+    const again = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    expect(again.reused).toBe(true);
+    expect(again.snapshotId).toBe(first.snapshotId);
+
+    const latest = await getLatestContextSnapshotForMember(webDb, ctx, { contactId });
+    expect(latest?.snapshotId).toBe(first.snapshotId);
+  });
+
+  it('mudança de entrada gera snapshot novo com supersedes; anterior preservado', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    const first = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+
+    await withOrgSql(ctx.organizationId, (c) =>
+      c.query(
+        `update app.deals set product_names = array['Plano Enterprise']
+                where contact_id = $1`,
+        [contactId],
+      ),
+    );
+    const second = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    expect(second.reused).toBe(false);
+    expect(second.snapshotId).not.toBe(first.snapshotId);
+    expect(second.package.inputFingerprint).not.toBe(first.package.inputFingerprint);
+
+    const rows = await withOrgSql(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ id: string; supersedes_id: string | null }>(
+        `select id, supersedes_id from app.context_snapshots
+          where contact_id = $1 order by created_at, id`,
+        [contactId],
+      );
+      return rows;
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows.find((r) => r.id === second.snapshotId)?.supersedes_id).toBe(first.snapshotId);
+  });
+
+  it('sem histórico → insufficient + neutral sem erro; cascata apaga snapshots', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedEmpty(ctx.organizationId);
+    const built = await buildContextSnapshotSystem(workerDb, ctx.organizationId, {
+      contactId,
+      asOf: AS_OF,
+    });
+    expect(built.package.sufficiency.level).toBe('insufficient');
+    expect(built.package.strategy).toBe('neutral');
+    expect(built.package.strategyReason).toBe('no_history');
+
+    await withOrgSql(ctx.organizationId, (c) =>
+      c.query(`delete from app.contacts where id = $1`, [contactId]),
+    );
+    const remaining = await withOrgSql(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ n: number }>(
+        `select count(*)::int as n from app.context_snapshots where contact_id = $1`,
+        [contactId],
+      );
+      return rows[0]!.n;
+    });
+    expect(remaining).toBe(0);
+  });
+
+  it('isolamento: contato de outra organização é erro, sem snapshot', async () => {
+    const a = await makeOrg();
+    const b = await makeOrg();
+    const contactId = await seedComplete(a.ctx.organizationId);
+    await expect(
+      buildContextSnapshotForMember(webDb, b.ctx, { contactId, asOf: AS_OF }),
+    ).rejects.toMatchObject({ name: 'ContextError', code: 'contact_not_found' });
+    await expect(
+      getLatestContextSnapshotForMember(webDb, b.ctx, { contactId }),
+    ).resolves.toBeNull();
+    const count = await withOrgSql(b.ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ n: number }>(
+        `select count(*)::int as n from app.context_snapshots`,
+      );
+      return rows[0]!.n;
+    });
+    expect(count).toBe(0);
+  });
+
+  it('imutabilidade: UPDATE e DELETE recusados para o papel da web', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    const built = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+
+    const client = await appPool.connect();
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      await expect(
+        client.query(`update app.context_snapshots set strategy = 'neutral' where id = $1`, [
+          built.snapshotId,
+        ]),
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        client.query(`delete from app.context_snapshots where id = $1`, [built.snapshotId]),
+      ).rejects.toThrow(/permission denied/i);
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+  });
+
+  it('extrator malicioso não produz fato (porta D9 não vaza)', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    const malicious = new FakeLlm([
+      { kind: 'objection', statement: 'Sem evidência', evidenceEventIds: [], confidence: 0.99 },
+      {
+        kind: 'objection',
+        statement: 'Evidência inventada',
+        evidenceEventIds: [randomUUID()],
+        confidence: 0.99,
+      },
+    ]);
+    const withExtractor = await buildContextSnapshotForMember(webDb, ctx, {
+      contactId,
+      asOf: AS_OF,
+      extractor: malicious,
+    });
+    expect(withExtractor.package.inferences).toEqual([]);
+    expect(withExtractor.package.facts.every((f) => f.origin === 'structured')).toBe(true);
+    expect(JSON.stringify(withExtractor.package)).not.toContain('objection');
+  });
+
+  it('lote sob demanda: constrói, reutiliza e isola falha por contato', async () => {
+    const { ctx } = await makeOrg();
+    const complete = await seedComplete(ctx.organizationId);
+    const empty = await seedEmpty(ctx.organizationId);
+    const { withTenant } = await import('@retorna/db');
+    const summary = await withTenant(workerDb, ctx.organizationId, (tx) =>
+      buildContextSnapshotsForOrg(tx, ctx.organizationId, {
+        asOf: AS_OF,
+        contactIds: [complete, empty, randomUUID()],
+      }),
+    );
+    expect(summary).toMatchObject({ requested: 3, built: 2, reused: 0 });
+    expect(summary.failed).toHaveLength(1);
+    expect(summary.failed[0]!.code).toBe('contact_not_found');
+    const again = await withTenant(workerDb, ctx.organizationId, (tx) =>
+      buildContextSnapshotsForOrg(tx, ctx.organizationId, {
+        asOf: AS_OF,
+        contactIds: [complete, empty],
+      }),
+    );
+    expect(again).toMatchObject({ requested: 2, built: 0, reused: 2, failed: [] });
+  });
+
+  it('erro tipado para contato inexistente', async () => {
+    const { ctx } = await makeOrg();
+    const err = await buildContextSnapshotForMember(webDb, ctx, {
+      contactId: randomUUID(),
+      asOf: AS_OF,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ContextError);
+    expect((err as ContextError).code).toBe('contact_not_found');
+  });
+});
