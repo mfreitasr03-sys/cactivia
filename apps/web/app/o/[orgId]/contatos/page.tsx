@@ -1,4 +1,6 @@
 import Link from 'next/link';
+import { PendingLink } from '../../../../components/app/pending-link';
+import { SearchForm } from '../../../../components/app/search-form';
 import { listContacts } from '@retorna/core/records';
 import { AppShell, PageTitle } from '../../../../components/app/app-shell';
 import { Alert } from '../../../../components/ui/alert';
@@ -6,6 +8,7 @@ import { requireMemberPage } from '../../../../lib/auth/page';
 import { getDb } from '../../../../lib/db';
 import {
   CHANNEL_LABELS,
+  contactsHref,
   contactInitials,
   friendlyDate,
   labelOrRaw,
@@ -90,18 +93,13 @@ export default async function ContatosPage({
   const totalPages = Math.max(1, Math.ceil(result.total / result.pageSize));
   const now = new Date();
   const base = `/o/${orgId}/contatos`;
-  const qs = (p: number, u: string | undefined = universe) => {
-    const parts = [`page=${p}`];
-    if (u) parts.push(`universe=${u}`);
-    if (query) parts.push(`q=${encodeURIComponent(query)}`);
-    return `${base}?${parts.join('&')}`;
-  };
+  // "Todos" é universe ausente de verdade (contactsHref não carrega filtro).
   const chip = (label: string, u: string | undefined) => {
     const active = universe === u;
     return (
-      <Link
-        href={qs(1, u)}
-        aria-current={active ? 'page' : undefined}
+      <PendingLink
+        href={contactsHref(base, { universe: u, query })}
+        ariaCurrent={active ? 'page' : undefined}
         className={`inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold ${
           active
             ? 'bg-petroleo text-sobre-acento'
@@ -109,7 +107,7 @@ export default async function ContatosPage({
         }`}
       >
         {label}
-      </Link>
+      </PendingLink>
     );
   };
 
@@ -118,15 +116,20 @@ export default async function ContatosPage({
       <div className="mx-auto max-w-3xl">
         <PageTitle
           title="Contatos"
-          intro="Contatos incorporados pelas importações. Canal presente não é autorização: o estado exibido é o da permissão registrada, e a elegibilidade para abordagem é decidida na Etapa 2.7."
+          intro="Contatos incorporados pelas importações. Canal presente não é autorização: o estado exibido é o da permissão registrada, e quem pode ser abordado é decidido contato a contato, com o motivo."
         />
 
-        <form method="get" action={base} role="search" className="mb-4 flex gap-2">
+        <SearchForm
+          action={base}
+          className="mb-4 flex gap-2"
+          submitClassName="min-h-11 shrink-0 rounded-full bg-petroleo px-4 text-sm font-semibold text-sobre-acento hover:opacity-90 disabled:opacity-60"
+        >
           {universe ? <input type="hidden" name="universe" value={universe} /> : null}
           <label className="sr-only" htmlFor="busca-contatos">
             Buscar por nome ou empresa
           </label>
           <input
+            key={query ?? ''}
             id="busca-contatos"
             type="search"
             name="q"
@@ -134,21 +137,15 @@ export default async function ContatosPage({
             placeholder="Buscar por nome ou empresa"
             className="min-h-11 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-base text-tinta placeholder:text-tinta-suave"
           />
-          <button
-            type="submit"
-            className="min-h-11 shrink-0 rounded-full bg-petroleo px-4 text-sm font-semibold text-sobre-acento hover:opacity-90"
-          >
-            Buscar
-          </button>
           {query ? (
-            <Link
-              href={universe ? `${base}?universe=${universe}` : base}
+            <PendingLink
+              href={contactsHref(base, { universe })}
               className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold text-tinta-suave hover:text-tinta"
             >
               Limpar
-            </Link>
+            </PendingLink>
           ) : null}
-        </form>
+        </SearchForm>
 
         <div className="mb-4 flex flex-wrap items-center gap-2">
           {chip('Todos', undefined)}
@@ -161,9 +158,10 @@ export default async function ContatosPage({
           <Alert tone="aviso">
             {query ? (
               <>
-                Nenhum contato encontrado para “{query}”.{' '}
+                Nenhum contato encontrado para “{query}”
+                {universe ? ` em ${universe === 'lead' ? 'Leads' : 'Clientes'}` : ''}.{' '}
                 <Link className="underline" href={base}>
-                  Limpar a busca
+                  Limpar busca e filtro
                 </Link>
               </>
             ) : (
@@ -182,17 +180,19 @@ export default async function ContatosPage({
               const state = summarizePermission(c.channels.length, c.permissionTails, now);
               return (
                 <li key={c.contactId}>
-                  <Link
+                  <PendingLink
                     href={`${base}/${c.contactId}`}
                     className="flex min-h-16 items-center gap-3 px-4 py-3 hover:bg-petroleo-claro/50"
                   >
                     <Avatar fullName={c.fullName} />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-baseline gap-2">
-                        <span className="truncate font-semibold">{c.fullName ?? 'Sem nome'}</span>
+                        <span className="truncate font-semibold" title={c.fullName ?? undefined}>
+                          {c.fullName ?? 'Sem nome'}
+                        </span>
                         {c.lastInteractionAt ? (
                           <span className="ml-auto shrink-0 text-xs text-tinta-suave">
-                            {friendlyDate(c.lastInteractionAt, now)}
+                            {friendlyDate(c.lastInteractionAt, now, organization.timezone)}
                           </span>
                         ) : null}
                       </span>
@@ -224,7 +224,7 @@ export default async function ContatosPage({
                         ) : null}
                       </span>
                     </span>
-                  </Link>
+                  </PendingLink>
                 </li>
               );
             })}
@@ -236,7 +236,7 @@ export default async function ContatosPage({
             {page > 1 ? (
               <Link
                 className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
-                href={qs(page - 1)}
+                href={contactsHref(base, { page: page - 1, universe, query })}
               >
                 ← Anterior
               </Link>
@@ -247,7 +247,7 @@ export default async function ContatosPage({
             {page < totalPages ? (
               <Link
                 className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
-                href={qs(page + 1)}
+                href={contactsHref(base, { page: page + 1, universe, query })}
               >
                 Próxima →
               </Link>

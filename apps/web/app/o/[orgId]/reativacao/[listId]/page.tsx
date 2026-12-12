@@ -8,6 +8,9 @@ import {
 } from '@retorna/core/recovery';
 import { AppShell, PageTitle } from '../../../../../components/app/app-shell';
 import { RecalculateButton } from '../../../../../components/app/recovery-actions';
+import { PendingLink } from '../../../../../components/app/pending-link';
+import { SearchForm } from '../../../../../components/app/search-form';
+import { formatDateTime } from '../../../../../lib/dates-ui';
 import { Alert } from '../../../../../components/ui/alert';
 import { requireMemberPage } from '../../../../../lib/auth/page';
 import { getDb } from '../../../../../lib/db';
@@ -15,7 +18,6 @@ import {
   CHANNEL_LABELS,
   contactInitials,
   ELIGIBILITY_REASON_LABELS,
-  friendlyDate,
   labelOrRaw,
   normalizeSearchParam,
   PURPOSE_LABELS,
@@ -55,7 +57,7 @@ function CandidateItem({
     .join(' · ');
   return (
     <li>
-      <Link
+      <PendingLink
         href={`/o/${orgId}/reativacao/${listId}/${candidate.contactId}`}
         className="flex min-h-11 items-center gap-3 rounded-[var(--radius-painel)] border border-linha bg-superficie p-3 hover:border-petroleo"
       >
@@ -67,7 +69,9 @@ function CandidateItem({
         </span>
         <span className="grid min-w-0 flex-1 gap-0.5">
           <span className="flex flex-wrap items-center gap-2">
-            <span className="truncate font-bold">{candidate.fullName ?? 'Sem nome'}</span>
+            <span className="truncate font-bold" title={candidate.fullName ?? undefined}>
+              {candidate.fullName ?? 'Sem nome'}
+            </span>
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${BADGE_CLASSES[candidate.eligibilityResult] ?? BADGE_CLASSES.unknown}`}
             >
@@ -97,7 +101,7 @@ function CandidateItem({
             <span className="block text-xs text-tinta-suave">pontos</span>
           </span>
         ) : null}
-      </Link>
+      </PendingLink>
     </li>
   );
 }
@@ -144,7 +148,6 @@ export default async function ReativacaoListaPage({
   const counts = list.counts;
   const canWrite = (RECOVERY_WRITE_ROLES as readonly string[]).includes(role);
   const totalPages = Math.max(1, Math.ceil(total / detail.pageSize));
-  const now = new Date();
   const chip = (active: boolean) =>
     `inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold ${
       active
@@ -171,7 +174,7 @@ export default async function ReativacaoListaPage({
         <Alert tone="info">
           Rascunho — nada é enviado a partir desta lista.{' '}
           {list.lastCalculatedAt
-            ? `Calculada em ${new Date(list.lastCalculatedAt).toLocaleString('pt-BR')} (${friendlyDate(list.lastCalculatedAt, now)}). Se a base mudou desde então, recalcule para atualizar a foto.`
+            ? `Calculada em ${formatDateTime(list.lastCalculatedAt, organization.timezone)}. Se a base mudou desde então, recalcule para atualizar a foto.`
             : 'Esta lista ainda não foi calculada.'}
         </Alert>
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -182,21 +185,29 @@ export default async function ReativacaoListaPage({
           {canWrite ? <RecalculateButton orgId={orgId} listId={listId} /> : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link className={chip(!filter)} href={hrefFor({ filtro: '' })}>
+          <PendingLink className={chip(!filter)} href={hrefFor({ filtro: '' })}>
             Todos
-          </Link>
-          <Link className={chip(filter === 'eligible')} href={hrefFor({ filtro: 'eligible' })}>
+          </PendingLink>
+          <PendingLink
+            className={chip(filter === 'eligible')}
+            href={hrefFor({ filtro: 'eligible' })}
+          >
             Pode abordar
-          </Link>
-          <Link
+          </PendingLink>
+          <PendingLink
             className={chip(filter === 'not_eligible')}
             href={hrefFor({ filtro: 'not_eligible' })}
           >
             Não pode abordar
-          </Link>
-          <form className="flex flex-1 gap-2" action={`/o/${orgId}/reativacao/${listId}`}>
+          </PendingLink>
+          <SearchForm
+            action={`/o/${orgId}/reativacao/${listId}`}
+            className="flex flex-1 gap-2"
+            submitClassName={`${chip(false)} disabled:opacity-60`}
+          >
             {filter ? <input type="hidden" name="filtro" value={filter} /> : null}
             <input
+              key={query ?? ''}
               type="search"
               name="q"
               defaultValue={query ?? ''}
@@ -204,10 +215,7 @@ export default async function ReativacaoListaPage({
               aria-label="Buscar por nome ou empresa"
               className="min-h-11 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-sm"
             />
-            <button type="submit" className={chip(false)}>
-              Buscar
-            </button>
-          </form>
+          </SearchForm>
         </div>
         {candidates.length === 0 ? (
           <section className="rounded-[var(--radius-painel)] border border-linha bg-superficie p-6 text-center">

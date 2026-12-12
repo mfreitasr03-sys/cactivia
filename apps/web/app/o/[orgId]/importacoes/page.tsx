@@ -32,6 +32,7 @@ export default async function ImportacoesPage({ params }: { params: Promise<{ or
         initialJobs={jobs}
         declarationVersions={declarationVersions}
         canImport={canImport}
+        timeZone={organization.timezone}
       />
     </AppShell>
   );

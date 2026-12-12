@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { PendingLink } from '../../../../components/app/pending-link';
 import { listRecoveryLists, RECOVERY_WRITE_ROLES } from '@retorna/core/recovery';
 import { AppShell, PageTitle } from '../../../../components/app/app-shell';
 import { CreateRecoveryListForm } from '../../../../components/app/recovery-actions';
@@ -51,12 +51,14 @@ export default async function ReativacaoPage({ params }: { params: Promise<{ org
           <ul className="grid gap-3">
             {lists.map((list) => (
               <li key={list.id}>
-                <Link
+                <PendingLink
                   href={`/o/${orgId}/reativacao/${list.id}`}
                   className="grid min-h-11 gap-2 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4 hover:border-petroleo"
                 >
                   <span className="flex flex-wrap items-center gap-2">
-                    <span className="text-base font-bold">{list.name}</span>
+                    <span className="text-base font-bold" title={list.name}>
+                      {list.name}
+                    </span>
                     <span className="rounded-full border border-linha bg-papel px-2.5 py-0.5 text-xs font-semibold text-tinta-suave">
                       Rascunho
                     </span>
@@ -68,10 +70,10 @@ export default async function ReativacaoPage({ params }: { params: Promise<{ org
                   </span>
                   <span className="text-sm">
                     {list.lastCalculatedAt
-                      ? `${list.counts.eligible} pode(m) ser abordado(s) de ${list.counts.total} · calculada em ${friendlyDate(list.lastCalculatedAt, now)}`
+                      ? `${list.counts.eligible} pode(m) ser abordado(s) de ${list.counts.total} · calculada em ${friendlyDate(list.lastCalculatedAt, now, organization.timezone)}`
                       : 'Ainda não calculada.'}
                   </span>
-                </Link>
+                </PendingLink>
               </li>
             ))}
           </ul>

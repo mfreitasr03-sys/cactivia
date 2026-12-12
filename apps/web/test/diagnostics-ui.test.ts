@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   acceptanceRate,
   diagnosticView,
+  fieldLabel,
+  limitationMessages,
+  permissionsExplanation,
   isJobNotFoundError,
   issueInfo,
   showsFinalDiagnostic,
@@ -77,5 +80,29 @@ describe('diagnostics-ui: apresentação do diagnóstico final', () => {
     expect(isJobNotFoundError(new Error('ECONNREFUSED'))).toBe(false);
     expect(isJobNotFoundError(new Error('job_not_found'))).toBe(false);
     expect(isJobNotFoundError(null)).toBe(false);
+  });
+});
+
+describe('diagnostics-ui: leitura pós-teste da demo', () => {
+  it('limitações não se repetem e códigos conhecidos têm mensagem própria', () => {
+    const messages = limitationMessages([
+      'no_external_id',
+      'no_reference_date',
+      'no_external_id',
+      'codigo_desconhecido_a',
+      'codigo_desconhecido_b',
+    ]);
+    expect(messages).toHaveLength(3);
+    expect(messages[0]).toContain('identificador externo');
+    expect(messages[1]).toContain('data de referência');
+  });
+
+  it('campo em linguagem simples e conta de permissões explicada', () => {
+    expect(fieldLabel('phone')).toBe('telefone');
+    expect(fieldLabel('whatsapp')).toBe('WhatsApp');
+    expect(fieldLabel(null)).toBe('—');
+    expect(permissionsExplanation(42)).toContain('42');
+    expect(permissionsExplanation(42)).toContain('por canal e finalidade');
+    expect(issueInfo('invalid_phone').guidance).toContain('WhatsApp');
   });
 });

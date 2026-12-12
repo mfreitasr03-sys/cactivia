@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { Alert } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -54,6 +54,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
       };
       if (!created.ok || !createdBody.list) {
         setError(ERROR_LABELS[createdBody.error ?? ''] ?? 'Não foi possível criar a lista.');
+        setBusy(false);
         return;
       }
       const listId = createdBody.list.id;
@@ -67,13 +68,14 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
           ERROR_LABELS[body.error ?? ''] ??
             'A lista foi criada, mas a montagem falhou. Abra a lista e tente recalcular.',
         );
+        // Sem resetar `busy`: o formulário não volta a piscar ("Nenhuma
+        // lista ainda") enquanto a navegação para a lista não conclui.
         router.push(`/o/${orgId}/reativacao/${listId}`);
         return;
       }
       router.push(`/o/${orgId}/reativacao/${listId}`);
     } catch {
       setError('Falha de conexão. Tente de novo.');
-    } finally {
       setBusy(false);
     }
   }
@@ -182,6 +184,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
 /** Recalcular: ação principal do detalhe; a foto nova substitui a anterior. */
 export function RecalculateButton({ orgId, listId }: { orgId: string; listId: string }) {
   const router = useRouter();
+  const [refreshing, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -197,7 +200,11 @@ export function RecalculateButton({ orgId, listId }: { orgId: string; listId: st
         setError(ERROR_LABELS[body.error ?? ''] ?? 'Não foi possível recalcular. Tente de novo.');
         return;
       }
-      router.refresh();
+      // A transição segura o estado ocupado até a tela nova (horário e
+      // resultados recalculados) substituir a atual — sem recarregar.
+      startTransition(() => {
+        router.refresh();
+      });
     } catch {
       setError('Falha de conexão. Tente de novo.');
     } finally {
@@ -207,8 +214,8 @@ export function RecalculateButton({ orgId, listId }: { orgId: string; listId: st
 
   return (
     <div className="grid gap-2">
-      <Button className="min-h-11" busy={busy} onClick={recalculate}>
-        {busy ? 'Recalculando…' : 'Recalcular'}
+      <Button className="min-h-11" busy={busy || refreshing} onClick={recalculate}>
+        {busy || refreshing ? 'Recalculando…' : 'Recalcular'}
       </Button>
       {error ? <Alert tone="erro">{error}</Alert> : null}
     </div>
