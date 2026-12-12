@@ -1,12 +1,114 @@
 import type { ReactNode } from 'react';
-import { Brand } from '../ui/brand';
+import { Brand, BrandMark } from '../ui/brand';
+import { ThemeSelector } from './theme-selector';
 
 export interface ShellOrg {
   id: string;
   name: string;
 }
 
-/** Telas internas: barra superior com a organização atual e navegação; conteúdo alinhado à esquerda. */
+type ActiveKey = 'organizacoes' | 'inicio' | 'membros' | 'importacoes' | 'contatos' | 'conta';
+
+interface NavItem {
+  key: ActiveKey;
+  label: string;
+  href: string;
+  icon: ReactNode;
+}
+
+/** Ícones de linha (SVG inline, currentColor), traço simples tipo app de conversa. */
+const iconProps = {
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.9,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  'aria-hidden': true,
+  className: 'h-6 w-6',
+} as const;
+
+const ICONS: Record<ActiveKey, ReactNode> = {
+  inicio: (
+    <svg {...iconProps}>
+      <path d="M4 11.5 12 4l8 7.5" />
+      <path d="M6.5 9.5V20h11V9.5" />
+    </svg>
+  ),
+  importacoes: (
+    <svg {...iconProps}>
+      <path d="M12 4v10" />
+      <path d="m7.5 10.5 4.5 4.5 4.5-4.5" />
+      <path d="M4.5 19.5h15" />
+    </svg>
+  ),
+  contatos: (
+    <svg {...iconProps}>
+      <circle cx="9" cy="8.5" r="3.5" />
+      <path d="M3.5 19.5c.8-3 2.9-4.5 5.5-4.5s4.7 1.5 5.5 4.5" />
+      <path d="M16 5.6a3.5 3.5 0 0 1 0 5.9" />
+      <path d="M17.8 15.3c1.4.7 2.3 2 2.7 4.2" />
+    </svg>
+  ),
+  membros: (
+    <svg {...iconProps}>
+      <circle cx="12" cy="8" r="3.5" />
+      <path d="M5 20c1-3.4 3.6-5 7-5s6 1.6 7 5" />
+    </svg>
+  ),
+  organizacoes: (
+    <svg {...iconProps}>
+      <rect x="5" y="4" width="14" height="16" rx="1.5" />
+      <path d="M9 8h2M13 8h2M9 12h2M13 12h2M9 16h2M13 16h2" />
+    </svg>
+  ),
+  conta: (
+    <svg {...iconProps}>
+      <circle cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="10" r="3" />
+      <path d="M6.2 18.2c1.4-1.9 3.4-2.8 5.8-2.8s4.4.9 5.8 2.8" />
+    </svg>
+  ),
+};
+
+function navItems(org?: ShellOrg): NavItem[] {
+  if (!org) {
+    return [
+      {
+        key: 'organizacoes',
+        label: 'Organizações',
+        href: '/organizacoes',
+        icon: ICONS.organizacoes,
+      },
+      { key: 'conta', label: 'Conta', href: '/conta', icon: ICONS.conta },
+    ];
+  }
+  return [
+    { key: 'inicio', label: 'Início', href: `/o/${org.id}`, icon: ICONS.inicio },
+    {
+      key: 'importacoes',
+      label: 'Importações',
+      href: `/o/${org.id}/importacoes`,
+      icon: ICONS.importacoes,
+    },
+    { key: 'contatos', label: 'Contatos', href: `/o/${org.id}/contatos`, icon: ICONS.contatos },
+    { key: 'membros', label: 'Membros', href: `/o/${org.id}/membros`, icon: ICONS.membros },
+    { key: 'conta', label: 'Conta', href: '/conta', icon: ICONS.conta },
+  ];
+}
+
+/**
+ * Casca do app (fatia F1): experiência simples tipo app de conversa.
+ *
+ * - Celular: cabeçalho enxuto (marca + organização + seletor de tema
+ *   compacto) e navegação inferior fixa com ícone + rótulo, alvos de
+ *   toque grandes; o conteúdo ganha respiro inferior para não ficar
+ *   atrás da barra.
+ * - Computador (lg+): navegação lateral esquerda com marca, organização,
+ *   itens, seletor de tema e e-mail; conteúdo ao lado.
+ *
+ * API inalterada (email, org, active, children): nenhuma página muda.
+ */
 export function AppShell({
   email,
   org,
@@ -15,60 +117,111 @@ export function AppShell({
 }: {
   email: string;
   org?: ShellOrg;
-  active: 'organizacoes' | 'inicio' | 'membros' | 'importacoes' | 'contatos' | 'conta';
+  active: ActiveKey;
   children: ReactNode;
 }) {
-  const tab = (href: string, label: string, key: typeof active) => (
-    <a
-      href={href}
-      aria-current={active === key ? 'page' : undefined}
-      className={`border-b-2 px-1 pb-3 text-[0.95rem] font-semibold whitespace-nowrap ${
-        active === key
-          ? 'border-petroleo text-tinta'
-          : 'border-transparent text-tinta-suave hover:text-tinta'
-      }`}
-    >
-      {label}
-    </a>
-  );
+  const items = navItems(org);
   return (
-    <div className="min-h-dvh">
-      <header className="border-b border-linha bg-superficie">
-        <div className="mx-auto flex max-w-5xl items-center gap-4 px-5 pt-4 pb-3">
-          <a href="/" aria-label="CactivIA, início">
-            <Brand />
-          </a>
-          {org ? (
-            <div className="flex min-w-0 flex-1 items-center gap-2 border-l border-linha pl-4 sm:flex-none">
-              <span className="truncate font-semibold">{org.name}</span>
-              <a href="/organizacoes" className="shrink-0 text-sm text-petroleo hover:underline">
-                Trocar
+    <div className="min-h-dvh lg:flex">
+      {/* Lateral — só computador */}
+      <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-r border-linha bg-superficie px-4 py-5 lg:flex">
+        <a
+          href={org ? `/o/${org.id}` : '/organizacoes'}
+          aria-label="CactivIA, início"
+          className="px-1"
+        >
+          <Brand />
+        </a>
+        {org ? (
+          <div className="mt-5 border-b border-linha pb-4">
+            <p className="px-1 font-semibold break-words">{org.name}</p>
+            <a
+              href="/organizacoes"
+              className="mt-0.5 block px-1 text-sm text-petroleo hover:underline"
+            >
+              Trocar de organização
+            </a>
+          </div>
+        ) : null}
+        <nav aria-label="Navegação" className="mt-5 grid gap-1">
+          {items.map((item) => {
+            const ativo = item.key === active;
+            return (
+              <a
+                key={item.key}
+                href={item.href}
+                aria-current={ativo ? 'page' : undefined}
+                className={`flex min-h-12 items-center gap-3 rounded-[var(--radius-campo)] px-3 text-[0.98rem] font-semibold transition-colors ${
+                  ativo
+                    ? 'bg-petroleo-claro text-petroleo-escuro dark:text-petroleo'
+                    : 'text-tinta-suave hover:bg-linha/40 hover:text-tinta'
+                }`}
+              >
+                {item.icon}
+                {item.label}
               </a>
-            </div>
-          ) : null}
-          <a
-            href="/conta"
-            className="ml-auto hidden truncate text-sm text-tinta-suave hover:text-tinta sm:block"
-            title="Sua conta"
-          >
-            {email}
-          </a>
-        </div>
-        <nav className="mx-auto flex max-w-5xl gap-6 overflow-x-auto px-5" aria-label="Navegação">
-          {org ? (
-            <>
-              {tab(`/o/${org.id}`, 'Visão geral', 'inicio')}
-              {tab(`/o/${org.id}/membros`, 'Membros', 'membros')}
-              {tab(`/o/${org.id}/importacoes`, 'Importações', 'importacoes')}
-              {tab(`/o/${org.id}/contatos`, 'Contatos', 'contatos')}
-            </>
-          ) : (
-            tab('/organizacoes', 'Organizações', 'organizacoes')
-          )}
-          {tab('/conta', 'Conta', 'conta')}
+            );
+          })}
         </nav>
-      </header>
-      <main className="mx-auto max-w-5xl px-5 py-8 sm:py-10">{children}</main>
+        <div className="mt-auto grid gap-3 border-t border-linha pt-4">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-sm font-semibold">Tema</span>
+            <ThemeSelector />
+          </div>
+          <p className="px-1 text-xs break-words text-tinta-suave">{email}</p>
+        </div>
+      </aside>
+
+      <div className="min-w-0 flex-1">
+        {/* Cabeçalho enxuto — só celular */}
+        <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-linha bg-superficie px-4 py-2.5 lg:hidden">
+          <a
+            href={org ? `/o/${org.id}` : '/organizacoes'}
+            aria-label="CactivIA, início"
+            className="flex min-h-11 shrink-0 items-center text-petroleo"
+          >
+            <BrandMark className="h-5 w-14" />
+          </a>
+          {org ? (
+            <span className="min-w-0 flex-1 truncate font-semibold" title={org.name}>
+              {org.name}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate font-semibold">CactivIA</span>
+          )}
+          <ThemeSelector compact />
+        </header>
+
+        <main className="mx-auto max-w-5xl px-5 pt-6 pb-28 sm:pt-8 lg:py-10">{children}</main>
+      </div>
+
+      {/* Navegação inferior — só celular */}
+      <nav
+        aria-label="Navegação"
+        className="fixed inset-x-0 bottom-0 z-10 border-t border-linha bg-superficie pb-[env(safe-area-inset-bottom)] lg:hidden"
+      >
+        <div
+          className="grid"
+          style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+        >
+          {items.map((item) => {
+            const ativo = item.key === active;
+            return (
+              <a
+                key={item.key}
+                href={item.href}
+                aria-current={ativo ? 'page' : undefined}
+                className={`flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[0.68rem] font-semibold transition-colors ${
+                  ativo ? 'text-petroleo' : 'text-tinta-suave'
+                }`}
+              >
+                {item.icon}
+                <span className="max-w-full truncate">{item.label}</span>
+              </a>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }

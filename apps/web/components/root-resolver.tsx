@@ -33,7 +33,7 @@ export function RootResolver() {
 
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-6 px-6 text-center">
-      <BrandMark className="h-10 w-10 text-petroleo" />
+      <BrandMark className="h-8 w-20 text-petroleo" />
       {failed ? (
         <div className="max-w-sm space-y-4">
           <Alert tone="erro">Não foi possível carregar sua conta agora.</Alert>

@@ -15,7 +15,7 @@ export function AuthShell({
 }) {
   return (
     <div className="grid min-h-dvh lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-      <aside className="relative overflow-hidden bg-petroleo px-6 py-5 text-white lg:flex lg:flex-col lg:px-12 lg:py-12">
+      <aside className="relative overflow-hidden bg-petroleo-escuro px-6 py-5 text-white lg:flex lg:flex-col lg:px-12 lg:py-12">
         <Brand tone="claro" />
         <div className="relative z-10 mt-auto hidden max-w-sm lg:block">
           <p className="text-[2.1rem] leading-[1.12] font-semibold">
@@ -26,10 +26,7 @@ export function AuthShell({
             parou.
           </p>
         </div>
-        <BrandMark
-          accent={false}
-          className="pointer-events-none absolute -top-16 -right-28 hidden h-[30rem] w-[30rem] text-white/[0.06] lg:block"
-        />
+        <BrandMark className="pointer-events-none absolute -right-40 -bottom-10 hidden h-[22rem] w-[58rem] text-white/[0.06] lg:block" />
       </aside>
       <main className="flex items-start justify-center px-5 py-10 sm:items-center lg:px-16">
         <div className="w-full max-w-[26rem]">

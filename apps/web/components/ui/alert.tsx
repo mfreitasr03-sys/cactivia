@@ -2,8 +2,8 @@ import type { ReactNode } from 'react';
 
 type Tone = 'info' | 'erro' | 'sucesso' | 'aviso';
 const tones: Record<Tone, string> = {
-  info: 'border-petroleo/30 bg-petroleo-claro text-petroleo-escuro',
-  sucesso: 'border-petroleo/30 bg-petroleo-claro text-petroleo-escuro',
+  info: 'border-petroleo/30 bg-petroleo-claro text-petroleo-escuro dark:text-petroleo',
+  sucesso: 'border-petroleo/30 bg-petroleo-claro text-petroleo-escuro dark:text-petroleo',
   aviso: 'border-ambar/50 bg-ambar-claro text-tinta',
   erro: 'border-erro/30 bg-erro-claro text-erro',
 };

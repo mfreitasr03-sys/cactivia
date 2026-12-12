@@ -16,7 +16,7 @@ function formatDate(iso: string): string {
 function StatusBadge({ status }: { status: string }) {
   const tone =
     status === 'completed'
-      ? 'bg-petroleo-claro text-petroleo-escuro'
+      ? 'bg-petroleo-claro text-petroleo-escuro dark:text-petroleo'
       : status === 'failed'
         ? 'bg-erro-claro text-erro'
         : status === 'canceled'
