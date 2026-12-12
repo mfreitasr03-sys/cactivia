@@ -1,5 +1,6 @@
 import {
   detectDelimiter,
+  isSpecialCategoryHeader,
   suggestMapping,
   type ColumnMap,
   type ImportKind,
@@ -220,8 +221,63 @@ export const CLASS_LABELS: Record<string, string> = {
   ignored: 'Ignorar',
 };
 
+/**
+ * Contadores do mapeamento derivados das entradas únicas do rascunho:
+ * cabeçalho duplicado conta uma vez (o `columnMap` tem uma entrada só) e
+ * coluna `standard` sem campo escolhido NÃO é mapeada — é pendente, porque
+ * o servidor a rejeita (`standard_column_unmapped`).
+ */
+export function mappingCounts(
+  headers: readonly string[],
+  draft: MappingDraft,
+): {
+  standard: number;
+  pendingStandard: number;
+  pendingHeaders: string[];
+  restricted: number;
+  sensitive: number;
+  ignored: number;
+} {
+  const counts = {
+    standard: 0,
+    pendingStandard: 0,
+    pendingHeaders: [] as string[],
+    restricted: 0,
+    sensitive: 0,
+    ignored: 0,
+  };
+  for (const h of new Set(headers)) {
+    const cls = draft.classByHeader[h] ?? 'ignored';
+    if (cls === 'standard') {
+      if (draft.fieldByHeader[h]) counts.standard += 1;
+      else {
+        counts.pendingStandard += 1;
+        counts.pendingHeaders.push(h);
+      }
+    } else {
+      counts[cls] += 1;
+    }
+  }
+  return counts;
+}
+
+/**
+ * Colunas cujo cabeçalho dispara o alerta de dado sensível (B2), pelo mesmo
+ * detector do servidor. Para essas, o servidor só aceita `ignored` COM
+ * justificativa registrada — que esta tela ainda não coleta (resto da 2.6);
+ * qualquer outra classificação também é recusada.
+ */
+export function sensitiveAlertHeaders(headers: readonly string[]): string[] {
+  return [...new Set(headers)].filter(isSpecialCategoryHeader);
+}
+
 /** Explicação curta da classificação escolhida, para o cartão da coluna. */
-export function classHint(cls: string): string | null {
+export function classHint(cls: string, opts?: { sensitiveAlert?: boolean }): string | null {
+  if (opts?.sensitiveAlert) {
+    return cls === 'ignored'
+      ? 'Alerta de dado sensível: ignorar esta coluna exige uma justificativa registrada, que esta tela ainda não coleta. Para importar agora, retire esta coluna do arquivo.'
+      : 'Alerta de dado sensível: o servidor recusa esta coluna nesta classificação. Ele só aceita ignorá-la com justificativa registrada, que esta tela ainda não coleta — para importar agora, retire esta coluna do arquivo.';
+  }
   switch (cls) {
     case 'restricted':
       return 'Fica restrita ao uso interno e nunca vira canal de contato.';

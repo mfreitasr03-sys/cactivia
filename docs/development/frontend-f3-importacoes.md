@@ -47,8 +47,30 @@ reestrutura a renderização.
   cores só por token, mesmos pares de contraste provados na F2.
 - **Funções puras** em `apps/web/lib/imports-ui.ts`: `kindLabel`,
   `statusTone`, `importResultSummary`, `fieldLabel`, `classHint`,
-  `wizardStep`, `formatFileSize` — código desconhecido exibido como
-  veio. Testes em `apps/web/test/imports-ui.test.ts`.
+  `wizardStep`, `formatFileSize`, `mappingCounts`,
+  `sensitiveAlertHeaders` — código desconhecido exibido como veio.
+  Testes em `apps/web/test/imports-ui.test.ts`.
+
+## Correção pós-auditoria (2026-12-12)
+
+Dois médios da rodada 2, corrigidos por decisão de Marlon antes do
+merge:
+
+- O contador "mapeada(s)" contava coluna `standard` sem campo
+  escolhido, que o servidor rejeita (`standard_column_unmapped`).
+  Agora `mappingCounts` deriva das entradas únicas do rascunho
+  (cabeçalho duplicado conta uma vez, como no `columnMap`), coluna
+  sem campo aparece como pendente ("falta escolher o campo", no chip,
+  no cartão e em alerta) e o Continuar fica bloqueado até resolver.
+  O resumo da declaração usa os mesmos contadores.
+- A orientação da coluna sensível prometia o que o servidor não
+  entrega: para cabeçalho com alerta de dado sensível (B2), o servidor
+  só aceita `ignored` com justificativa registrada — qualquer outra
+  classificação também é recusada — e esta tela ainda não coleta a
+  justificativa (resto da 2.6). O texto agora diz isso e indica o
+  caminho que funciona hoje: retirar a coluna do arquivo. Sensível
+  por escolha do usuário, sem alerta de cabeçalho, mantém a orientação
+  anterior (reclassificar se for engano).
 
 ## Fora de escopo
 

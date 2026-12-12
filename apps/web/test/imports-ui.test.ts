@@ -54,6 +54,8 @@ describe('imports-ui: cabeçalhos e mapeamento', () => {
 
 import {
   classHint,
+  mappingCounts,
+  sensitiveAlertHeaders,
   fieldLabel,
   formatFileSize,
   importResultSummary,
@@ -111,6 +113,44 @@ describe('imports-ui: apresentação F3', () => {
     expect(classHint('ignored')).toContain('não é importada');
     expect(classHint('standard')).toBeNull();
     expect(classHint('outra')).toBeNull();
+  });
+
+  it('contador: standard sem campo é pendente, não mapeada; duplicado conta uma vez', () => {
+    const headers = ['nome', 'email', 'email', 'obs', 'interno', 'religiao'];
+    const counts = mappingCounts(headers, {
+      fieldByHeader: { nome: 'full_name' },
+      classByHeader: {
+        nome: 'standard',
+        email: 'standard',
+        obs: 'ignored',
+        interno: 'restricted',
+        religiao: 'sensitive',
+      },
+    });
+    expect(counts).toEqual({
+      standard: 1,
+      pendingStandard: 1,
+      pendingHeaders: ['email'],
+      restricted: 1,
+      sensitive: 1,
+      ignored: 1,
+    });
+    // Coerente com o mapa enviado: só o standard com campo vira campo.
+    const map = buildColumnMap(headers, {
+      fieldByHeader: { nome: 'full_name' },
+      classByHeader: { nome: 'standard', email: 'standard' },
+    });
+    expect(Object.keys(map.fields)).toHaveLength(counts.standard);
+  });
+
+  it('alerta sensível: detector do servidor e orientação honesta por classificação', () => {
+    expect(sensitiveAlertHeaders(['nome', 'religiao', 'religiao', 'cidade'])).toEqual(['religiao']);
+    for (const cls of ['ignored', 'restricted', 'standard', 'sensitive']) {
+      const hint = classHint(cls, { sensitiveAlert: true });
+      expect(hint).toContain('justificativa');
+      expect(hint).toContain('retire esta coluna do arquivo');
+    }
+    expect(classHint('ignored', { sensitiveAlert: true })).not.toBe('Esta coluna não é importada.');
   });
 
   it('passo do wizard por fase', () => {

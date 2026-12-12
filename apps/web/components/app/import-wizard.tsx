@@ -13,8 +13,10 @@ import {
   fieldLabel,
   formatFileSize,
   kindLabel,
+  mappingCounts,
   parseHeaders,
   planParts,
+  sensitiveAlertHeaders,
   PART_BYTES,
   statusLabel,
   isTerminalStatus,
@@ -201,14 +203,17 @@ export function ImportWizard({
   const hasStandard = headers.some(
     (h) => draft.classByHeader[h] === 'standard' && draft.fieldByHeader[h],
   );
-  const hasSensitive = headers.some((h) => draft.classByHeader[h] === 'sensitive');
   const step = wizardStep(phase);
-  const classCounts = {
-    standard: headers.filter((h) => draft.classByHeader[h] === 'standard').length,
-    restricted: headers.filter((h) => draft.classByHeader[h] === 'restricted').length,
-    sensitive: headers.filter((h) => draft.classByHeader[h] === 'sensitive').length,
-    ignored: headers.filter((h) => (draft.classByHeader[h] ?? 'ignored') === 'ignored').length,
-  };
+  // Contadores das entradas únicas do rascunho: `standard` sem campo é
+  // pendente, não mapeada — o servidor a rejeitaria depois.
+  const classCounts = mappingCounts(headers, draft);
+  const sensitiveAlerts = sensitiveAlertHeaders(headers);
+  const sensitiveAlertSet = new Set(sensitiveAlerts);
+  // Sensível por escolha do usuário, sem alerta de cabeçalho: reclassificar
+  // resolve. Com alerta, nenhuma classificação desta tela resolve (B2).
+  const hasSensitiveWithoutAlert = headers.some(
+    (h) => draft.classByHeader[h] === 'sensitive' && !sensitiveAlertSet.has(h),
+  );
 
   function describeError(e: unknown): string {
     if (e instanceof CreateAmbiguousError) {
@@ -438,14 +443,20 @@ export function ImportWizard({
             <span className="rounded-full border border-linha bg-papel px-3 py-1 font-semibold text-tinta-suave">
               {classCounts.ignored} ignorada(s)
             </span>
+            {classCounts.pendingStandard > 0 ? (
+              <span className="rounded-full bg-ambar-claro px-3 py-1 font-semibold text-tinta">
+                {classCounts.pendingStandard} pendente(s): falta escolher o campo
+              </span>
+            ) : null}
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
-            {headers.map((h) => {
+            {headers.map((h, i) => {
               const cls = draft.classByHeader[h] ?? 'ignored';
-              const hint = classHint(cls);
+              const hint = classHint(cls, { sensitiveAlert: sensitiveAlertSet.has(h) });
+              const pendingField = cls === 'standard' && !draft.fieldByHeader[h];
               return (
                 <div
-                  key={h}
+                  key={`${h}-${i}`}
                   className={`grid gap-3 rounded-[var(--radius-campo)] border p-4 ${
                     cls === 'sensitive'
                       ? 'border-ambar/60 bg-ambar-claro/50'
@@ -497,6 +508,11 @@ export function ImportWizard({
                       </Select>
                     </Field>
                   ) : null}
+                  {pendingField ? (
+                    <p className="text-sm font-semibold text-tinta">
+                      Falta escolher o campo desta coluna para continuar.
+                    </p>
+                  ) : null}
                   {hint ? <p className="text-sm text-tinta-suave">{hint}</p> : null}
                 </div>
               );
@@ -507,7 +523,23 @@ export function ImportWizard({
               O mesmo campo foi escolhido para duas colunas. Corrija antes de continuar.
             </Alert>
           ) : null}
-          {hasSensitive ? (
+          {classCounts.pendingStandard > 0 ? (
+            <Alert tone="aviso">
+              Falta escolher o campo de {classCounts.pendingStandard} coluna(s) mapeada(s) (
+              {classCounts.pendingHeaders.join(', ')}). Escolha o campo de cada uma — ou
+              reclassifique — para continuar.
+            </Alert>
+          ) : null}
+          {sensitiveAlerts.length > 0 ? (
+            <Alert tone="aviso">
+              Há coluna com alerta de dado sensível ({sensitiveAlerts.join(', ')}): o servidor só
+              aceita ignorá-la com uma justificativa registrada, e esta tela ainda não coleta essa
+              justificativa. Reclassificar como restrita, mapeada ou sensível também é recusado.
+              Para importar agora, retire essa coluna do arquivo e escolha o arquivo atualizado no
+              passo anterior.
+            </Alert>
+          ) : null}
+          {hasSensitiveWithoutAlert ? (
             <Alert tone="aviso">
               Há coluna classificada como sensível: o servidor rejeita a importação nesse caso.
               Reclassifique como ignorada ou restrita se for um engano.
@@ -519,7 +551,7 @@ export function ImportWizard({
             </Button>
             <Button
               className="min-h-11"
-              disabled={!hasStandard || duplicateField}
+              disabled={!hasStandard || duplicateField || classCounts.pendingStandard > 0}
               onClick={() => setPhase('declaracao')}
             >
               Continuar
@@ -540,6 +572,9 @@ export function ImportWizard({
               <li>
                 Colunas: {classCounts.standard} mapeada(s) · {classCounts.restricted} restrita(s) ·{' '}
                 {classCounts.sensitive} sensível(is) · {classCounts.ignored} ignorada(s)
+                {classCounts.pendingStandard > 0
+                  ? ` · ${classCounts.pendingStandard} pendente(s) sem campo`
+                  : ''}
               </li>
             </ul>
           </div>
