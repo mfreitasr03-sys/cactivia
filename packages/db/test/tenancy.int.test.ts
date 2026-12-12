@@ -180,6 +180,12 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
         insert into app.file_purge_intents
           (organization_id, import_job_id, source, staging_rows_matched, files_present)
         select ${org}, id, 'erasure', 1, 1 from j`,
+  // Etapa 2.7c-5. Solicitação de exclusão assíncrona: a web grava (INSERT
+  // sob RLS da org); contact_id sem FK por desenho.
+  erasure_requests: (org, actor) =>
+    sql`insert into app.erasure_requests
+          (organization_id, contact_id, requested_by, reason_code, counts)
+        values (${org}, ${randomUUID()}, ${actor}, 'titular_request', '{}'::jsonb)`,
 };
 const orgColumn = (table: string) => (table === 'organizations' ? 'id' : 'organization_id');
 
@@ -228,6 +234,10 @@ beforeAll(async () => {
     },
     { userId: userB },
   );
+  // Etapa 2.7c-5: uma solicitação de B para o controle da matriz.
+  await withTenant(app, orgB, async (tx) => tx.execute(rowFor['erasure_requests']!(orgB, userB)), {
+    userId: userB,
+  });
 });
 
 afterAll(async () => {

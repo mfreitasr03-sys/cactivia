@@ -801,19 +801,29 @@ describe('imutabilidade e privilégios', () => {
     }
   });
 
-  it('políticas só de SELECT e INSERT (segunda barreira)', async () => {
-    const { rows: r } = await migrator.query<{ tablename: string; cmd: string }>(
-      `select tablename, cmd from pg_policies where schemaname = 'app' and tablename = any($1)
+  it('políticas: SELECT/INSERT (+ DELETE estreito do migrator em permissões, 2.7c-5)', async () => {
+    const { rows: r } = await migrator.query<{
+      tablename: string;
+      cmd: string;
+      roles: string;
+    }>(
+      `select tablename, cmd, roles from pg_policies where schemaname = 'app' and tablename = any($1)
        order by 1, 2`,
       [TABLES],
     );
     for (const t of TABLES) {
       // Tipos de comando, sem duplicar: suppression_entries tem DUAS políticas
       // de INSERT desde a 0013 (uma por papel), o que é o desenho aprovado.
-      expect([...new Set(r.filter((p) => p.tablename === t).map((p) => p.cmd))].sort(), t).toEqual([
-        'INSERT',
-        'SELECT',
-      ]);
+      // communication_permissions ganhou na 0025 a policy de DELETE da fase
+      // records da exclusão assíncrona, só TO retorna_migrator.
+      const expected =
+        t === 'communication_permissions' ? ['DELETE', 'INSERT', 'SELECT'] : ['INSERT', 'SELECT'];
+      expect([...new Set(r.filter((p) => p.tablename === t).map((p) => p.cmd))].sort(), t).toEqual(
+        expected,
+      );
+      for (const p of r.filter((x) => x.tablename === t && x.cmd === 'DELETE')) {
+        expect(p.roles).toEqual('{retorna_migrator}');
+      }
     }
   });
 

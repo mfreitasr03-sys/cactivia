@@ -8,9 +8,9 @@
  * Uma execução = uma única transação em REPEATABLE READ:
  *   1. `SELECT pg_try_advisory_xact_lock(2026, 1208)` como PRIMEIRA
  *      instrução. Se `false`: ROLLBACK + log estruturado
- *      `monitor_check_skipped_overlap` + exit 0 — sem M1–M7, sem ping,
+ *      `monitor_check_skipped_overlap` + exit 0 — sem M1–M8, sem ping,
  *      sem linha de estado. Nunca a forma bloqueante do lock.
- *   2. M1–M7 no mesmo snapshot; M7 por org via `withTenant` (vira
+ *   2. M1–M8 no mesmo snapshot; M7 por org via `withTenant` (vira
  *      savepoint; o GUC sobrevive ao `RELEASE` — fechamento S1/S2).
  *   3. Leitura do veredito anterior + última linha com `alert_due = true`
  *      (lembrete de 60 min), cálculo do veredito + decisão de alerta,
@@ -86,6 +86,8 @@ export interface MonitorChecks {
   };
   m6: { status: MonitorCheckStatus; lastSkewAt: string | null; warningCount: number };
   m7: { status: MonitorCheckStatus; count: number };
+  /** M8 (2.7c-5, D-7): idade da solicitação de exclusão assíncrona ativa mais antiga. */
+  m8: { status: MonitorCheckStatus; oldestAgeMs: number | null; pendingCount: number };
 }
 
 export type MonitorEvent =
@@ -119,6 +121,12 @@ export interface RunMonitorCheckOptions {
   maxHeartbeatAgeSeconds: number;
   /** M6: janela de warnings `clock_skew` (minutos). */
   skewWindowMinutes: number;
+  /**
+   * M8 (2.7c-5, D-7): idade máxima da solicitação de exclusão assíncrona
+   * `pending`/`processing` mais antiga (minutos) — 2× o intervalo do
+   * executor (30 min com schedule de 15 min), mesmo raciocínio de M1.
+   */
+  maxErasureRequestAgeMinutes: number;
   /** Roda as consultas e faz ROLLBACK explícito: sem INSERT, sem ping. */
   dryRun?: boolean;
   /** URL do heartbeat (UptimeRobot); sem ela, não há ping. */
@@ -215,7 +223,7 @@ function crashPointHook(
 }
 
 /**
- * M1–M7 dentro da transação externa (mesmo snapshot). Qualquer consulta
+ * M1–M8 dentro da transação externa (mesmo snapshot). Qualquer consulta
  * que falhe aborta a execução inteira (fail-closed — veredito `error`,
  * nunca `ok` com consulta cega; sem veredito `degraded`).
  */
@@ -327,7 +335,25 @@ async function runChecks(
   }
   const m7: MonitorChecks['m7'] = { status: m7Count > 0 ? 'breach' : 'ok', count: m7Count };
 
-  return { m1, m2, m3, m4, m5, m6, m7 };
+  // M8 — solicitação de exclusão assíncrona ativa envelhecida (2.7c-5,
+  // D-7): sem evento e sem intenção durante a janela, M1–M8 não a veem.
+  // Leitura global pelas colunas (status, created_at) com a policy dedicada
+  // do monitor (migration 0025, padrão da exceção D-4 da 0024); severidade
+  // alta — entra no veredito como os demais checks.
+  const m8Rows = await tx.execute<{ oldest: string | null; n: number }>(sql`
+    select min(created_at) as oldest, count(*)::int as n
+      from app.erasure_requests
+     where status in ('pending', 'processing')`);
+  const m8Oldest = m8Rows.rows[0]?.oldest ?? null;
+  const m8AgeMs = m8Oldest === null ? null : now.getTime() - new Date(m8Oldest).getTime();
+  const m8: MonitorChecks['m8'] = {
+    status:
+      m8AgeMs !== null && m8AgeMs > options.maxErasureRequestAgeMinutes * 60_000 ? 'breach' : 'ok',
+    oldestAgeMs: m8AgeMs,
+    pendingCount: m8Rows.rows[0]?.n ?? 0,
+  };
+
+  return { m1, m2, m3, m4, m5, m6, m7, m8 };
 }
 
 interface PreviousState {
@@ -365,7 +391,8 @@ function decideVerdict(
     checks.m4.status === 'breach' ||
     checks.m5.status === 'breach' ||
     checks.m6.status === 'breach' ||
-    checks.m7.status === 'breach'
+    checks.m7.status === 'breach' ||
+    checks.m8.status === 'breach'
       ? 'breach'
       : 'ok';
   // Transição ok→breach (ou primeira execução, ou após erro) OU lembrete
@@ -448,7 +475,7 @@ async function runTransaction(
           sql`select pg_try_advisory_xact_lock(${MONITOR_ADVISORY_LOCK[0]}, ${MONITOR_ADVISORY_LOCK[1]}) as locked`,
         );
         if (lock.rows[0]?.locked !== true) {
-          // Sem M1–M7, sem ping, sem linha de estado. O log estruturado
+          // Sem M1–M8, sem ping, sem linha de estado. O log estruturado
           // `monitor_check_skipped_overlap` é a linha de saída da
           // execução (emitida abaixo, uma única linha no stdout).
           outcome = { kind: 'skipped' };
@@ -500,7 +527,7 @@ function printOutcomeLine(result: MonitorCheckOutcome): void {
 }
 
 /**
- * Executa um check completo de monitoramento (M1–M7) e imprime UMA linha
+ * Executa um check completo de monitoramento (M1–M8) e imprime UMA linha
  * JSON no stdout com o resultado. O CLI só define o exit code a partir
  * de `outcome.exitCode`. Erros vão para stderr como mensagem apenas
  * (nunca valores/segredos) e também geram a linha `monitor_check_failed`.

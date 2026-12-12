@@ -39,6 +39,18 @@ export const QUEUES = {
     name: 'retorna-file-purge-sweep',
     options: { expireInSeconds: 600, retryLimit: 1, retryDelay: 60, retryBackoff: true },
   },
+  /**
+   * Executor de exclusão assíncrona (Etapa 2.7c-5, D-3 opção (a): fila
+   * própria + schedule de 15 min, poll no padrão B1). O payload do tique é
+   * vazio: a mensagem carrega só o relógio; a tabela
+   * `app.erasure_requests` é a única fonte da verdade. Lease 600 s (acima
+   * do orçamento do tique, 300 s), 1 retry com backoff — a recuperação
+   * durável é o próximo tique (mesmos números do sweep, §2.3.6).
+   */
+  erasureAsync: {
+    name: 'retorna-erasure-async',
+    options: { expireInSeconds: 600, retryLimit: 1, retryDelay: 60, retryBackoff: true },
+  },
 } as const satisfies Record<string, QueueDefinition>;
 
 export const PGBOSS_SCHEMA = 'pgboss';

@@ -21,6 +21,9 @@ export const WITH_TENANT_ALLOWED = [
   'packages/core/scripts/bench-file-purge-sweep.ts', // PR B1/X1: benchmark BM-1 — semeadura de sistema por org com GUC explícito (sem requisição de usuário), como bench-erasure.ts
   'packages/core/src/policy/suppression.ts', // PR 2.7a: fluxos de sistema de supressão/revogação (ator system, papel worker) operam por organização sem usuário; os fluxos de usuário do mesmo arquivo usam withMember
   'packages/core/src/policy/eligibility.ts', // PR 2.7b: a variante de sistema do motor de elegibilidade avalia por organização sem usuário (worker/send gate futuro); a variante de usuário usa withMember
+  'packages/core/src/policy/erasure-async.ts', // Etapa 2.7c-5: executor de exclusão assíncrona (worker/CLI) roda em contexto de sistema por organização (ator system), sem usuário — a organização vem da descoberta (registro) ou de --org explícito, e as funções controladas revalidam sob RLS forçada
+  'packages/core/test/erasure-async.int.test.ts', // Etapa 2.7c-5: testes do executor — semeadura de sistema (sem requisição de usuário); a org vem do contexto de teste
+  'packages/core/scripts/bench-erasure-async.ts', // Etapa 2.7c-5: benchmark T12 — semeadura de sistema por org com GUC explícito (sem requisição de usuário), como bench-erasure.ts
 ];
 
 export default tseslint.config(
