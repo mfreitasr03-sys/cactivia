@@ -164,6 +164,78 @@ describe('buildContextPackage (função pura)', () => {
     expect(pkg.timeline[0]!.occurredAt < pkg.timeline[99]!.occurredAt).toBe(true);
   });
 
+  it('asOf não filtra futuro: evento/deal/observação posteriores não entram (endurecimento 3)', () => {
+    const p = baseProjection();
+    p.contact.ownerName = null;
+    p.contact.lastInteractionAt = '2027-01-01T00:00:00.000Z';
+    p.deals = [
+      {
+        ...p.deals[0]!,
+        status: 'lost',
+        lossReasonCode: 'price',
+        openedAt: '2027-01-01T00:00:00.000Z',
+        closedAt: '2027-02-01T00:00:00.000Z',
+      },
+    ];
+    p.events = [
+      {
+        id: EVENT_ID,
+        type: 'proposal',
+        direction: 'outbound',
+        occurredAt: '2027-01-01T00:00:00.000Z',
+        dealId: DEAL_ID,
+        hasSummary: true,
+        hasBody: false,
+      },
+    ];
+    p.observations = [
+      {
+        id: EVENT2_ID,
+        entityType: 'contact',
+        entityId: CONTACT_ID,
+        field: 'owner_name',
+        observedAt: '2027-01-01T00:00:00.000Z',
+        applied: true,
+      },
+    ];
+    const pkg = buildContextPackage(p, AS_OF);
+    expect(pkg.timelineTotal).toBe(0);
+    expect(pkg.facts).toEqual([]);
+    expect(pkg.strategyReason).toBe('no_history');
+    // Fechamento futuro de deal já aberto não afirma perda/compra no asOf.
+    const open = baseProjection();
+    open.deals[0] = {
+      ...open.deals[0]!,
+      status: 'lost',
+      lossReasonCode: 'price',
+      closedAt: '2027-01-01T00:00:00.000Z',
+    };
+    const pkgOpen = buildContextPackage(open, AS_OF);
+    expect(pkgOpen.facts.map((f) => f.kind)).not.toContain('loss_reason');
+    expect(pkgOpen.stage).not.toBe('lost');
+  });
+
+  it('limiar intradia: mesmo dia UTC, mesmo pacote e fingerprint (endurecimento 5)', () => {
+    const p = baseProjection();
+    p.events = [
+      {
+        id: EVENT_ID,
+        type: 'proposal',
+        direction: 'outbound',
+        occurredAt: '2026-12-05T10:00:00.000Z',
+        dealId: DEAL_ID,
+        hasSummary: false,
+        hasBody: false,
+      },
+    ];
+    const before = buildContextPackage(p, new Date('2026-12-12T09:59:00.000Z'));
+    const after = buildContextPackage(p, new Date('2026-12-12T10:01:00.000Z'));
+    expect(before.interruption).toBe('proposal_no_response');
+    expect(after.interruption).toBe('proposal_no_response');
+    expect(after.inputFingerprint).toBe(before.inputFingerprint);
+    expect({ ...after, asOf: before.asOf }).toEqual(before);
+  });
+
   it('validação de evidência reprova referência inexistente', () => {
     const p = baseProjection();
     const pkg = buildContextPackage(p, AS_OF);

@@ -1328,5 +1328,51 @@ export const contextSnapshots = appSchema.table(
     check('context_snapshots_strategy', sql`${t.strategy} in (${list(CONTEXT_STRATEGIES)})`),
     check('context_snapshots_fingerprint', sql`${t.inputFingerprint} ~ '^[0-9a-f]{64}$'`),
     check('context_snapshots_no_self_supersedes', sql`${t.supersedesId} <> ${t.id}`),
+    // Endurecimento pós-2.8 (migration 0027): forma mínima + coerência do
+    // `package` no banco. Checks de forma, não de rubrica — chaves extras de
+    // versões futuras passam; a validação completa é o schema do serviço.
+    check('context_snapshots_package_object', sql`jsonb_typeof(${t.package}) = 'object'`),
+    check(
+      'context_snapshots_package_shape',
+      sql`${t.package} ?& ARRAY['engineVersion','contactId','universe','asOf','inputFingerprint','timeline','timelineTotal','facts','inferences','unknowns','conflicts','stage','interruption','sufficiency','strategy','strategyReason','requiresHumanReview','usableForMessage']
+        AND jsonb_typeof(${t.package} -> 'timeline') = 'array'
+        AND jsonb_typeof(${t.package} -> 'timelineTotal') = 'number'
+        AND jsonb_typeof(${t.package} -> 'facts') = 'array'
+        AND jsonb_typeof(${t.package} -> 'inferences') = 'array'
+        AND jsonb_typeof(${t.package} -> 'unknowns') = 'array'
+        AND jsonb_typeof(${t.package} -> 'conflicts') = 'array'
+        AND jsonb_typeof(${t.package} -> 'sufficiency') = 'object'
+        AND jsonb_typeof(${t.package} -> 'requiresHumanReview') = 'boolean'
+        AND jsonb_typeof(${t.package} -> 'usableForMessage') = 'object'`,
+    ),
+    check(
+      'context_snapshots_package_coherence',
+      sql`${t.package} ->> 'engineVersion' = ${t.engineVersion}
+        AND ${t.package} ->> 'contactId' = ${t.contactId}::text
+        AND ${t.package} ->> 'universe' = ${t.universe}
+        AND ${t.package} ->> 'inputFingerprint' = ${t.inputFingerprint}
+        AND ${t.package} ->> 'stage' = ${t.stage}
+        AND ${t.package} ->> 'interruption' = ${t.interruption}
+        AND ${t.package} ->> 'strategy' = ${t.strategy}
+        AND ${t.package} -> 'sufficiency' ->> 'level' = ${t.sufficiencyLevel}
+        AND CASE WHEN ${t.package} -> 'sufficiency' ->> 'score' ~ '^[0-9]+$'
+                 THEN (${t.package} -> 'sufficiency' ->> 'score')::int = ${t.sufficiencyScore}
+                 ELSE false END
+        AND ${t.package} -> 'requiresHumanReview' = to_jsonb(${t.requiresHumanReview})
+        AND CASE WHEN ${t.package} ->> 'asOf' ~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$'
+                 THEN (${t.package} ->> 'asOf')::timestamptz = ${t.asOf}
+                 ELSE false END`,
+    ),
+    // D-2 no banco: fato/inferência sem evidência não persiste nem por
+    // INSERT direto — evidência presente, não vazia, tipo do catálogo, id uuid.
+    check(
+      'context_snapshots_package_evidence',
+      sql`NOT jsonb_path_exists(${t.package}, '$.facts[*] ? (!exists(@.evidence) || @.evidence.type() != "array" || @.evidence.size() == 0)')
+        AND NOT jsonb_path_exists(${t.package}, '$.inferences[*] ? (!exists(@.evidence) || @.evidence.type() != "array" || @.evidence.size() == 0)')
+        AND NOT jsonb_path_exists(${t.package}, '$.facts[*].evidence[*] ? (!exists(@.type) || (@.type != "timeline_event" && @.type != "deal" && @.type != "field_observation" && @.type != "contact" && @.type != "company"))')
+        AND NOT jsonb_path_exists(${t.package}, '$.inferences[*].evidence[*] ? (!exists(@.type) || (@.type != "timeline_event" && @.type != "deal" && @.type != "field_observation" && @.type != "contact" && @.type != "company"))')
+        AND NOT jsonb_path_exists(${t.package}, '$.facts[*].evidence[*] ? (!exists(@.id) || !(@.id like_regex "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))')
+        AND NOT jsonb_path_exists(${t.package}, '$.inferences[*].evidence[*] ? (!exists(@.id) || !(@.id like_regex "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"))')`,
+    ),
   ],
 );

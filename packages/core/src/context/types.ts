@@ -12,7 +12,12 @@ import { z } from 'zod';
  * (D-3) — o tipo existe para a 2.10.
  */
 
-export const CONTEXT_ENGINE_VERSION = 'context@1.0.0';
+/**
+ * 1.1.0 (endurecimento pós-2.8): limiares por dia-calendário UTC e recorte
+ * point-in-time do `asOf` mudam o pacote para a mesma entrada — versão nova
+ * para o dedupe nunca reusar snapshot da semântica anterior.
+ */
+export const CONTEXT_ENGINE_VERSION = 'context@1.1.0';
 
 export const evidenceSchema = z.object({
   type: z.enum(['timeline_event', 'deal', 'field_observation', 'contact', 'company']),

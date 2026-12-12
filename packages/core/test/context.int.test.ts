@@ -10,6 +10,7 @@ import {
   buildContextSnapshotsForOrg,
   getLatestContextSnapshotForMember,
 } from '../src/context';
+import { validateEvidenceInDb } from '../src/context/service';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import { urls } from './env';
 
@@ -283,6 +284,182 @@ describe('Context Engine v1 (2.8)', () => {
       }),
     );
     expect(again).toMatchObject({ requested: 2, built: 0, reused: 2, failed: [] });
+  });
+
+  it('endurecimento 1: evidência contact/company de outro id é recusada no banco', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    const built = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    const { withTenant } = await import('@retorna/db');
+    for (const type of ['contact', 'company'] as const) {
+      const forged = structuredClone(built.package);
+      forged.facts = [
+        {
+          id: 'fact:forged',
+          kind: 'owner',
+          statement: 'Forjado',
+          evidence: [{ type, id: randomUUID() }],
+          origin: 'structured',
+        },
+      ];
+      await expect(
+        withTenant(workerDb, ctx.organizationId, (tx) =>
+          validateEvidenceInDb(tx, contactId, null, forged),
+        ),
+      ).rejects.toMatchObject({ name: 'ContextError', code: 'evidence_invalid' });
+    }
+  });
+
+  it('endurecimento 2: INSERT direto sem forma/evidência é recusado pelo banco (0027)', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    const built = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    const client = await appPool.connect();
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const insert = (pkg: unknown, fingerprint: string) =>
+        client.query(
+          `insert into app.context_snapshots
+             (organization_id, contact_id, engine_version, as_of, input_fingerprint,
+              universe, stage, interruption, sufficiency_level, sufficiency_score,
+              strategy, requires_human_review, package)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
+          [
+            ctx.organizationId,
+            contactId,
+            built.package.engineVersion,
+            AS_OF.toISOString(),
+            fingerprint,
+            built.package.universe,
+            built.package.stage,
+            built.package.interruption,
+            built.package.sufficiency.level,
+            built.package.sufficiency.score,
+            built.package.strategy,
+            built.package.requiresHumanReview,
+            JSON.stringify(pkg),
+          ],
+        );
+      await expect(insert({}, 'b'.repeat(64))).rejects.toThrow(/check constraint/i);
+      const noEvidence = structuredClone(built.package);
+      noEvidence.facts[0]!.evidence = [];
+      noEvidence.inputFingerprint = 'c'.repeat(64);
+      await expect(insert(noEvidence, 'c'.repeat(64))).rejects.toThrow(/check constraint/i);
+      const incoherent = structuredClone(built.package);
+      incoherent.stage = 'lost';
+      incoherent.inputFingerprint = 'd'.repeat(64);
+      await expect(insert(incoherent, 'd'.repeat(64))).rejects.toThrow(/check constraint/i);
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+  });
+
+  it('endurecimento 3+4: asOf recorta futuro no serviço; lote explícito tem teto e dedupe', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedComplete(ctx.organizationId);
+    await withOrgSql(ctx.organizationId, (c) =>
+      c.query(
+        `insert into app.timeline_events
+           (organization_id, contact_id, type, direction, occurred_at, sensitivity, source, dedup_key)
+         values ($1, $2, 'purchase', 'inbound', '2027-01-01T00:00:00Z', 'normal', 'csv_import', $3)`,
+        [ctx.organizationId, contactId, randomUUID()],
+      ),
+    );
+    const built = await buildContextSnapshotForMember(webDb, ctx, { contactId, asOf: AS_OF });
+    expect(built.package.timelineTotal).toBe(2);
+    expect(built.package.facts.map((f) => f.kind)).not.toContain('purchase');
+
+    const { withTenant } = await import('@retorna/db');
+    await expect(
+      withTenant(workerDb, ctx.organizationId, (tx) =>
+        buildContextSnapshotsForOrg(tx, ctx.organizationId, {
+          asOf: AS_OF,
+          contactIds: Array.from({ length: 5001 }, () => randomUUID()),
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'ContextError', code: 'batch_too_large' });
+    const deduped = await withTenant(workerDb, ctx.organizationId, (tx) =>
+      buildContextSnapshotsForOrg(tx, ctx.organizationId, {
+        asOf: AS_OF,
+        contactIds: [contactId, contactId],
+      }),
+    );
+    expect(deduped).toMatchObject({ requested: 1, reused: 1, failed: [] });
+  });
+
+  it('snapshot de versão antiga como último: getLatest não lança; build substitui', async () => {
+    const { ctx } = await makeOrg();
+    const sourceId = await seedComplete(ctx.organizationId);
+    const built = await buildContextSnapshotForMember(webDb, ctx, {
+      contactId: sourceId,
+      asOf: AS_OF,
+    });
+    const contactId = await seedEmpty(ctx.organizationId);
+
+    // Snapshot válido da semântica anterior (context@1.0.0), forma que passa
+    // nos checks da 0027, como único/último snapshot do contato.
+    const oldPackage = structuredClone(built.package) as Record<string, unknown>;
+    oldPackage['engineVersion'] = 'context@1.0.0';
+    oldPackage['contactId'] = contactId;
+    oldPackage['inputFingerprint'] = 'e'.repeat(64);
+    const client = await appPool.connect();
+    let oldId: string;
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const { rows } = await client.query<{ id: string }>(
+        `insert into app.context_snapshots
+           (organization_id, contact_id, engine_version, as_of, input_fingerprint,
+            universe, stage, interruption, sufficiency_level, sufficiency_score,
+            strategy, requires_human_review, package)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
+         returning id`,
+        [
+          ctx.organizationId,
+          contactId,
+          'context@1.0.0',
+          AS_OF.toISOString(),
+          'e'.repeat(64),
+          built.package.universe,
+          built.package.stage,
+          built.package.interruption,
+          built.package.sufficiency.level,
+          built.package.sufficiency.score,
+          built.package.strategy,
+          built.package.requiresHumanReview,
+          JSON.stringify(oldPackage),
+        ],
+      );
+      oldId = rows[0]!.id;
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+
+    // Sem snapshot da versão corrente: null, nunca ZodError.
+    await expect(getLatestContextSnapshotForMember(webDb, ctx, { contactId })).resolves.toBeNull();
+
+    // O build substitui o antigo (supersedes) e o getLatest passa a lê-lo.
+    const rebuilt = await buildContextSnapshotForMember(webDb, ctx, {
+      contactId,
+      asOf: AS_OF,
+    });
+    expect(rebuilt.reused).toBe(false);
+    expect(rebuilt.package.engineVersion).toBe('context@1.1.0');
+    const latest = await getLatestContextSnapshotForMember(webDb, ctx, { contactId });
+    expect(latest?.snapshotId).toBe(rebuilt.snapshotId);
+    const rows = await withOrgSql(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ supersedes_id: string | null }>(
+        `select supersedes_id from app.context_snapshots where id = $1`,
+        [rebuilt.snapshotId],
+      );
+      return rows;
+    });
+    expect(rows[0]!.supersedes_id).toBe(oldId);
   });
 
   it('erro tipado para contato inexistente', async () => {

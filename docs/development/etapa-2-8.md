@@ -71,6 +71,36 @@ Sem índice novo: as leituras usam os índices existentes
 (`timeline_events_contact_idx`, `deals_contact_idx`,
 `field_observations_contact_idx`).
 
+## Endurecimento pós-auditoria (2026-12-12, ordem de Marlon)
+
+Os médios das duas auditorias da PR #35 foram corrigidos em PR própria,
+com `engineVersion` nova **`context@1.1.0`** (a semântica do pacote mudou;
+dedupe não reusa snapshot da semântica anterior):
+
+1. **Evidência `contact`/`company` conferida por id no banco** — evidência
+   forjada de outro uuid é recusada por construção.
+2. **Forma do `package` no banco** (migration 0027): objeto com chaves
+   essenciais e tipos, coerência pacote × colunas e fato/inferência sempre
+   com evidência não vazia de tipo do catálogo e id uuid. Checks de forma,
+   não de rubrica — chaves extras de versões futuras passam.
+3. **`asOf` point-in-time**: eventos por `occurred_at`, deals por
+   `coalesce(opened_at, created_at)`, observações por
+   `coalesce(observed_at, recorded_at)`, sempre `<= asOf`; fechamento
+   futuro não afirma desfecho. Limitação: campos de estado atual sem
+   histórico (stage, owner, empresa) refletem o presente.
+4. **Teto do lote de 5.000 também na lista explícita**, com erro
+   `batch_too_large` (sem truncar em silêncio) e ids deduplicados.
+5. **Limiares por dia-calendário UTC**: o limiar vira à meia-noite UTC, a
+   mesma fronteira do fingerprint — snapshot reusado dentro do dia nunca
+   está velho por limiar intradia. Trade-off: "7 dias" é diferença de datas
+   UTC, não 168h exatas.
+6. **Leitura só da versão corrente**: `getLatestContextSnapshot` filtra
+   `engine_version` pela versão corrente — snapshot `context@1.0.0` como
+   último não lança erro nem é devolvido; sem snapshot corrente, retorna
+   `null` e o `buildContextSnapshot` substitui o antigo via
+   `supersedes_id`. Pacote da versão corrente com forma inválida continua
+   erro claro de parse, nunca `null` silencioso.
+
 ## Fora de escopo
 
 Lista priorizada/candidato/tela (2.9), LLM real e extração verificada

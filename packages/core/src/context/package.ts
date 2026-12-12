@@ -28,8 +28,59 @@ import {
 
 const DAY_MS = 86_400_000;
 
+/**
+ * Dias por dia-calendário UTC (endurecimento 5): o limiar vira à meia-noite
+ * UTC, a mesma fronteira do fingerprint (granularidade de dia). Pacote e
+ * fingerprint têm a mesma granularidade — snapshot reusado dentro do dia
+ * nunca está velho por limiar intradia. Trade-off: "7 dias" é diferença de
+ * datas UTC, não 168h exatas (proposta de 05/12 10h já conta 7 em 12/12 00h).
+ */
 function daysBetween(fromIso: string, asOf: Date): number {
-  return Math.floor((asOf.getTime() - new Date(fromIso).getTime()) / DAY_MS);
+  return Math.floor(asOf.getTime() / DAY_MS) - Math.floor(new Date(fromIso).getTime() / DAY_MS);
+}
+
+/**
+ * Recorte point-in-time da projeção (endurecimento 3): nada posterior ao
+ * `asOf` entra no pacote. Semântica por fonte:
+ * - eventos: `occurredAt <= asOf`;
+ * - observações: `observedAt <= asOf`; sem `observedAt`, quem recorta é o
+ *   serviço, por `coalesce(observed_at, recorded_at) <= asOf` (a projeção
+ *   pura não carrega `recorded_at`);
+ * - deals: abertos depois do `asOf` ficam fora (sem `openedAt`, a projeção
+ *   do serviço já recortou por `created_at`); fechamento futuro não afirma
+ *   desfecho — `closedAt`/`lossReasonCode` anulados e status won/lost vira
+ *   desconhecido (null), nunca inventado;
+ * - `lastInteractionAt` futuro é anulado.
+ * Limitação declarada: campos de estado atual sem histórico (stage do deal,
+ * owner, empresa) refletem o presente; o recorte é de existência/desfecho,
+ * não reconstrução histórica completa.
+ */
+export function filterProjectionAsOf(p: ContextProjection, asOf: Date): ContextProjection {
+  const asOfMs = asOf.getTime();
+  const atOrBefore = (iso: string | null) => iso !== null && new Date(iso).getTime() <= asOfMs;
+  return {
+    contact: {
+      ...p.contact,
+      lastInteractionAt: atOrBefore(p.contact.lastInteractionAt)
+        ? p.contact.lastInteractionAt
+        : null,
+    },
+    company: p.company,
+    deals: p.deals
+      .filter((d) => d.openedAt === null || atOrBefore(d.openedAt))
+      .map((d) =>
+        d.closedAt !== null && !atOrBefore(d.closedAt)
+          ? {
+              ...d,
+              closedAt: null,
+              lossReasonCode: null,
+              status: d.status === 'won' || d.status === 'lost' ? null : d.status,
+            }
+          : d,
+      ),
+    events: p.events.filter((e) => atOrBefore(e.occurredAt)),
+    observations: p.observations.filter((o) => o.observedAt === null || atOrBefore(o.observedAt)),
+  };
 }
 
 function dateOnly(iso: string): string {
@@ -67,7 +118,7 @@ export function buildContextPackage(
   asOf: Date,
   config: ContextEngineConfig = CONTEXT_CONFIG_V1,
 ): ContextPackage {
-  const p = sortProjection(rawProjection);
+  const p = sortProjection(filterProjectionAsOf(rawProjection, asOf));
   const { contact } = p;
   const events = p.events;
   const lastEvent: EventProjection | null = events.length ? events[events.length - 1]! : null;

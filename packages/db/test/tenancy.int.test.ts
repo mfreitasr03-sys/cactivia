@@ -196,9 +196,23 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
           (organization_id, contact_id, engine_version, as_of, input_fingerprint,
            universe, stage, interruption, sufficiency_level, sufficiency_score,
            strategy, requires_human_review, package)
-        select ${org}, id, 'context@1.0.0', now(), ${'a'.repeat(64)},
-               'lead', 'new', 'never_contacted', 'insufficient', 0,
-               'neutral', false, '{}'::jsonb
+        select ${org}, id, 'context@1.1.0', '2026-12-12T12:00:00Z'::timestamptz,
+               ${'a'.repeat(64)}, 'lead', 'new', 'never_contacted',
+               'insufficient', 0, 'neutral', false,
+               jsonb_build_object(
+                 'engineVersion', 'context@1.1.0', 'contactId', id,
+                 'universe', 'lead', 'asOf', '2026-12-12T12:00:00.000Z',
+                 'inputFingerprint', ${'a'.repeat(64)}::text,
+                 'timeline', '[]'::jsonb, 'timelineTotal', 0,
+                 'facts', '[]'::jsonb, 'inferences', '[]'::jsonb,
+                 'unknowns', '[]'::jsonb, 'conflicts', '[]'::jsonb,
+                 'stage', 'new', 'interruption', 'never_contacted',
+                 'sufficiency', jsonb_build_object(
+                   'level', 'insufficient', 'score', 0, 'breakdown', '{}'::jsonb),
+                 'strategy', 'neutral', 'strategyReason', 'no_history',
+                 'requiresHumanReview', false,
+                 'usableForMessage', jsonb_build_object(
+                   'factIds', '[]'::jsonb, 'inferenceIds', '[]'::jsonb))
         from ct`,
 };
 const orgColumn = (table: string) => (table === 'organizations' ? 'id' : 'organization_id');
