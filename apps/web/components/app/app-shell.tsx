@@ -183,9 +183,26 @@ export function AppShell({
             <BrandMark className="h-5 w-14" />
           </a>
           {org ? (
-            <span className="min-w-0 flex-1 truncate font-semibold" title={org.name}>
-              {org.name}
-            </span>
+            <a
+              href="/organizacoes"
+              aria-label={`Trocar de organização (atual: ${org.name})`}
+              title={org.name}
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-1 font-semibold"
+            >
+              <span className="min-w-0 truncate">{org.name}</span>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-tinta-suave"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </a>
           ) : (
             <span className="min-w-0 flex-1 truncate font-semibold">CactivIA</span>
           )}

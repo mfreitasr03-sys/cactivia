@@ -27,7 +27,7 @@ export function ThemeSelector({ compact = false }: { compact?: boolean }) {
             aria-pressed={ativo}
             onClick={() => setTema(opcao)}
             className={`rounded-full font-semibold transition-colors ${
-              compact ? 'min-h-9 px-2.5 text-xs' : 'min-h-10 px-3.5 text-sm'
+              compact ? 'min-h-11 px-2.5 text-xs' : 'min-h-10 px-3.5 text-sm'
             } ${ativo ? 'bg-petroleo text-sobre-acento' : 'text-tinta-suave hover:text-tinta'}`}
           >
             {TEMA_LABELS[opcao]}

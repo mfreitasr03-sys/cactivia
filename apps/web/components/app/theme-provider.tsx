@@ -1,22 +1,24 @@
 'use client';
 
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { THEME_STORAGE_KEY, type Tema } from '../../lib/theme';
+import {
+  INITIAL_THEME_STATE,
+  reconcileThemeState,
+  THEME_STORAGE_KEY,
+  type Tema,
+} from '../../lib/theme';
 
 const ThemeContext = createContext<{ tema: Tema; setTema: (tema: Tema) => void } | null>(null);
 
-/**
- * Lê o tema que o script anti-flash já marcou em <html> (lib/theme.ts).
- * No servidor não há `document` e o valor inicial é 'light'; no cliente,
- * o inicializador preguiçoso lê o atributo na hidratação.
- */
-function lerTemaInicial(): Tema {
-  if (typeof document === 'undefined') return 'light';
-  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-}
-
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [tema, setTemaState] = useState<Tema>(lerTemaInicial);
+  // Estado inicial determinístico (igual ao do servidor): ler o
+  // `document` aqui divergiria do HTML renderizado no servidor quando
+  // o tema real é o escuro, e o React não corrigiria o atributo
+  // divergente do seletor após a hidratação. O visual não pisca porque
+  // quem manda desde antes da pintura é o script anti-flash em
+  // <html data-theme>; o efeito abaixo reconcilia o estado com esse
+  // atributo e a mudança força o seletor a acompanhar.
+  const [tema, setTemaState] = useState<Tema>(INITIAL_THEME_STATE);
 
   const setTema = useCallback((proximo: Tema) => {
     setTemaState(proximo);
@@ -28,10 +30,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Reconcilia com o atributo real do documento (caso o script tenha
-  // rodado depois da primeira renderização).
   useEffect(() => {
-    setTemaState(lerTemaInicial());
+    setTemaState(reconcileThemeState(document.documentElement.getAttribute('data-theme')));
   }, []);
 
   return <ThemeContext.Provider value={{ tema, setTema }}>{children}</ThemeContext.Provider>;

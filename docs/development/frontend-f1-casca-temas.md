@@ -20,9 +20,15 @@ RLS ou regra muda.
   `<head>` do layout raiz marca `data-theme` antes da primeira pintura;
   preferência persistida em localStorage (`cactivia-tema`); primeira
   visita segue o sistema. Seletor segmentado Claro/Escuro: compacto no
-  cabeçalho do celular, completo na lateral do computador.
+  cabeçalho do celular (alvo de toque de 44px), completo na lateral do
+  computador. O estado do seletor nasce determinístico (`light`, igual
+  ao HTML do servidor) e reconcilia com o `data-theme` do script
+  anti-flash logo após a hidratação — sem piscar o visual e sem o
+  seletor ficar no tema errado quando o tema real é o escuro
+  (regressão coberta em `apps/web/test/theme.test.ts`).
 - **Casca** (`apps/web/components/app/app-shell.tsx`): celular com
-  cabeçalho enxuto (marca + organização + seletor compacto) e navegação
+  cabeçalho enxuto (marca + organização tocável com chevron, levando a
+  `/organizacoes` para trocar de organização + seletor compacto) e navegação
   inferior fixa com ícones SVG + rótulo (Início, Importações, Contatos,
   Membros, Conta; sem organização: Organizações, Conta), alvos de toque
   ≥ 48px, `aria-current`, respiro inferior no conteúdo. Computador
