@@ -390,6 +390,78 @@ describe('Context Engine v1 (2.8)', () => {
     expect(deduped).toMatchObject({ requested: 1, reused: 1, failed: [] });
   });
 
+  it('snapshot de versão antiga como último: getLatest não lança; build substitui', async () => {
+    const { ctx } = await makeOrg();
+    const sourceId = await seedComplete(ctx.organizationId);
+    const built = await buildContextSnapshotForMember(webDb, ctx, {
+      contactId: sourceId,
+      asOf: AS_OF,
+    });
+    const contactId = await seedEmpty(ctx.organizationId);
+
+    // Snapshot válido da semântica anterior (context@1.0.0), forma que passa
+    // nos checks da 0027, como único/último snapshot do contato.
+    const oldPackage = structuredClone(built.package) as Record<string, unknown>;
+    oldPackage['engineVersion'] = 'context@1.0.0';
+    oldPackage['contactId'] = contactId;
+    oldPackage['inputFingerprint'] = 'e'.repeat(64);
+    const client = await appPool.connect();
+    let oldId: string;
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const { rows } = await client.query<{ id: string }>(
+        `insert into app.context_snapshots
+           (organization_id, contact_id, engine_version, as_of, input_fingerprint,
+            universe, stage, interruption, sufficiency_level, sufficiency_score,
+            strategy, requires_human_review, package)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)
+         returning id`,
+        [
+          ctx.organizationId,
+          contactId,
+          'context@1.0.0',
+          AS_OF.toISOString(),
+          'e'.repeat(64),
+          built.package.universe,
+          built.package.stage,
+          built.package.interruption,
+          built.package.sufficiency.level,
+          built.package.sufficiency.score,
+          built.package.strategy,
+          built.package.requiresHumanReview,
+          JSON.stringify(oldPackage),
+        ],
+      );
+      oldId = rows[0]!.id;
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+
+    // Sem snapshot da versão corrente: null, nunca ZodError.
+    await expect(getLatestContextSnapshotForMember(webDb, ctx, { contactId })).resolves.toBeNull();
+
+    // O build substitui o antigo (supersedes) e o getLatest passa a lê-lo.
+    const rebuilt = await buildContextSnapshotForMember(webDb, ctx, {
+      contactId,
+      asOf: AS_OF,
+    });
+    expect(rebuilt.reused).toBe(false);
+    expect(rebuilt.package.engineVersion).toBe('context@1.1.0');
+    const latest = await getLatestContextSnapshotForMember(webDb, ctx, { contactId });
+    expect(latest?.snapshotId).toBe(rebuilt.snapshotId);
+    const rows = await withOrgSql(ctx.organizationId, async (c) => {
+      const { rows } = await c.query<{ supersedes_id: string | null }>(
+        `select supersedes_id from app.context_snapshots where id = $1`,
+        [rebuilt.snapshotId],
+      );
+      return rows;
+    });
+    expect(rows[0]!.supersedes_id).toBe(oldId);
+  });
+
   it('erro tipado para contato inexistente', async () => {
     const { ctx } = await makeOrg();
     const err = await buildContextSnapshotForMember(webDb, ctx, {

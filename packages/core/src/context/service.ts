@@ -3,7 +3,12 @@ import { withMember, withTenant, type Database, type Tx } from '@retorna/db';
 import { NOOP_EXTRACTOR, type LlmProvider } from '../ai';
 import type { MemberCtx } from '../imports';
 import { buildContextPackage, validatePackageEvidence } from './package';
-import { contextPackageSchema, type ContextPackage, type ContextProjection } from './types';
+import {
+  CONTEXT_ENGINE_VERSION,
+  contextPackageSchema,
+  type ContextPackage,
+  type ContextProjection,
+} from './types';
 
 /**
  * Serviço da Etapa 2.8: lê a projeção mínima (D-5), constrói o pacote pela
@@ -298,6 +303,14 @@ export async function buildContextSnapshot(
   };
 }
 
+/**
+ * Último snapshot da versão CORRENTE do engine. Snapshot de versão antiga
+ * (semântica anterior) não é legível pelo schema corrente e nunca é
+ * devolvido nem lança erro: sem snapshot corrente, o retorno é `null` e o
+ * chamador constrói (`buildContextSnapshot` substitui o antigo via
+ * `supersedes_id`). Pacote da versão corrente com forma inválida continua
+ * erro claro de parse — corrupção não vira `null` silencioso.
+ */
 export async function getLatestContextSnapshot(
   tx: Tx,
   input: { contactId: string },
@@ -306,6 +319,7 @@ export async function getLatestContextSnapshot(
     select id, package, created_at::text as "createdAt"
       from app.context_snapshots
      where contact_id = ${input.contactId}
+       and engine_version = ${CONTEXT_ENGINE_VERSION}
      order by created_at desc, id desc limit 1`);
   if (!rows[0]) return null;
   return {

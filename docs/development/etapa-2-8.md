@@ -94,6 +94,12 @@ dedupe não reusa snapshot da semântica anterior):
    mesma fronteira do fingerprint — snapshot reusado dentro do dia nunca
    está velho por limiar intradia. Trade-off: "7 dias" é diferença de datas
    UTC, não 168h exatas.
+6. **Leitura só da versão corrente**: `getLatestContextSnapshot` filtra
+   `engine_version` pela versão corrente — snapshot `context@1.0.0` como
+   último não lança erro nem é devolvido; sem snapshot corrente, retorna
+   `null` e o `buildContextSnapshot` substitui o antigo via
+   `supersedes_id`. Pacote da versão corrente com forma inválida continua
+   erro claro de parse, nunca `null` silencioso.
 
 ## Fora de escopo
 
