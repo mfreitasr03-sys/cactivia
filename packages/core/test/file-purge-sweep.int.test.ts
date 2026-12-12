@@ -457,13 +457,32 @@ describe('B1 — funcionais do varredor (§11.1)', () => {
     expect((await getIntent(ctx.organizationId, jobs[2]!.jobId))[0]!.status).toBe('pending');
     // Orçamento esgotado antes do primeiro job: o tique para por tempo sem
     // tocar em nada (o teto é verificado antes de cada job, inclusive o
-    // primeiro — a listagem de candidatos já consome > 1 ms).
+    // primeiro, e o tempo da listagem de candidatos conta no orçamento).
+    // Corrida original (flake B1-F9, mordeu 3× no CI): o teste assumia que
+    // a listagem consome > 1 ms de relógio real; em máquina rápida ela
+    // consome < 1 ms, o orçamento ainda não estourou na verificação e o
+    // primeiro job é tentado (attempted=1). Correção determinística: o
+    // relógio monotônico é controlado no teste — cada leitura de
+    // performance.now avança 60 s, então na verificação antes do primeiro
+    // job o decorrido é ≥ 60 s > orçamento de 1 ms por construção,
+    // qualquer que seja a velocidade da máquina ou o nº de leituras
+    // intermediárias. Sem tocar produção nem enfraquecer a propriedade.
     const big = await seedJobWithContact(ctx, { files: 1, rows: 500 });
     await insertIntent(ctx, big.jobId, big.contactId);
-    const r2 = await sweepPendingPurges(workerDb, ctx.organizationId, {
-      limit: 100,
-      timeBudgetMs: 1,
-    });
+    const clockBase = performance.now();
+    let clockReads = 0;
+    const clock = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => clockBase + clockReads++ * 60_000);
+    let r2: Awaited<ReturnType<typeof sweepPendingPurges>>;
+    try {
+      r2 = await sweepPendingPurges(workerDb, ctx.organizationId, {
+        limit: 100,
+        timeBudgetMs: 1,
+      });
+    } finally {
+      clock.mockRestore();
+    }
     expect(r2.attempted).toBe(0);
     expect(r2.purged).toBe(0);
     expect((await getIntent(ctx.organizationId, jobs[2]!.jobId))[0]!.status).toBe('pending');
