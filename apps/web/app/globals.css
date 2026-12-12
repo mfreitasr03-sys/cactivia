@@ -1,22 +1,77 @@
 @import 'tailwindcss';
 
-/* Identidade CactivIA: tinta petróleo sobre papel frio; âmbar só para sinais de retorno. */
+/*
+ * Design tokens CactivIA — sistema de dois temas (claro/escuro), fatia F1.
+ *
+ * Claro ou escuro é escolha do CLIENTE, com seletor no produto e
+ * preferência persistida (localStorage 'cactivia-tema'). Os dois temas
+ * partilham layout, hierarquia e componentes; só os tokens mudam.
+ *
+ * Mecanismo (Tailwind v4, CSS-first):
+ * - O @theme declara os valores CLAROS (padrão) com os nomes já usados
+ *   pelo app (bg-papel, text-tinta, border-linha, bg-petroleo...).
+ * - Os valores ESCUROS sobrescrevem as mesmas variáveis sob
+ *   :root[data-theme='dark'], em CSS comum (sem camada), que vence a
+ *   camada do Tailwind. Como os utilitários leem var(--color-*), a troca
+ *   de tema vira superfícies, textos e bordas de uma vez.
+ * - A variante dark: aponta para [data-theme='dark'] (não para
+ *   prefers-color-scheme), para o seletor do cliente mandar. Use-a só
+ *   onde um token não cobre o ajuste (ex.: texto sobre superfície de
+ *   destaque).
+ *
+ * Papel "destaque/primário": --color-petroleo. No claro, verde profundo
+ * #0f7b5f (o menta não tem contraste sobre branco); no escuro, o menta
+ * oficial #3ecf9f. --color-sobre-acento é o texto legível SOBRE o
+ * destaque: branco no claro, verde bem escuro sobre o menta no escuro.
+ * Âmbar só para sinais de atenção/retorno, nunca no logotipo.
+ */
 @theme {
   --font-sans: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
-  --color-papel: #f5f7f5;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+
+  --color-papel: #f4f7f5;
   --color-superficie: #ffffff;
-  --color-tinta: #13211f;
-  --color-tinta-suave: #4d5d5a;
-  --color-linha: #d5ddd9;
-  --color-petroleo: #0e5a53;
+  --color-tinta: #10201c;
+  --color-tinta-suave: #556862;
+  --color-linha: #dce5e1;
+  --color-petroleo: #0f7b5f;
   --color-petroleo-escuro: #0a433e;
-  --color-petroleo-claro: #e3efec;
+  --color-petroleo-claro: #e1f3ec;
   --color-ambar: #e2a03a;
   --color-ambar-claro: #fbf1df;
   --color-erro: #b3372f;
   --color-erro-claro: #f8e6e4;
-  --radius-campo: 6px;
-  --radius-painel: 10px;
+  --color-sobre-acento: #ffffff;
+
+  /* Raios maiores (F1): sensação de app de conversa, não sistema antigo. */
+  --radius-campo: 12px;
+  --radius-painel: 16px;
+}
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+:root {
+  --accent: var(--color-petroleo);
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --color-papel: #0b100e;
+  --color-superficie: #141c19;
+  --color-tinta: #e8f1ee;
+  --color-tinta-suave: #93a8a1;
+  --color-linha: #25322d;
+  --color-petroleo: #3ecf9f;
+  --color-petroleo-escuro: #123a2e;
+  --color-petroleo-claro: #123a2e;
+  /* Derivados do escuro: âmbar e erro mais claros para manter contraste
+     sobre #141c19; superfícies de aviso/erro escurecidas. */
+  --color-ambar: #e8b34b;
+  --color-ambar-claro: #2a2113;
+  --color-erro: #e07870;
+  --color-erro-claro: #3a1d1a;
+  --color-sobre-acento: #06241b;
+  color-scheme: dark;
 }
 
 @layer base {
@@ -29,6 +84,9 @@
     font-family: var(--font-sans);
     font-feature-settings: 'ss01';
     -webkit-font-smoothing: antialiased;
+    transition:
+      background-color 0.2s ease,
+      color 0.2s ease;
   }
   :focus-visible {
     outline: 2px solid var(--color-petroleo);

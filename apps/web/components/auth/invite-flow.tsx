@@ -170,7 +170,7 @@ export function InviteFlow() {
             role="tab"
             aria-selected={tab === t}
             onClick={() => setTab(t)}
-            className={`h-9 rounded-[4px] text-sm font-semibold ${tab === t ? 'bg-petroleo text-white' : 'text-tinta-suave hover:text-tinta'}`}
+            className={`h-9 rounded-[4px] text-sm font-semibold ${tab === t ? 'bg-petroleo text-sobre-acento' : 'text-tinta-suave hover:text-tinta'}`}
           >
             {t === 'entrar' ? 'Já tenho conta' : 'Criar conta'}
           </button>
