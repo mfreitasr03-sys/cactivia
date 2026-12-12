@@ -10,7 +10,7 @@ A CactivIA analisa históricos de CRM, identifica clientes e leads inativos, rec
 
 ## Status
 
-🟡 **Etapa 2 em conclusão — go-live agendado para 15/12/2026.** Fundação técnica concluída (monorepo, banco com papéis separados e RLS, worker com fila e CI); importação de base, permissões, monitoramento e exclusão de contatos em grande volume em revisão final. Ver [roadmap](docs/development/roadmap.md).
+🟡 **Etapa 2 em conclusão — em fase final de preparação para staging e validação operacional.** Fundação técnica concluída (monorepo, banco com papéis separados e RLS, worker com fila e CI); importação de base, permissões, monitoramento e exclusão de contatos em grande volume em revisão final. Ver [roadmap](docs/development/roadmap.md).
 
 ## Como funciona (visão curta)
 
