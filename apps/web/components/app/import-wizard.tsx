@@ -7,12 +7,21 @@ import { Button } from '../ui/button';
 import { Field, Input, Select } from '../ui/field';
 import {
   buildColumnMap,
+  CLASS_LABELS,
+  classHint,
   draftMapping,
+  fieldLabel,
+  formatFileSize,
+  kindLabel,
+  mappingCounts,
   parseHeaders,
   planParts,
+  sensitiveAlertHeaders,
   PART_BYTES,
   statusLabel,
   isTerminalStatus,
+  WIZARD_STEPS,
+  wizardStep,
   type MappingDraft,
 } from '../../lib/imports-ui';
 import {
@@ -120,12 +129,9 @@ const STEP_LABELS: Record<FlowStep, string> = {
 
 type Phase = 'arquivo' | 'mapeamento' | 'declaracao' | 'enviando' | 'recuperacao' | 'acompanhando';
 
-const CLASS_OPTIONS = [
-  { value: 'standard', label: 'Mapeada para um campo' },
-  { value: 'restricted', label: 'Restrita (uso interno, sem contato)' },
-  { value: 'sensitive', label: 'Sensível (rejeita a importação)' },
-  { value: 'ignored', label: 'Ignorar' },
-] as const;
+const CLASS_OPTIONS = (['standard', 'restricted', 'sensitive', 'ignored'] as const).map(
+  (value) => ({ value, label: CLASS_LABELS[value]! }),
+);
 
 export function ImportWizard({
   orgId,
@@ -197,7 +203,17 @@ export function ImportWizard({
   const hasStandard = headers.some(
     (h) => draft.classByHeader[h] === 'standard' && draft.fieldByHeader[h],
   );
-  const hasSensitive = headers.some((h) => draft.classByHeader[h] === 'sensitive');
+  const step = wizardStep(phase);
+  // Contadores das entradas únicas do rascunho: `standard` sem campo é
+  // pendente, não mapeada — o servidor a rejeitaria depois.
+  const classCounts = mappingCounts(headers, draft);
+  const sensitiveAlerts = sensitiveAlertHeaders(headers);
+  const sensitiveAlertSet = new Set(sensitiveAlerts);
+  // Sensível por escolha do usuário, sem alerta de cabeçalho: reclassificar
+  // resolve. Com alerta, nenhuma classificação desta tela resolve (B2).
+  const hasSensitiveWithoutAlert = headers.some(
+    (h) => draft.classByHeader[h] === 'sensitive' && !sensitiveAlertSet.has(h),
+  );
 
   function describeError(e: unknown): string {
     if (e instanceof CreateAmbiguousError) {
@@ -310,9 +326,30 @@ export function ImportWizard({
   return (
     <section
       aria-label="Nova importação"
-      className="rounded-[var(--radius-campo)] border border-linha bg-superficie p-5"
+      className="rounded-[var(--radius-painel)] border border-linha bg-superficie p-5"
     >
-      <h2 className="text-lg font-bold">Nova importação</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-lg font-bold">Nova importação</h2>
+        <p className="text-sm font-semibold text-tinta-suave">
+          Passo {step.current} de {step.total} · {step.label}
+        </p>
+      </div>
+      <div
+        className="mt-3 flex gap-1.5"
+        role="progressbar"
+        aria-label={`Passo ${step.current} de ${step.total}: ${step.label}`}
+        aria-valuemin={1}
+        aria-valuemax={step.total}
+        aria-valuenow={step.current}
+      >
+        {WIZARD_STEPS.map((label, i) => (
+          <span
+            key={label}
+            aria-hidden="true"
+            className={`h-1.5 flex-1 rounded-full ${i < step.current ? 'bg-petroleo' : 'bg-linha'}`}
+          />
+        ))}
+      </div>
 
       {error && phase !== 'recuperacao' ? (
         <div className="mt-4">
@@ -321,13 +358,35 @@ export function ImportWizard({
       ) : null}
 
       {phase === 'arquivo' ? (
-        <div className="mt-4 grid gap-4">
-          <Field label="Tipo de arquivo">
-            <Select value={kind} onChange={(e) => onKindChange(e.target.value as ImportKind)}>
-              <option value="contacts">Contatos e negócios</option>
-              <option value="activities">Atividades e histórico</option>
-            </Select>
-          </Field>
+        <div className="mt-5 grid gap-5">
+          <div>
+            <p className="mb-2 text-sm font-semibold">De onde veio essa base?</p>
+            <div className="grid gap-2 sm:grid-cols-2" role="group" aria-label="Tipo de arquivo">
+              {(['contacts', 'activities'] as const).map((option) => {
+                const active = kind === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onKindChange(option)}
+                    className={`min-h-11 rounded-[var(--radius-campo)] border px-4 py-3 text-left ${
+                      active
+                        ? 'border-petroleo bg-petroleo-claro text-petroleo-escuro dark:text-petroleo'
+                        : 'border-linha bg-superficie text-tinta hover:border-petroleo'
+                    }`}
+                  >
+                    <span className="block font-semibold">{kindLabel(option)}</span>
+                    <span className="block text-sm text-tinta-suave">
+                      {option === 'contacts'
+                        ? 'Pessoas, empresas e negócios da base comercial.'
+                        : 'Ligações, mensagens e histórico de contato.'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <Field
             label="Arquivo CSV"
             hint="Até 20 MB. O envio é feito em partes e confirmado pelo servidor — nada é dado como enviado antes da confirmação."
@@ -335,20 +394,28 @@ export function ImportWizard({
             <Input
               type="file"
               accept=".csv,text/csv"
+              className="min-h-11 py-2"
               onChange={(e) => void onFileChosen(e.target.files?.[0] ?? null)}
             />
           </Field>
           {file ? (
-            <p className="text-sm text-tinta-suave">
-              {file.name} · {(file.size / 1024).toFixed(0)} KB · {planParts(file.size).length}{' '}
-              parte(s) · {headers.length} coluna(s) detectada(s)
+            <p className="rounded-[var(--radius-campo)] border border-linha bg-papel px-4 py-3 text-sm">
+              <strong>{file.name}</strong>
+              <span className="block text-tinta-suave">
+                {formatFileSize(file.size)} · {planParts(file.size).length} parte(s) de envio ·{' '}
+                {headers.length} coluna(s) detectada(s)
+              </span>
             </p>
           ) : null}
-          <div className="flex gap-3">
-            <Button disabled={!file || headers.length === 0} onClick={() => setPhase('mapeamento')}>
+          <div className="flex flex-wrap gap-3">
+            <Button
+              className="min-h-11"
+              disabled={!file || headers.length === 0}
+              onClick={() => setPhase('mapeamento')}
+            >
               Continuar
             </Button>
-            <Button variant="discreto" onClick={onCancel}>
+            <Button className="min-h-11" variant="discreto" onClick={onCancel}>
               Cancelar
             </Button>
           </div>
@@ -356,92 +423,135 @@ export function ImportWizard({
       ) : null}
 
       {phase === 'mapeamento' ? (
-        <div className="mt-4 grid gap-4">
+        <div className="mt-5 grid gap-4">
           <p className="text-sm text-tinta-suave">
-            Confirme o destino de cada coluna. A sugestão automática não vale como mapeamento: o que
-            você confirmar aqui é o que será declarado. Presença de telefone ou e-mail{' '}
-            <strong>não</strong> é autorização de contato — permissão só nasce de evidência ou
-            atestado, nas regras já existentes.
+            Confira as colunas: confirme o destino de cada uma. A sugestão automática não vale como
+            mapeamento: o que você confirmar aqui é o que será declarado. Presença de telefone ou
+            e-mail <strong>não</strong> é autorização de contato — permissão só nasce de evidência
+            ou atestado, nas regras já existentes.
           </p>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-linha text-tinta-suave">
-                  <th className="py-2 pr-3 font-semibold">Coluna do arquivo</th>
-                  <th className="py-2 pr-3 font-semibold">Classificação</th>
-                  <th className="py-2 font-semibold">Campo</th>
-                </tr>
-              </thead>
-              <tbody>
-                {headers.map((h) => (
-                  <tr key={h} className="border-b border-linha/60">
-                    <td className="py-2 pr-3 font-medium">{h}</td>
-                    <td className="py-2 pr-3">
+          <p className="flex flex-wrap gap-2 text-sm" aria-live="polite">
+            <span className="rounded-full bg-petroleo-claro px-3 py-1 font-semibold text-petroleo-escuro dark:text-petroleo">
+              {classCounts.standard} mapeada(s)
+            </span>
+            <span className="rounded-full border border-linha bg-papel px-3 py-1 font-semibold text-tinta-suave">
+              {classCounts.restricted} restrita(s)
+            </span>
+            <span className="rounded-full bg-ambar-claro px-3 py-1 font-semibold text-tinta">
+              {classCounts.sensitive} sensível(is)
+            </span>
+            <span className="rounded-full border border-linha bg-papel px-3 py-1 font-semibold text-tinta-suave">
+              {classCounts.ignored} ignorada(s)
+            </span>
+            {classCounts.pendingStandard > 0 ? (
+              <span className="rounded-full bg-ambar-claro px-3 py-1 font-semibold text-tinta">
+                {classCounts.pendingStandard} pendente(s): falta escolher o campo
+              </span>
+            ) : null}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {headers.map((h, i) => {
+              const cls = draft.classByHeader[h] ?? 'ignored';
+              const hint = classHint(cls, { sensitiveAlert: sensitiveAlertSet.has(h) });
+              const pendingField = cls === 'standard' && !draft.fieldByHeader[h];
+              return (
+                <div
+                  key={`${h}-${i}`}
+                  className={`grid gap-3 rounded-[var(--radius-campo)] border p-4 ${
+                    cls === 'sensitive'
+                      ? 'border-ambar/60 bg-ambar-claro/50'
+                      : 'border-linha bg-papel'
+                  }`}
+                >
+                  <p className="font-semibold break-words">{h}</p>
+                  <Field label="Classificação">
+                    <Select
+                      aria-label={`Classificação de ${h}`}
+                      className="min-h-11"
+                      value={cls}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          classByHeader: {
+                            ...d.classByHeader,
+                            [h]: e.target.value as MappingDraft['classByHeader'][string],
+                          },
+                        }))
+                      }
+                    >
+                      {CLASS_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  {cls === 'standard' ? (
+                    <Field label="Campo">
                       <Select
-                        aria-label={`Classificação de ${h}`}
-                        value={draft.classByHeader[h] ?? 'ignored'}
+                        aria-label={`Campo de ${h}`}
+                        className="min-h-11"
+                        value={draft.fieldByHeader[h] ?? ''}
                         onChange={(e) =>
                           setDraft((d) => ({
                             ...d,
-                            classByHeader: {
-                              ...d.classByHeader,
-                              [h]: e.target.value as MappingDraft['classByHeader'][string],
-                            },
+                            fieldByHeader: { ...d.fieldByHeader, [h]: e.target.value },
                           }))
                         }
                       >
-                        {CLASS_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
+                        <option value="">Selecione…</option>
+                        {fields.map((f) => (
+                          <option key={f} value={f}>
+                            {fieldLabel(f)}
                           </option>
                         ))}
                       </Select>
-                    </td>
-                    <td className="py-2">
-                      {draft.classByHeader[h] === 'standard' ? (
-                        <Select
-                          aria-label={`Campo de ${h}`}
-                          value={draft.fieldByHeader[h] ?? ''}
-                          onChange={(e) =>
-                            setDraft((d) => ({
-                              ...d,
-                              fieldByHeader: { ...d.fieldByHeader, [h]: e.target.value },
-                            }))
-                          }
-                        >
-                          <option value="">Selecione…</option>
-                          {fields.map((f) => (
-                            <option key={f} value={f}>
-                              {f}
-                            </option>
-                          ))}
-                        </Select>
-                      ) : (
-                        <span className="text-tinta-suave">—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </Field>
+                  ) : null}
+                  {pendingField ? (
+                    <p className="text-sm font-semibold text-tinta">
+                      Falta escolher o campo desta coluna para continuar.
+                    </p>
+                  ) : null}
+                  {hint ? <p className="text-sm text-tinta-suave">{hint}</p> : null}
+                </div>
+              );
+            })}
           </div>
           {duplicateField ? (
             <Alert tone="aviso">
               O mesmo campo foi escolhido para duas colunas. Corrija antes de continuar.
             </Alert>
           ) : null}
-          {hasSensitive ? (
+          {classCounts.pendingStandard > 0 ? (
+            <Alert tone="aviso">
+              Falta escolher o campo de {classCounts.pendingStandard} coluna(s) mapeada(s) (
+              {classCounts.pendingHeaders.join(', ')}). Escolha o campo de cada uma — ou
+              reclassifique — para continuar.
+            </Alert>
+          ) : null}
+          {sensitiveAlerts.length > 0 ? (
+            <Alert tone="aviso">
+              Há coluna com alerta de dado sensível ({sensitiveAlerts.join(', ')}): o servidor só
+              aceita ignorá-la com uma justificativa registrada, e esta tela ainda não coleta essa
+              justificativa. Reclassificar como restrita, mapeada ou sensível também é recusado.
+              Para importar agora, retire essa coluna do arquivo e escolha o arquivo atualizado no
+              passo anterior.
+            </Alert>
+          ) : null}
+          {hasSensitiveWithoutAlert ? (
             <Alert tone="aviso">
               Há coluna classificada como sensível: o servidor rejeita a importação nesse caso.
               Reclassifique como ignorada ou restrita se for um engano.
             </Alert>
           ) : null}
-          <div className="flex gap-3">
-            <Button variant="secundario" onClick={() => setPhase('arquivo')}>
+          <div className="flex flex-wrap gap-3">
+            <Button className="min-h-11" variant="secundario" onClick={() => setPhase('arquivo')}>
               Voltar
             </Button>
             <Button
-              disabled={!hasStandard || duplicateField}
+              className="min-h-11"
+              disabled={!hasStandard || duplicateField || classCounts.pendingStandard > 0}
               onClick={() => setPhase('declaracao')}
             >
               Continuar
@@ -451,7 +561,23 @@ export function ImportWizard({
       ) : null}
 
       {phase === 'declaracao' ? (
-        <div className="mt-4 grid gap-4">
+        <div className="mt-5 grid gap-4">
+          <div className="rounded-[var(--radius-campo)] border border-linha bg-papel p-4 text-sm">
+            <p className="font-semibold">O que vai ser importado</p>
+            <ul className="mt-2 grid gap-1 text-tinta-suave">
+              <li>
+                Arquivo: <strong className="text-tinta">{file?.name ?? '—'}</strong> (
+                {kindLabel(kind)})
+              </li>
+              <li>
+                Colunas: {classCounts.standard} mapeada(s) · {classCounts.restricted} restrita(s) ·{' '}
+                {classCounts.sensitive} sensível(is) · {classCounts.ignored} ignorada(s)
+                {classCounts.pendingStandard > 0
+                  ? ` · ${classCounts.pendingStandard} pendente(s) sem campo`
+                  : ''}
+              </li>
+            </ul>
+          </div>
           {declarationBlocked ? (
             <Alert tone="aviso">
               <strong>Declaração indisponível neste ambiente.</strong> Nenhuma versão do texto
@@ -463,7 +589,11 @@ export function ImportWizard({
           ) : (
             <>
               <Field label="Versão da declaração">
-                <Select value={version} onChange={(e) => setVersion(e.target.value)}>
+                <Select
+                  className="min-h-11"
+                  value={version}
+                  onChange={(e) => setVersion(e.target.value)}
+                >
                   {declarationVersions.map((v) => (
                     <option key={v} value={v}>
                       {v}
@@ -471,29 +601,37 @@ export function ImportWizard({
                   ))}
                 </Select>
               </Field>
-              <label className="flex items-start gap-2 text-sm">
+              <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-[var(--radius-campo)] border border-petroleo/40 bg-petroleo-claro/60 p-4 text-sm">
                 <input
                   type="checkbox"
                   checked={confirmed}
                   onChange={(e) => setConfirmed(e.target.checked)}
-                  className="mt-0.5"
+                  className="mt-0.5 h-5 w-5 shrink-0"
                 />
                 <span>
-                  Confirmo a declaração do responsável correspondente à versão acima, nos termos
-                  registrados no servidor, sobre a base que estou importando e as classificações
-                  confirmadas no mapeamento.
+                  <strong>Declaração do responsável.</strong> Confirmo a declaração do responsável
+                  correspondente à versão acima, nos termos registrados no servidor, sobre a base
+                  que estou importando e as classificações confirmadas no mapeamento.
                 </span>
               </label>
             </>
           )}
-          <div className="flex gap-3">
-            <Button variant="secundario" onClick={() => setPhase('mapeamento')}>
+          <div className="flex flex-wrap gap-3">
+            <Button
+              className="min-h-11"
+              variant="secundario"
+              onClick={() => setPhase('mapeamento')}
+            >
               Voltar
             </Button>
-            <Button disabled={declarationBlocked || !confirmed} onClick={() => void runFlow()}>
+            <Button
+              className="min-h-11"
+              disabled={declarationBlocked || !confirmed}
+              onClick={() => void runFlow()}
+            >
               Enviar e declarar
             </Button>
-            <Button variant="discreto" onClick={onCancel}>
+            <Button className="min-h-11" variant="discreto" onClick={onCancel}>
               Cancelar
             </Button>
           </div>
@@ -501,15 +639,22 @@ export function ImportWizard({
       ) : null}
 
       {phase === 'enviando' ? (
-        <div className="mt-4 grid gap-3" aria-live="polite">
-          <p className="text-sm">
+        <div className="mt-5 grid gap-3" aria-live="polite">
+          <p className="text-base font-semibold">
             {STEP_LABELS[progress.step]}
             {progress.step === 'parts' && progress.total > 0
               ? ` — parte ${Math.min(progress.done + 1, progress.total)} de ${progress.total}`
               : ''}
             …
           </p>
-          <div className="h-2 overflow-hidden rounded bg-linha/60">
+          <div
+            className="h-2.5 overflow-hidden rounded-full bg-linha/60"
+            role="progressbar"
+            aria-label={STEP_LABELS[progress.step]}
+            aria-valuemin={0}
+            aria-valuemax={progress.step === 'parts' && progress.total ? progress.total : undefined}
+            aria-valuenow={progress.step === 'parts' && progress.total ? progress.done : undefined}
+          >
             <div
               className="h-full bg-petroleo transition-all"
               style={{
@@ -528,7 +673,7 @@ export function ImportWizard({
       ) : null}
 
       {phase === 'recuperacao' ? (
-        <div className="mt-4 grid gap-4">
+        <div className="mt-5 grid gap-4">
           <Alert tone="erro">{error}</Alert>
           {failureKind === 'generic' ? (
             <p className="text-sm text-tinta-suave">
@@ -544,9 +689,10 @@ export function ImportWizard({
               )}
             </p>
           ) : null}
-          <div className="flex gap-3">
+          <div className="flex flex-wrap gap-3">
             {failureKind === 'create-ambiguous' || failureKind === 'job-state' ? (
               <Button
+                className="min-h-11"
                 onClick={() => {
                   flowRef.current = null;
                   onDone();
@@ -556,13 +702,15 @@ export function ImportWizard({
               </Button>
             ) : (
               <>
-                <Button onClick={() => void runFlow()}>Retomar de onde parou</Button>
+                <Button className="min-h-11" onClick={() => void runFlow()}>
+                  Retomar de onde parou
+                </Button>
                 {flow?.jobId ? (
-                  <Button variant="perigo" onClick={() => void abandon()}>
+                  <Button className="min-h-11" variant="perigo" onClick={() => void abandon()}>
                     Cancelar esta importação e recomeçar
                   </Button>
                 ) : (
-                  <Button variant="discreto" onClick={onCancel}>
+                  <Button className="min-h-11" variant="discreto" onClick={onCancel}>
                     Desistir por agora
                   </Button>
                 )}
@@ -573,8 +721,8 @@ export function ImportWizard({
       ) : null}
 
       {phase === 'acompanhando' ? (
-        <div className="mt-4 grid gap-3" aria-live="polite">
-          <p className="text-sm">
+        <div className="mt-5 grid gap-3" aria-live="polite">
+          <p className="text-base">
             Estado atual: <strong>{status ? statusLabel(status.status) : 'Consultando…'}</strong>
             {status?.rowCount != null ? ` · ${status.rowCount} registro(s) no arquivo` : ''}
           </p>
@@ -593,7 +741,9 @@ export function ImportWizard({
                 <Alert tone="aviso">Importação cancelada.</Alert>
               )}
               <div>
-                <Button onClick={onDone}>Ver na lista</Button>
+                <Button className="min-h-11" onClick={onDone}>
+                  Ver na lista
+                </Button>
               </div>
             </>
           ) : (
