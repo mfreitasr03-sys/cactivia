@@ -186,6 +186,20 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
     sql`insert into app.erasure_requests
           (organization_id, contact_id, requested_by, reason_code, counts)
         values (${org}, ${randomUUID()}, ${actor}, 'titular_request', '{}'::jsonb)`,
+  // Etapa 2.8. Snapshot de contexto: web e worker gravam (INSERT sob RLS da
+  // org); a cadeia contato → snapshot nasce na mesma instrução, então a
+  // recusa vem da RLS. Sem UPDATE/DELETE para papéis de execução.
+  context_snapshots: (org) =>
+    sql`with ct as (insert into app.contacts (organization_id, universe)
+                    values (${org}, 'lead') returning id)
+        insert into app.context_snapshots
+          (organization_id, contact_id, engine_version, as_of, input_fingerprint,
+           universe, stage, interruption, sufficiency_level, sufficiency_score,
+           strategy, requires_human_review, package)
+        select ${org}, id, 'context@1.0.0', now(), ${'a'.repeat(64)},
+               'lead', 'new', 'never_contacted', 'insufficient', 0,
+               'neutral', false, '{}'::jsonb
+        from ct`,
 };
 const orgColumn = (table: string) => (table === 'organizations' ? 'id' : 'organization_id');
 
@@ -238,6 +252,12 @@ beforeAll(async () => {
   await withTenant(app, orgB, async (tx) => tx.execute(rowFor['erasure_requests']!(orgB, userB)), {
     userId: userB,
   });
+  // Etapa 2.8: um snapshot de B para o controle da matriz. Quem semeia é o
+  // worker (contato só ele insere); a tentativa a partir de A, como web,
+  // é recusada por privilégio/RLS.
+  await withTenant(worker, orgB, async (tx) =>
+    tx.execute(rowFor['context_snapshots']!(orgB, userB)),
+  );
 });
 
 afterAll(async () => {

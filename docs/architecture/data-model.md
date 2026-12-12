@@ -79,7 +79,7 @@ erDiagram
 |---|---|---|
 | `campaigns` | `name`, `universe`, `purpose`, `objective`, `eligibility_rules jsonb`, `autonomy_level` (1–3), `allowed_channels`, `cadence_id`, `contact_window jsonb`, `limits jsonb`, `neutral_template_ids`, `status`, `paused_at` | Autonomia por campanha. Na Etapa 2 só existe em `draft` (lista de reativação, D11) |
 | `recovery_candidates` | `campaign_id`, `contact_id`, `eligibility_status`, `eligibility_reasons jsonb`, `priority_score`, `priority_factors jsonb`, `priority_version`, `interruption_type`, `requires_human_review`, `status` | Único (`campaign_id`, `contact_id`). Bloqueado → `priority_score` nulo. Fatores nunca usam dados sensíveis (D13) |
-| `context_snapshots` | `candidate_id`, `engine_version`, `sufficiency` (`sufficient`/`partial`/`insufficient`), `sufficiency_score`, `stage`, `facts jsonb`, `inferences jsonb`, `unknowns jsonb`, `strategy` (`contextual`/`partial_contextual`/`neutral`), `ai_invocation_ids` | Imutável; novo snapshot a cada reanálise |
+| `context_snapshots` | `contact_id`, `engine_version`, `as_of`, `input_fingerprint`, `universe`, `stage`, `interruption`, `sufficiency_level`, `sufficiency_score`, `strategy`, `requires_human_review`, `package jsonb`, `supersedes_id` | Imutável, ancorado em (organização, contato) — decisão D-1 da Etapa 2.8; a 2.9 referencia o snapshot no candidato. Dedupe por fingerprint; cascata na exclusão do contato |
 
 ## 5. Políticas
 

@@ -24,6 +24,7 @@ export const WITH_TENANT_ALLOWED = [
   'packages/core/src/policy/erasure-async.ts', // Etapa 2.7c-5: executor de exclusão assíncrona (worker/CLI) roda em contexto de sistema por organização (ator system), sem usuário — a organização vem da descoberta (registro) ou de --org explícito, e as funções controladas revalidam sob RLS forçada
   'packages/core/test/erasure-async.int.test.ts', // Etapa 2.7c-5: testes do executor — semeadura de sistema (sem requisição de usuário); a org vem do contexto de teste
   'packages/core/scripts/bench-erasure-async.ts', // Etapa 2.7c-5: benchmark T12 — semeadura de sistema por org com GUC explícito (sem requisição de usuário), como bench-erasure.ts
+  'packages/core/src/context/service.ts', // Etapa 2.8: variante de sistema do Context Engine constrói snapshot por organização sem usuário (lote da demo/2.9 no worker); a variante de usuário usa withMember
 ];
 
 export default tseslint.config(

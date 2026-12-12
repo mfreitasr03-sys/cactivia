@@ -183,6 +183,13 @@
       "when": 1797026377295,
       "tag": "0025_etapa2_erasure_async",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797070878711,
+      "tag": "0026_etapa2_context_snapshots",
+      "breakpoints": true
     }
   ]
 }

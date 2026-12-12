@@ -1260,3 +1260,73 @@ export const suppressionEntries = appSchema.table(
     ),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Etapa 2.8 — Context Engine v1 determinístico (decisões D-1–D-9 aprovadas
+// por Marlon em 2026-12-12). Snapshot imutável ancorado em (organização,
+// contato) — D-1; a 2.9 referencia o snapshot usado por cada candidato.
+// Somente SELECT/INSERT para app/worker (RLS, políticas e grants na 0026);
+// nenhum UPDATE/DELETE de papel de execução. FK composta com ON DELETE
+// CASCADE: a exclusão do contato (D12) remove os snapshots junto, nos
+// caminhos síncrono e assíncrono, sem tocar nas funções de exclusão (D-8:
+// pré-contagem do teto não soma snapshots — follow-up registrado).
+// ---------------------------------------------------------------------------
+
+export const CONTEXT_SUFFICIENCY_LEVELS = ['sufficient', 'partial', 'insufficient'] as const;
+export const CONTEXT_STRATEGIES = ['contextual', 'partial_contextual', 'neutral'] as const;
+
+export const contextSnapshots = appSchema.table(
+  'context_snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    contactId: uuid('contact_id').notNull(),
+    engineVersion: text('engine_version').notNull(),
+    asOf: timestamp('as_of', { withTimezone: true }).notNull(),
+    inputFingerprint: text('input_fingerprint').notNull(),
+    universe: text('universe').notNull(),
+    stage: text('stage').notNull(),
+    interruption: text('interruption').notNull(),
+    sufficiencyLevel: text('sufficiency_level').notNull(),
+    sufficiencyScore: integer('sufficiency_score').notNull(),
+    strategy: text('strategy').notNull(),
+    requiresHumanReview: boolean('requires_human_review').notNull(),
+    package: jsonb('package').notNull(),
+    supersedesId: uuid('supersedes_id'),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('context_snapshots_org_id').on(t.organizationId, t.id),
+    // Dedupe idempotente (D-6): mesma entrada + mesma versão = mesma linha.
+    unique('context_snapshots_dedupe').on(
+      t.organizationId,
+      t.contactId,
+      t.engineVersion,
+      t.inputFingerprint,
+    ),
+    index('context_snapshots_contact_latest_idx').on(
+      t.organizationId,
+      t.contactId,
+      t.createdAt.desc(),
+    ),
+    foreignKey({
+      name: 'context_snapshots_contact_fk',
+      columns: [t.organizationId, t.contactId],
+      foreignColumns: [contacts.organizationId, contacts.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'context_snapshots_supersedes_fk',
+      columns: [t.organizationId, t.supersedesId],
+      foreignColumns: [t.organizationId, t.id],
+    }),
+    check('context_snapshots_universe', sql`${t.universe} in ('customer', 'lead')`),
+    check(
+      'context_snapshots_sufficiency_level',
+      sql`${t.sufficiencyLevel} in (${list(CONTEXT_SUFFICIENCY_LEVELS)})`,
+    ),
+    check('context_snapshots_sufficiency_score', sql`${t.sufficiencyScore} between 0 and 100`),
+    check('context_snapshots_strategy', sql`${t.strategy} in (${list(CONTEXT_STRATEGIES)})`),
+    check('context_snapshots_fingerprint', sql`${t.inputFingerprint} ~ '^[0-9a-f]{64}$'`),
+    check('context_snapshots_no_self_supersedes', sql`${t.supersedesId} <> ${t.id}`),
+  ],
+);
