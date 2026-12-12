@@ -7,13 +7,16 @@ export interface ShellOrg {
   name: string;
 }
 
-type ActiveKey = 'organizacoes' | 'inicio' | 'membros' | 'importacoes' | 'contatos' | 'conta';
+type ActiveKey =
+  'organizacoes' | 'inicio' | 'reativacao' | 'membros' | 'importacoes' | 'contatos' | 'conta';
 
 interface NavItem {
   key: ActiveKey;
   label: string;
   href: string;
   icon: ReactNode;
+  /** Fora da barra inferior do celular (continua na lateral e no Início). */
+  hideOnMobile?: boolean;
 }
 
 /** Ícones de linha (SVG inline, currentColor), traço simples tipo app de conversa. */
@@ -50,6 +53,12 @@ const ICONS: Record<ActiveKey, ReactNode> = {
       <path d="M17.8 15.3c1.4.7 2.3 2 2.7 4.2" />
     </svg>
   ),
+  reativacao: (
+    <svg {...iconProps}>
+      <path d="M4 6.5h16M4 12h10M4 17.5h7" />
+      <path d="m16.5 15.5 2 2 3.5-4" />
+    </svg>
+  ),
   membros: (
     <svg {...iconProps}>
       <circle cx="12" cy="8" r="3.5" />
@@ -83,16 +92,30 @@ function navItems(org?: ShellOrg): NavItem[] {
       { key: 'conta', label: 'Conta', href: '/conta', icon: ICONS.conta },
     ];
   }
+  // Reativação (2.9) entra na barra do celular; Membros sai dela para caber
+  // em 5 itens — continua na lateral e pelo Início.
   return [
     { key: 'inicio', label: 'Início', href: `/o/${org.id}`, icon: ICONS.inicio },
+    {
+      key: 'reativacao',
+      label: 'Reativação',
+      href: `/o/${org.id}/reativacao`,
+      icon: ICONS.reativacao,
+    },
+    { key: 'contatos', label: 'Contatos', href: `/o/${org.id}/contatos`, icon: ICONS.contatos },
     {
       key: 'importacoes',
       label: 'Importações',
       href: `/o/${org.id}/importacoes`,
       icon: ICONS.importacoes,
     },
-    { key: 'contatos', label: 'Contatos', href: `/o/${org.id}/contatos`, icon: ICONS.contatos },
-    { key: 'membros', label: 'Membros', href: `/o/${org.id}/membros`, icon: ICONS.membros },
+    {
+      key: 'membros',
+      label: 'Membros',
+      href: `/o/${org.id}/membros`,
+      icon: ICONS.membros,
+      hideOnMobile: true,
+    },
     { key: 'conta', label: 'Conta', href: '/conta', icon: ICONS.conta },
   ];
 }
@@ -121,6 +144,7 @@ export function AppShell({
   children: ReactNode;
 }) {
   const items = navItems(org);
+  const mobileItems = items.filter((item) => !item.hideOnMobile);
   return (
     <div className="min-h-dvh lg:flex">
       {/* Lateral — só computador */}
@@ -219,9 +243,9 @@ export function AppShell({
       >
         <div
           className="grid"
-          style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
+          style={{ gridTemplateColumns: `repeat(${mobileItems.length}, minmax(0, 1fr))` }}
         >
-          {items.map((item) => {
+          {mobileItems.map((item) => {
             const ativo = item.key === active;
             return (
               <a

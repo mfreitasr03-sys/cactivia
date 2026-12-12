@@ -31,6 +31,7 @@
 - [Etapa 2.7c-3 — Expurgo de arquivos-fonte](development/etapa-2-7c-3.md) — expurgo de arquivos-fonte (W1/S1/G1/A1 + B1/X1).
 - [Etapa 2.7c-5 — Exclusão assíncrona](development/etapa-2-7c-5.md) — exclusão assíncrona acima do teto síncrono.
 - [Etapa 2.8 — Context Engine v1 determinístico](development/etapa-2-8.md) — primeira versão determinística do Context Engine.
+- [Etapa 2.9 — Lista priorizada de reativação](development/etapa-2-9.md) — lista em rascunho com elegibilidade agregada e prioridade explicada.
 - [Frontend F1 — Casca + temas](development/frontend-f1-casca-temas.md) — casca da interface e temas.
 - [Frontend F2 — Contatos em modelo conversa](development/frontend-f2-leads.md) — tela de contatos/leads em modelo conversa.
 - [Frontend F3 — Importações em modelo conversa](development/frontend-f3-importacoes.md) — tela de importações em modelo conversa.

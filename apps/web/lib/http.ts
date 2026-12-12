@@ -3,6 +3,7 @@ import { MembershipError, TenantContextError } from '@retorna/db';
 import { TenancyError, type TenancyErrorCode } from '@retorna/core/tenancy';
 import { ImportError, type ImportErrorCode } from '@retorna/core/imports';
 import { RecordsError, type RecordsErrorCode } from '@retorna/core/records';
+import { RecoveryError, type RecoveryErrorCode } from '@retorna/core/recovery';
 import { getDb } from './db';
 import { getEnv } from './env';
 import { AuthError } from './auth/errors';
@@ -54,11 +55,22 @@ const RECORDS_STATUS: Record<RecordsErrorCode, number> = {
   contact_not_found: 404,
 };
 
+const RECOVERY_STATUS: Record<RecoveryErrorCode, number> = {
+  invalid_input: 400,
+  forbidden: 403,
+  list_not_found: 404,
+  candidate_not_found: 404,
+  universe_too_large: 422,
+};
+
 /** Converte erros em respostas sem detalhes internos nem dados pessoais. */
 export function toErrorResponse(e: unknown) {
   if (e instanceof HttpError) return json({ error: e.code }, e.status);
   if (e instanceof RecordsError) {
     return json({ error: e.code }, RECORDS_STATUS[e.code]);
+  }
+  if (e instanceof RecoveryError) {
+    return json({ error: e.code }, RECOVERY_STATUS[e.code]);
   }
   if (e instanceof ImportError) {
     const retry = e.code === 'concurrent_modification' ? { retry: true } : {};

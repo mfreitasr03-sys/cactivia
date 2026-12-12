@@ -14,7 +14,8 @@
     "./records": "./src/records/index.ts",
     "./policy": "./src/policy/index.ts",
     "./context": "./src/context/index.ts",
-    "./ai": "./src/ai/index.ts"
+    "./ai": "./src/ai/index.ts",
+    "./recovery": "./src/recovery/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -25,7 +26,9 @@
     "bench:file-purge-sweep": "tsx scripts/bench-file-purge-sweep.ts",
     "erasure:async": "tsx scripts/erasure-async.ts",
     "bench:erasure-async": "tsx scripts/bench-erasure-async.ts",
-    "bench:context": "tsx scripts/bench-context.ts"
+    "bench:context": "tsx scripts/bench-context.ts",
+    "bench:recovery": "tsx scripts/bench-recovery.ts",
+    "bench:recovery-full": "tsx scripts/bench-recovery-full.ts"
   },
   "dependencies": {
     "@retorna/config": "workspace:*",

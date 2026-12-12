@@ -77,8 +77,8 @@ erDiagram
 
 | Tabela | Campos principais | Observações |
 |---|---|---|
-| `campaigns` | `name`, `universe`, `purpose`, `objective`, `eligibility_rules jsonb`, `autonomy_level` (1–3), `allowed_channels`, `cadence_id`, `contact_window jsonb`, `limits jsonb`, `neutral_template_ids`, `status`, `paused_at` | Autonomia por campanha. Na Etapa 2 só existe em `draft` (lista de reativação, D11) |
-| `recovery_candidates` | `campaign_id`, `contact_id`, `eligibility_status`, `eligibility_reasons jsonb`, `priority_score`, `priority_factors jsonb`, `priority_version`, `interruption_type`, `requires_human_review`, `status` | Único (`campaign_id`, `contact_id`). Bloqueado → `priority_score` nulo. Fatores nunca usam dados sensíveis (D13) |
+| `recovery_lists` | `name`, `universe`, `purpose`, `channels text[]`, `status` (`draft`), `created_by`, `last_calculated_at`, `calculation_version` | Lista mínima da Etapa 2.9 (D-1): nasce e permanece em rascunho, sem ativação. `campaigns` completa (autonomia, cadência, janela, limites, templates) nasce nas Etapas 3–7 referenciando/migrando a lista, com decisão própria |
+| `recovery_candidates` | `list_id`, `contact_id`, `eligibility_result`, `eligibility_reason`, `chosen_channel_id`, `chosen_channel`, `eligibility_refs jsonb`, `context_snapshot_id`, `strategy`, `requires_human_review`, `priority_score`, `priority_factors jsonb`, `priority_version`, `evaluated_at` | Único (`list_id`, `contact_id`); foto da avaliação, recálculo atualiza a mesma linha. Não elegível → score/fatores/versão/destino nulos, por CHECK. Fatores nunca usam dados sensíveis (D13) |
 | `context_snapshots` | `contact_id`, `engine_version`, `as_of`, `input_fingerprint`, `universe`, `stage`, `interruption`, `sufficiency_level`, `sufficiency_score`, `strategy`, `requires_human_review`, `package jsonb`, `supersedes_id` | Imutável, ancorado em (organização, contato) — decisão D-1 da Etapa 2.8; a 2.9 referencia o snapshot no candidato. Dedupe por fingerprint; cascata na exclusão do contato |
 
 ## 5. Políticas

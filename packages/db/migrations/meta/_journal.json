@@ -197,6 +197,13 @@
       "when": 1797074260757,
       "tag": "0027_etapa2_context_package_checks",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797087223936,
+      "tag": "0028_etapa2_recovery_lists",
+      "breakpoints": true
     }
   ]
 }
