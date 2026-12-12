@@ -2,8 +2,12 @@ import { sql } from 'drizzle-orm';
 import { withMember, withTenant, type Database, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
 import type { MemberCtx } from '../imports';
-import { coveringBlock, findActiveSuppressions } from './suppression';
-import { SuppressionError, valueKindForChannel } from './suppression-hmac';
+import { coveringBlock, findActiveSuppressions, type SuppressionEntry } from './suppression';
+import {
+  SuppressionError,
+  suppressionHmacsAllVersions,
+  valueKindForChannel,
+} from './suppression-hmac';
 
 /**
  * Motor central de elegibilidade (Etapa 2.7b).
@@ -409,4 +413,240 @@ export async function evaluateContactEligibilitySystem(
     }
     return failedDecision(organizationId, input);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Avaliação em lote (Etapa 2.9, D-6): mesma semântica do motor individual,
+// leituras em massa e a MESMA função pura `decideEligibility` — divergência
+// entre lote e individual é defeito, provado por teste de equivalência.
+// A estabilidade é verificada por impressão digital do conjunto (maior seq
+// das cadeias de permissão dos destinos + assinatura das caudas de
+// supressão dos tipos/escopos envolvidos), antes e depois das leituras;
+// mudou → relê uma vez; mudou de novo → todos `unknown`/`inconsistent_data`
+// (falha fechada, nunca decisão sobre estado misto).
+// ---------------------------------------------------------------------------
+
+export interface EligibilityBatchDestination {
+  contactChannelId: string;
+  contactId: string;
+  channel: string;
+  valueNormalized: string;
+}
+
+function uuidList(ids: string[]) {
+  return sql.join(
+    ids.map((id) => sql`${id}`),
+    sql`, `,
+  );
+}
+
+async function batchFingerprint(
+  tx: Tx,
+  destinations: EligibilityBatchDestination[],
+  purpose: string,
+): Promise<string> {
+  const ids = destinations.map((d) => d.contactChannelId);
+  const kinds = [...new Set(destinations.map((d) => valueKindForChannel(d.channel)))];
+  const channels = [...new Set(destinations.map((d) => d.channel))];
+  const { rows } = await tx.execute<{ fp: string }>(sql`
+    select (
+      coalesce((select max(p.seq) from app.communication_permissions p
+                 where p.contact_channel_id in (${uuidList(ids)})
+                   and p.purpose = ${purpose}), 0)::text
+      || ':' ||
+      coalesce((select string_agg(e.id::text, ',' order by e.id)
+                  from app.suppression_entries e
+                 where e.value_kind in (${sql.join(
+                   kinds.map((k) => sql`${k}`),
+                   sql`, `,
+                 )})
+                   and (e.channel in (${sql.join(
+                     channels.map((c) => sql`${c}`),
+                     sql`, `,
+                   )}) or e.channel = 'all')
+                   and (e.purpose = ${purpose} or e.purpose = 'all')
+                   and not exists (select 1 from app.suppression_entries s
+                                    where s.supersedes_id = e.id)), '')
+    ) as fp`);
+  return rows[0]!.fp;
+}
+
+interface BatchState {
+  tailsByDestination: Map<string, PermissionTail[]>;
+  coveringByDestination: Map<string, string | null>;
+  unverifiableByCombo: Map<string, boolean>;
+}
+
+async function readBatchState(
+  tx: Tx,
+  organizationId: string,
+  keyring: SuppressionKeyring,
+  destinations: EligibilityBatchDestination[],
+  purpose: string,
+): Promise<BatchState> {
+  const ids = destinations.map((d) => d.contactChannelId);
+
+  // Caudas de permissão de todos os destinos numa leitura.
+  const { rows: tailRows } = await tx.execute<{
+    contactChannelId: string;
+    id: string;
+    status: 'granted' | 'revoked';
+    capturedAt: string | null;
+    expiresAt: string | null;
+  }>(sql`
+    select p.contact_channel_id as "contactChannelId", p.id, p.status,
+           p.captured_at::text as "capturedAt", p.expires_at::text as "expiresAt"
+      from app.communication_permissions p
+     where p.contact_channel_id in (${uuidList(ids)}) and p.purpose = ${purpose}
+       and not exists (select 1 from app.communication_permissions s
+                        where s.supersedes_id = p.id)`);
+  const tailsByDestination = new Map<string, PermissionTail[]>();
+  for (const r of tailRows) {
+    const list = tailsByDestination.get(r.contactChannelId) ?? [];
+    list.push({ id: r.id, status: r.status, capturedAt: r.capturedAt, expiresAt: r.expiresAt });
+    tailsByDestination.set(r.contactChannelId, list);
+  }
+
+  // Sonda de versão não verificável por (tipo, canal) — no máximo 3 combos.
+  const unverifiableByCombo = new Map<string, boolean>();
+  for (const d of destinations) {
+    const kind = valueKindForChannel(d.channel);
+    const combo = `${kind}:${d.channel}`;
+    if (!unverifiableByCombo.has(combo)) {
+      unverifiableByCombo.set(
+        combo,
+        await hasUnverifiableCoveringBlock(tx, keyring, kind, d.channel, purpose),
+      );
+    }
+  }
+
+  // Supressões ativas de todos os destinos numa leitura: HMACs de todas as
+  // versões do keyring para cada valor, casados pelo hex no banco. O mapa
+  // hex → destinos devolve cada entrada só a quem ela pertence.
+  const hexToDestinations = new Map<string, string[]>();
+  for (const d of destinations) {
+    const kind = valueKindForChannel(d.channel);
+    for (const c of suppressionHmacsAllVersions(keyring, organizationId, kind, d.valueNormalized)) {
+      const hex = c.hmac.toString('hex');
+      const list = hexToDestinations.get(hex) ?? [];
+      list.push(d.contactChannelId);
+      hexToDestinations.set(hex, list);
+    }
+  }
+  const entriesByDestination = new Map<string, SuppressionEntry[]>();
+  if (hexToDestinations.size > 0) {
+    const kinds = [...new Set(destinations.map((d) => valueKindForChannel(d.channel)))];
+    const { rows } = await tx.execute<{
+      id: string;
+      effect: 'block' | 'release';
+      channel: string;
+      purpose: string;
+      reason: string;
+      keyVersion: string;
+      pendingReview: boolean;
+      createdAt: string;
+      valueHex: string;
+    }>(sql`
+      select e.id, e.effect, e.channel, e.purpose, e.reason,
+             e.key_version as "keyVersion", e.pending_review as "pendingReview",
+             e.created_at::text as "createdAt",
+             encode(e.value_hmac, 'hex') as "valueHex"
+        from app.suppression_entries e
+       where e.value_kind in (${sql.join(
+         kinds.map((k) => sql`${k}`),
+         sql`, `,
+       )})
+         and encode(e.value_hmac, 'hex') in (${sql.join(
+           [...hexToDestinations.keys()].map((h) => sql`${h}`),
+           sql`, `,
+         )})
+         and not exists (select 1 from app.suppression_entries s
+                          where s.supersedes_id = e.id)
+       order by e.created_at asc, e.id asc`);
+    for (const r of rows) {
+      for (const destId of hexToDestinations.get(r.valueHex) ?? []) {
+        const list = entriesByDestination.get(destId) ?? [];
+        list.push({
+          id: r.id,
+          effect: r.effect,
+          channel: r.channel,
+          purpose: r.purpose,
+          reason: r.reason,
+          keyVersion: r.keyVersion,
+          pendingReview: r.pendingReview,
+          createdAt: r.createdAt,
+        });
+        entriesByDestination.set(destId, list);
+      }
+    }
+  }
+  const coveringByDestination = new Map<string, string | null>();
+  for (const d of destinations) {
+    coveringByDestination.set(
+      d.contactChannelId,
+      coveringBlock(entriesByDestination.get(d.contactChannelId) ?? [], d.channel, purpose)?.id ??
+        null,
+    );
+  }
+  return { tailsByDestination, coveringByDestination, unverifiableByCombo };
+}
+
+/**
+ * Avalia muitos destinos na transação recebida (já restrita à organização).
+ * Destino inexistente não é responsabilidade do lote: o chamador lê os
+ * destinos do banco; aqui todo destino declarado existe. Sem keyring, todos
+ * `unknown`/`keyring_unavailable` — falha fechada, como no individual.
+ */
+export async function evaluateEligibilityBatchInTx(
+  tx: Tx,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  input: { destinations: EligibilityBatchDestination[]; purpose: string; at: Date },
+): Promise<Map<string, EligibilityDecision>> {
+  const evaluatedAt = input.at.toISOString();
+  const base = (d: EligibilityBatchDestination) => ({
+    organizationId,
+    contactId: d.contactId,
+    contactChannelId: d.contactChannelId,
+    channel: d.channel,
+    purpose: input.purpose,
+    evaluatedAt,
+    rulesVersion: ELIGIBILITY_RULES_VERSION,
+  });
+  const out = new Map<string, EligibilityDecision>();
+  if (input.destinations.length === 0) return out;
+  if (!keyring) {
+    for (const d of input.destinations) {
+      out.set(d.contactChannelId, {
+        ...base(d),
+        result: 'unknown',
+        reason: 'keyring_unavailable',
+      });
+    }
+    return out;
+  }
+  const stable = await readStableState(
+    () => readBatchState(tx, organizationId, keyring, input.destinations, input.purpose),
+    () => batchFingerprint(tx, input.destinations, input.purpose),
+  );
+  if (!stable.stable) {
+    for (const d of input.destinations) {
+      out.set(d.contactChannelId, { ...base(d), result: 'unknown', reason: 'inconsistent_data' });
+    }
+    return out;
+  }
+  const state = stable.state;
+  for (const d of input.destinations) {
+    const kind = valueKindForChannel(d.channel);
+    const decided = decideEligibility({
+      channelFound: true,
+      keyringOk: true,
+      unverifiableBlockPossible: state.unverifiableByCombo.get(`${kind}:${d.channel}`) ?? false,
+      coveringSuppressionId: state.coveringByDestination.get(d.contactChannelId) ?? null,
+      tails: state.tailsByDestination.get(d.contactChannelId) ?? [],
+      at: input.at,
+    });
+    out.set(d.contactChannelId, { ...base(d), ...decided });
+  }
+  return out;
 }

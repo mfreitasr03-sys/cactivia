@@ -186,6 +186,22 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
     sql`insert into app.erasure_requests
           (organization_id, contact_id, requested_by, reason_code, counts)
         values (${org}, ${randomUUID()}, ${actor}, 'titular_request', '{}'::jsonb)`,
+  // Etapa 2.9. Lista de reativação e candidato: a web grava (INSERT sob RLS
+  // da org); a cadeia lista → candidato nasce na mesma instrução, então a
+  // recusa a partir de A vem da RLS. Worker/monitor sem acesso.
+  recovery_lists: (org, actor) =>
+    sql`insert into app.recovery_lists
+          (organization_id, name, universe, purpose, channels, created_by)
+        values (${org}, 'x', 'lead', 'commercial_reactivation', '{email}', ${actor})`,
+  recovery_candidates: (org, actor) =>
+    sql`with l as (insert into app.recovery_lists
+                     (organization_id, name, universe, purpose, channels, created_by)
+                   values (${org}, 'x', 'lead', 'commercial_reactivation', '{email}', ${actor})
+                   returning id)
+        insert into app.recovery_candidates
+          (organization_id, list_id, contact_id, eligibility_result,
+           eligibility_reason, evaluated_at)
+        select ${org}, id, ${randomUUID()}, 'ineligible', 'no_channel', now() from l`,
   // Etapa 2.8. Snapshot de contexto: web e worker gravam (INSERT sob RLS da
   // org); a cadeia contato → snapshot nasce na mesma instrução, então a
   // recusa vem da RLS. Sem UPDATE/DELETE para papéis de execução.
@@ -271,6 +287,25 @@ beforeAll(async () => {
   // é recusada por privilégio/RLS.
   await withTenant(worker, orgB, async (tx) =>
     tx.execute(rowFor['context_snapshots']!(orgB, userB)),
+  );
+  // Etapa 2.9: uma lista e um candidato de B para o controle da matriz.
+  // Quem semeia é a web (dona das tabelas), sobre o contato canônico de B.
+  await withTenant(
+    app,
+    orgB,
+    async (tx) => {
+      const { rows } = await tx.execute<{ id: string }>(sql`
+        insert into app.recovery_lists
+          (organization_id, name, universe, purpose, channels, created_by)
+        values (${orgB}, 'Lista B', 'lead', 'commercial_reactivation', '{email}', ${userB})
+        returning id`);
+      await tx.execute(sql`
+        insert into app.recovery_candidates
+          (organization_id, list_id, contact_id, eligibility_result,
+           eligibility_reason, evaluated_at)
+        values (${orgB}, ${rows[0]!.id}, ${seedB.contact}, 'ineligible', 'no_channel', now())`);
+    },
+    { userId: userB },
   );
 });
 

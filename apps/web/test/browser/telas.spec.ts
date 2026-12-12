@@ -206,3 +206,35 @@ test('6. sair limpa o convite pendente, bloqueia páginas e remove a sessão', a
   await invitee.goto('/organizacoes');
   await expect(invitee).toHaveURL(/\/entrar\?next=/);
 });
+
+test('7. reativação: criar lista em rascunho, montar e recalcular (celular, tema escuro)', async () => {
+  // Celular + tema escuro persistido: a barra inferior tem Reativação.
+  await owner.setViewportSize({ width: 390, height: 844 });
+  await owner.goto(`/o/${orgId}`);
+  await owner.evaluate(() => window.localStorage.setItem('cactivia-tema', 'dark'));
+  await owner.reload();
+  await expect(owner.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await owner.getByRole('link', { name: 'Reativação' }).click();
+  await expect(owner).toHaveURL(new RegExp(`/o/${orgId}/reativacao$`));
+  await expect(owner.getByRole('heading', { name: 'Reativação' })).toBeVisible();
+  await expect(owner.getByText('Nenhuma lista ainda.')).toBeVisible();
+
+  await owner.getByRole('button', { name: 'Nova lista' }).click();
+  await owner.getByLabel('Nome da lista').fill('Leads parados (teste)');
+  await owner.getByRole('button', { name: 'Criar e montar a lista' }).click();
+  await expect(owner).toHaveURL(new RegExp(`/o/${orgId}/reativacao/[0-9a-f-]{36}$`));
+  await expect(owner.getByText(/Rascunho — nada é enviado a partir desta lista/)).toBeVisible();
+  // Universo vazio neste cenário: estado vazio honesto, sem nota inventada.
+  // (Elegível ordenado e bloqueado sem nota são provados na integração:
+  // o servidor de browser do CI não recebe o keyring de supressão, e sem
+  // ele a elegibilidade falha fechada como "não confirmado".)
+  await expect(owner.getByText('0 contato(s)')).toBeVisible();
+
+  await Promise.all([
+    owner.waitForResponse(
+      (r) => r.url().includes('/calculate') && r.request().method() === 'POST' && r.ok(),
+    ),
+    owner.getByRole('button', { name: 'Recalcular' }).click(),
+  ]);
+  await expect(owner.getByText(/Calculada em/)).toBeVisible();
+});

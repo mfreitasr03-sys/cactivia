@@ -1376,3 +1376,147 @@ export const contextSnapshots = appSchema.table(
     ),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Etapa 2.9 — Lista de reativação, candidatos e prioridade (decisões D-1–D-9
+// aprovadas por Marlon em 2026-12-12). Lista mínima em rascunho (D-1/D11):
+// sem ativação, cadência, janela, limites ou templates — campanha nasce nas
+// Etapas 3–7. Candidato único por (lista, contato) é a foto da avaliação
+// (D-2); nota/fatores/versão/destino escolhido só existem em `eligible`,
+// garantido por CHECK — bloqueado sem prioridade é regra de esquema, não
+// convenção. FK composta com ON DELETE CASCADE: a exclusão do contato (D12)
+// remove o candidato junto, sem tocar nas funções de exclusão. RLS,
+// políticas e grants na migration 0028: retorna_app SELECT/INSERT/UPDATE
+// (recalcular atualiza), DELETE só para remover quem saiu do universo;
+// worker e monitor sem acesso (montagem síncrona pela web — D-6).
+// ---------------------------------------------------------------------------
+
+export const RECOVERY_ELIGIBILITY_RESULTS = [
+  'eligible',
+  'ineligible',
+  'blocked',
+  'unknown',
+] as const;
+
+export const recoveryLists = appSchema.table(
+  'recovery_lists',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    name: text('name').notNull(),
+    universe: text('universe').notNull(),
+    purpose: text('purpose').notNull(),
+    channels: text('channels').array().notNull(),
+    status: text('status').notNull().default('draft'),
+    createdBy: uuid('created_by').notNull(),
+    lastCalculatedAt: timestamp('last_calculated_at', { withTimezone: true }),
+    calculationVersion: text('calculation_version'),
+    ...timestamps,
+  },
+  (t) => [
+    unique('recovery_lists_org_id').on(t.organizationId, t.id),
+    index('recovery_lists_org_created_idx').on(t.organizationId, t.createdAt.desc()),
+    check('recovery_lists_name_len', sql`char_length(btrim(${t.name})) between 1 and 120`),
+    check('recovery_lists_universe', sql`${t.universe} in ('customer', 'lead')`),
+    check('recovery_lists_purpose', sql`${t.purpose} in (${list(PURPOSES)})`),
+    check(
+      'recovery_lists_channels',
+      sql`cardinality(${t.channels}) between 1 and 3
+        AND ${t.channels} <@ ARRAY[${list(CHANNELS)}]::text[]`,
+    ),
+    // D11: na Etapa 2 a lista só existe em rascunho — sem ativação.
+    check('recovery_lists_status', sql`${t.status} = 'draft'`),
+    check(
+      'recovery_lists_calculation',
+      sql`(${t.lastCalculatedAt} is null) = (${t.calculationVersion} is null)`,
+    ),
+  ],
+);
+
+export const recoveryCandidates = appSchema.table(
+  'recovery_candidates',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    listId: uuid('list_id').notNull(),
+    contactId: uuid('contact_id').notNull(),
+    eligibilityResult: text('eligibility_result').notNull(),
+    eligibilityReason: text('eligibility_reason').notNull(),
+    chosenChannelId: uuid('chosen_channel_id'),
+    chosenChannel: text('chosen_channel'),
+    eligibilityRefs: jsonb('eligibility_refs').notNull().default([]),
+    contextSnapshotId: uuid('context_snapshot_id'),
+    strategy: text('strategy'),
+    requiresHumanReview: boolean('requires_human_review').notNull().default(false),
+    priorityScore: integer('priority_score'),
+    priorityFactors: jsonb('priority_factors'),
+    priorityVersion: text('priority_version'),
+    evaluatedAt: timestamp('evaluated_at', { withTimezone: true }).notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    unique('recovery_candidates_org_id').on(t.organizationId, t.id),
+    // Candidato único por (lista, contato) — etapa-2.md §7.
+    unique('recovery_candidates_list_contact').on(t.organizationId, t.listId, t.contactId),
+    index('recovery_candidates_order_idx').on(
+      t.organizationId,
+      t.listId,
+      t.priorityScore.desc().nullsLast(),
+      t.contactId,
+    ),
+    foreignKey({
+      name: 'recovery_candidates_list_fk',
+      columns: [t.organizationId, t.listId],
+      foreignColumns: [recoveryLists.organizationId, recoveryLists.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'recovery_candidates_contact_fk',
+      columns: [t.organizationId, t.contactId],
+      foreignColumns: [contacts.organizationId, contacts.id],
+    }).onDelete('cascade'),
+    // Destino escolhido é canal do próprio contato, na mesma organização:
+    // a FK composta amarra (org, destino, canal) ao canal registrado.
+    foreignKey({
+      name: 'recovery_candidates_chosen_channel_fk',
+      columns: [t.organizationId, t.chosenChannelId, t.chosenChannel],
+      foreignColumns: [contactChannels.organizationId, contactChannels.id, contactChannels.channel],
+    }),
+    foreignKey({
+      name: 'recovery_candidates_snapshot_fk',
+      columns: [t.organizationId, t.contextSnapshotId],
+      foreignColumns: [contextSnapshots.organizationId, contextSnapshots.id],
+    }),
+    check(
+      'recovery_candidates_result',
+      sql`${t.eligibilityResult} in (${list(RECOVERY_ELIGIBILITY_RESULTS)})`,
+    ),
+    check('recovery_candidates_reason', sql`btrim(${t.eligibilityReason}) <> ''`),
+    check(
+      'recovery_candidates_strategy',
+      sql`${t.strategy} is null or ${t.strategy} in (${list(CONTEXT_STRATEGIES)})`,
+    ),
+    check(
+      'recovery_candidates_chosen_channel',
+      sql`${t.chosenChannel} is null or ${t.chosenChannel} in (${list(CHANNELS)})`,
+    ),
+    // Bloqueado/inelegível/unknown sem prioridade — e elegível sempre com
+    // nota, fatores, versão e destino. A regra central da etapa no banco.
+    check(
+      'recovery_candidates_priority_coherence',
+      sql`(${t.eligibilityResult} = 'eligible') = (${t.priorityScore} is not null)
+        AND (${t.eligibilityResult} = 'eligible') = (${t.priorityFactors} is not null)
+        AND (${t.eligibilityResult} = 'eligible') = (${t.priorityVersion} is not null)
+        AND (${t.eligibilityResult} = 'eligible') = (${t.chosenChannelId} is not null)
+        AND (${t.chosenChannelId} is null) = (${t.chosenChannel} is null)`,
+    ),
+    check(
+      'recovery_candidates_score_range',
+      sql`${t.priorityScore} is null or ${t.priorityScore} between 0 and 1000`,
+    ),
+    check(
+      'recovery_candidates_factors_array',
+      sql`${t.priorityFactors} is null or jsonb_typeof(${t.priorityFactors}) = 'array'`,
+    ),
+    check('recovery_candidates_refs_array', sql`jsonb_typeof(${t.eligibilityRefs}) = 'array'`),
+  ],
+);

@@ -41,6 +41,8 @@ export {
   eligibilityFingerprintForOrg,
   evaluateContactEligibility,
   evaluateContactEligibilitySystem,
+  evaluateEligibilityBatchInTx,
+  type EligibilityBatchDestination,
   getPermissionTail,
   readStableState,
   type DecideInput,
