@@ -106,3 +106,147 @@ export function buildColumnMap(headers: readonly string[], draft: MappingDraft):
     options: { dateFormat: 'dmy', decimal: 'comma', valueMaps: {} },
   };
 }
+
+/**
+ * Apresentação modelo conversa (F3): rótulos em linguagem simples para tipo,
+ * estado, campo canônico e classificação de coluna. Código desconhecido é
+ * exibido como veio — nunca inventar tradução.
+ */
+
+export const KIND_LABELS: Record<string, string> = {
+  contacts: 'Contatos e negócios',
+  activities: 'Atividades e histórico',
+};
+
+export function kindLabel(kind: string): string {
+  return KIND_LABELS[kind] ?? kind;
+}
+
+/** Tom visual do selo/ícone de estado; a cor vem dos tokens dos dois temas. */
+export type StatusTone = 'sucesso' | 'erro' | 'aviso' | 'andamento' | 'neutro';
+
+export function statusTone(status: string): StatusTone {
+  switch (status) {
+    case 'completed':
+      return 'sucesso';
+    case 'failed':
+      return 'erro';
+    case 'canceled':
+      return 'aviso';
+    case 'uploading':
+    case 'queued':
+    case 'processing':
+      return 'andamento';
+    default:
+      return 'neutro';
+  }
+}
+
+/**
+ * Linha de resultado da lista: só afirma o que o job registrou. Concluída
+ * mostra linhas consolidadas; falha nunca vira sucesso parcial; nos demais
+ * estados, nenhum resultado é inventado (null).
+ */
+export function importResultSummary(job: {
+  status: string;
+  rowsImported: number | null;
+  rowsTotal: number | null;
+  rowCount: number | null;
+}): string | null {
+  if (job.status === 'completed' && job.rowsImported != null) {
+    return `${job.rowsImported} de ${job.rowsTotal ?? job.rowCount ?? '—'} linha(s) consolidadas`;
+  }
+  if (job.status === 'failed') {
+    return 'Falhou — nenhum resultado parcial vale como concluído';
+  }
+  return null;
+}
+
+/** Rótulos dos campos canônicos (catálogo da ingestão) em linguagem simples. */
+export const FIELD_LABELS: Record<string, string> = {
+  external_id: 'Identificador externo',
+  full_name: 'Nome completo',
+  first_name: 'Primeiro nome',
+  email: 'E-mail',
+  email_secondary: 'E-mail secundário',
+  phone: 'Telefone',
+  phone_secondary: 'Telefone secundário',
+  whatsapp: 'WhatsApp',
+  universe: 'Universo (cliente ou lead)',
+  lifecycle_stage: 'Etapa do ciclo de vida',
+  owner_name: 'Responsável',
+  last_interaction_at: 'Última interação',
+  updated_at: 'Atualizado em',
+  company_external_id: 'Identificador externo da empresa',
+  company_name: 'Nome da empresa',
+  company_document: 'Documento da empresa (CNPJ)',
+  company_segment: 'Segmento da empresa',
+  deal_external_id: 'Identificador externo do negócio',
+  deal_title: 'Título do negócio',
+  deal_stage: 'Etapa do negócio',
+  deal_status: 'Estado do negócio',
+  deal_amount: 'Valor do negócio',
+  deal_currency: 'Moeda do negócio',
+  deal_products: 'Produtos do negócio',
+  deal_loss_reason: 'Motivo de perda do negócio',
+  deal_opened_at: 'Abertura do negócio',
+  deal_closed_at: 'Fechamento do negócio',
+  permission_purpose: 'Permissão: finalidade',
+  permission_legal_basis: 'Permissão: base legal',
+  permission_captured_at: 'Permissão: data de captura',
+  permission_evidence: 'Permissão: evidência',
+  contact_external_id: 'Identificador externo do contato',
+  contact_email: 'E-mail do contato',
+  contact_phone: 'Telefone do contato',
+  activity_external_id: 'Identificador externo da atividade',
+  type: 'Tipo de atividade',
+  direction: 'Direção (recebida/enviada)',
+  occurred_at: 'Data da atividade',
+  author: 'Autor',
+  summary: 'Resumo',
+  body: 'Texto',
+};
+
+/** Rótulo do campo com o código técnico ao lado; desconhecido como veio. */
+export function fieldLabel(field: string): string {
+  const label = FIELD_LABELS[field];
+  return label ? `${label} (${field})` : field;
+}
+
+export const CLASS_LABELS: Record<string, string> = {
+  standard: 'Mapeada para um campo',
+  restricted: 'Restrita (uso interno, sem contato)',
+  sensitive: 'Sensível (rejeita a importação)',
+  ignored: 'Ignorar',
+};
+
+/** Explicação curta da classificação escolhida, para o cartão da coluna. */
+export function classHint(cls: string): string | null {
+  switch (cls) {
+    case 'restricted':
+      return 'Fica restrita ao uso interno e nunca vira canal de contato.';
+    case 'sensitive':
+      return 'Dado sensível: o servidor rejeita a importação com esta coluna assim.';
+    case 'ignored':
+      return 'Esta coluna não é importada.';
+    default:
+      return null;
+  }
+}
+
+/** Passos do wizard para o indicador de progresso (apresentação). */
+export const WIZARD_STEPS = ['Arquivo', 'Colunas', 'Declaração', 'Envio'] as const;
+
+export function wizardStep(phase: string): { current: number; total: number; label: string } {
+  const index =
+    phase === 'arquivo' ? 0 : phase === 'mapeamento' ? 1 : phase === 'declaracao' ? 2 : 3;
+  return { current: index + 1, total: WIZARD_STEPS.length, label: WIZARD_STEPS[index]! };
+}
+
+/** Tamanho de arquivo legível; inválido vira "—". */
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+}

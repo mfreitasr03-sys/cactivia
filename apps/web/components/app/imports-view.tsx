@@ -5,32 +5,18 @@ import Link from 'next/link';
 import type { ImportListItem } from '@retorna/core/imports';
 import { Alert } from '../ui/alert';
 import { Button } from '../ui/button';
-import { isTerminalStatus, statusLabel } from '../../lib/imports-ui';
+import { friendlyDate } from '../../lib/contacts-ui';
+import {
+  importResultSummary,
+  isTerminalStatus,
+  kindLabel,
+  statusLabel,
+} from '../../lib/imports-ui';
+import { StatusBadge, StatusIcon } from './import-status';
 import { ImportWizard } from './import-wizard';
 
-function formatDate(iso: string): string {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('pt-BR');
-}
-
-function StatusBadge({ status }: { status: string }) {
-  const tone =
-    status === 'completed'
-      ? 'bg-petroleo-claro text-petroleo-escuro dark:text-petroleo'
-      : status === 'failed'
-        ? 'bg-erro-claro text-erro'
-        : status === 'canceled'
-          ? 'bg-ambar-claro text-tinta'
-          : 'bg-linha/50 text-tinta';
-  return (
-    <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${tone}`}>
-      {statusLabel(status)}
-    </span>
-  );
-}
-
 /**
- * Lista de importações da organização. Enquanto houver importação em
+ * Lista de importações da organização (F3: itens tocáveis estilo conversas). Enquanto houver importação em
  * andamento, a lista se atualiza por polling (intervalo fixo, sem excesso);
  * o polling para quando tudo está terminal ou quando a tela é desmontada.
  */
@@ -79,16 +65,21 @@ export function ImportsView({
     }
   }
 
+  const now = new Date();
+
   return (
-    <div className="grid gap-6">
-      <div className="flex items-center justify-between gap-4">
+    <div className="mx-auto grid max-w-3xl gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-tinta-suave">
           {jobs.length === 0
             ? 'Nenhuma importação ainda.'
             : `${jobs.length} importação(ões) nesta organização.`}
+          {hasActive && !wizardOpen ? ' Atualizando automaticamente…' : ''}
         </p>
         {canImport && !wizardOpen ? (
-          <Button onClick={() => setWizardOpen(true)}>Nova importação</Button>
+          <Button className="min-h-11" onClick={() => setWizardOpen(true)}>
+            Nova importação
+          </Button>
         ) : null}
       </div>
 
@@ -112,71 +103,76 @@ export function ImportsView({
       ) : null}
 
       {jobs.length === 0 && !wizardOpen ? (
-        <div className="rounded-[var(--radius-campo)] border border-linha bg-superficie p-6">
-          <h2 className="font-bold">Importe a base comercial da sua operação</h2>
-          <p className="mt-2 max-w-2xl text-sm text-tinta-suave">
+        <div className="rounded-[var(--radius-painel)] border border-linha bg-superficie p-6">
+          <h2 className="text-lg font-bold">Importe a base comercial da sua operação</h2>
+          <p className="mt-2 text-sm text-tinta-suave">
             Envie um CSV de contatos e negócios (ou de atividades) para a CactivIA consolidar no
             modelo canônico. O arquivo é enviado em partes, com declaração do responsável, e o
             processamento é idempotente: reenviar não duplica dados. Sem uma versão aprovada da
             declaração neste ambiente, a conclusão fica bloqueada — e a tela avisa.
           </p>
+          <ol className="mt-4 grid gap-2 text-sm">
+            <li>
+              <strong>1. Escolha o arquivo</strong> — CSV de até 20 MB, contatos ou atividades.
+            </li>
+            <li>
+              <strong>2. Confira as colunas</strong> — você confirma o destino de cada uma.
+            </li>
+            <li>
+              <strong>3. Declare e envie</strong> — a declaração do responsável acompanha a base.
+            </li>
+          </ol>
           {!canImport ? (
-            <p className="mt-3 text-sm text-tinta-suave">
+            <p className="mt-4 text-sm text-tinta-suave">
               Seu papel nesta organização é de leitura: peça a um proprietário, administrador ou
               operador para realizar a importação.
             </p>
-          ) : null}
+          ) : (
+            <div className="mt-5">
+              <Button className="min-h-11" onClick={() => setWizardOpen(true)}>
+                Começar a primeira importação
+              </Button>
+            </div>
+          )}
         </div>
       ) : null}
 
       {jobs.length > 0 ? (
-        <div className="overflow-x-auto rounded-[var(--radius-campo)] border border-linha bg-superficie">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-linha text-tinta-suave">
-                <th className="px-4 py-3 font-semibold">Arquivo</th>
-                <th className="px-4 py-3 font-semibold">Criada em</th>
-                <th className="px-4 py-3 font-semibold">Estado</th>
-                <th className="px-4 py-3 font-semibold">Registros</th>
-                <th className="px-4 py-3 font-semibold">Resultado</th>
-                <th className="px-4 py-3 font-semibold">Diagnóstico</th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.map((j) => (
-                <tr key={j.jobId} className="border-b border-linha/60 last:border-0">
-                  <td className="px-4 py-3">
-                    <span className="font-medium">{j.sourceName ?? 'Importação'}</span>
-                    <span className="block text-xs text-tinta-suave">
-                      {j.kind === 'contacts' ? 'Contatos e negócios' : 'Atividades'} ·{' '}
-                      {j.jobId.slice(0, 8)}
+        <ul className="divide-y divide-linha/60 overflow-hidden rounded-[var(--radius-painel)] border border-linha bg-superficie">
+          {jobs.map((j) => {
+            const summary = importResultSummary(j);
+            return (
+              <li key={j.jobId}>
+                <Link
+                  href={`/o/${orgId}/importacoes/${j.jobId}`}
+                  aria-label={`Importação ${j.sourceName ?? 'sem nome'}, ${statusLabel(j.status)} — ver diagnóstico`}
+                  className="flex min-h-16 items-center gap-3 px-4 py-3 hover:bg-petroleo-claro/50"
+                >
+                  <StatusIcon status={j.status} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline gap-2">
+                      <span className="truncate font-semibold">{j.sourceName ?? 'Importação'}</span>
+                      <span className="ml-auto shrink-0 text-xs text-tinta-suave">
+                        {friendlyDate(j.createdAt, now)}
+                      </span>
                     </span>
-                  </td>
-                  <td className="px-4 py-3 whitespace-nowrap">{formatDate(j.createdAt)}</td>
-                  <td className="px-4 py-3">
-                    <StatusBadge status={j.status} />
-                  </td>
-                  <td className="px-4 py-3">{j.rowCount ?? '—'}</td>
-                  <td className="px-4 py-3">
-                    {j.status === 'completed' && j.rowsImported != null
-                      ? `${j.rowsImported} de ${j.rowsTotal ?? j.rowCount ?? '—'} linha(s) consolidadas`
-                      : j.status === 'failed'
-                        ? 'Falhou — nenhum resultado parcial vale como concluído'
-                        : '—'}
-                  </td>
-                  <td className="px-4 py-3">
-                    <Link
-                      className="text-petroleo underline"
-                      href={`/o/${orgId}/importacoes/${j.jobId}`}
-                    >
-                      Ver diagnóstico
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                    <span className="block truncate text-sm text-tinta-suave">
+                      {kindLabel(j.kind)} · {j.jobId.slice(0, 8)}
+                      {j.rowCount != null ? ` · ${j.rowCount} registro(s)` : ''}
+                    </span>
+                    <span className="mt-1 flex flex-wrap items-center gap-2">
+                      <StatusBadge status={j.status} />
+                      {summary ? <span className="text-sm text-tinta-suave">{summary}</span> : null}
+                    </span>
+                  </span>
+                  <span aria-hidden="true" className="shrink-0 text-tinta-suave">
+                    ›
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
       ) : null}
     </div>
   );

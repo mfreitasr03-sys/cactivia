@@ -51,3 +51,82 @@ describe('imports-ui: cabeçalhos e mapeamento', () => {
     expect(map.columns).toEqual({ nome: 'standard', email: 'standard', obs: 'ignored' });
   });
 });
+
+import {
+  classHint,
+  fieldLabel,
+  formatFileSize,
+  importResultSummary,
+  kindLabel,
+  statusTone,
+  wizardStep,
+} from '../lib/imports-ui';
+
+describe('imports-ui: apresentação F3', () => {
+  it('tipo em linguagem simples; desconhecido como veio', () => {
+    expect(kindLabel('contacts')).toBe('Contatos e negócios');
+    expect(kindLabel('activities')).toBe('Atividades e histórico');
+    expect(kindLabel('outro')).toBe('outro');
+  });
+
+  it('tom do estado por status conhecido e desconhecido', () => {
+    expect(statusTone('completed')).toBe('sucesso');
+    expect(statusTone('failed')).toBe('erro');
+    expect(statusTone('canceled')).toBe('aviso');
+    for (const s of ['uploading', 'queued', 'processing']) {
+      expect(statusTone(s)).toBe('andamento');
+    }
+    expect(statusTone('desconhecido')).toBe('neutro');
+  });
+
+  it('resumo de resultado só afirma o registrado', () => {
+    expect(
+      importResultSummary({ status: 'completed', rowsImported: 8, rowsTotal: 10, rowCount: 10 }),
+    ).toBe('8 de 10 linha(s) consolidadas');
+    expect(
+      importResultSummary({ status: 'completed', rowsImported: 8, rowsTotal: null, rowCount: 9 }),
+    ).toBe('8 de 9 linha(s) consolidadas');
+    expect(
+      importResultSummary({ status: 'completed', rowsImported: null, rowsTotal: 10, rowCount: 10 }),
+    ).toBeNull();
+    expect(
+      importResultSummary({ status: 'failed', rowsImported: 8, rowsTotal: 10, rowCount: 10 }),
+    ).toBe('Falhou — nenhum resultado parcial vale como concluído');
+    for (const status of ['uploading', 'queued', 'processing', 'canceled']) {
+      expect(
+        importResultSummary({ status, rowsImported: null, rowsTotal: null, rowCount: null }),
+      ).toBeNull();
+    }
+  });
+
+  it('campo canônico traduzido com código; desconhecido como veio', () => {
+    expect(fieldLabel('full_name')).toBe('Nome completo (full_name)');
+    expect(fieldLabel('permission_evidence')).toBe('Permissão: evidência (permission_evidence)');
+    expect(fieldLabel('campo_novo')).toBe('campo_novo');
+  });
+
+  it('explicação da classificação só onde há consequência', () => {
+    expect(classHint('sensitive')).toContain('rejeita');
+    expect(classHint('restricted')).toContain('nunca vira canal');
+    expect(classHint('ignored')).toContain('não é importada');
+    expect(classHint('standard')).toBeNull();
+    expect(classHint('outra')).toBeNull();
+  });
+
+  it('passo do wizard por fase', () => {
+    expect(wizardStep('arquivo')).toEqual({ current: 1, total: 4, label: 'Arquivo' });
+    expect(wizardStep('mapeamento')).toEqual({ current: 2, total: 4, label: 'Colunas' });
+    expect(wizardStep('declaracao')).toEqual({ current: 3, total: 4, label: 'Declaração' });
+    for (const phase of ['enviando', 'recuperacao', 'acompanhando']) {
+      expect(wizardStep(phase)).toEqual({ current: 4, total: 4, label: 'Envio' });
+    }
+  });
+
+  it('tamanho de arquivo legível', () => {
+    expect(formatFileSize(512)).toBe('512 B');
+    expect(formatFileSize(2048)).toBe('2 KB');
+    expect(formatFileSize(5 * 1024 * 1024)).toBe('5,0 MB');
+    expect(formatFileSize(-1)).toBe('—');
+    expect(formatFileSize(Number.NaN)).toBe('—');
+  });
+});
