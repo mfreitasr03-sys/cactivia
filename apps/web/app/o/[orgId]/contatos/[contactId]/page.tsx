@@ -4,6 +4,9 @@ import { evaluateContactEligibility } from '@retorna/core/policy';
 import { getSuppressionKeyring } from '../../../../../lib/suppression';
 import {
   CHANNEL_LABELS,
+  DEAL_STATUS_LABELS,
+  formatMoney,
+  maskChannelValue,
   contactInitials,
   DIRECTION_LABELS,
   ELIGIBILITY_REASON_LABELS,
@@ -22,13 +25,13 @@ import { AppShell, PageTitle } from '../../../../../components/app/app-shell';
 import { Alert } from '../../../../../components/ui/alert';
 import { requireMemberPage } from '../../../../../lib/auth/page';
 import { getDb } from '../../../../../lib/db';
+import { formatDateTime } from '../../../../../lib/dates-ui';
 
 export const dynamic = 'force-dynamic';
 
-function fmtDate(iso: string | null): string {
-  return iso
-    ? new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
-    : '—';
+// Horários sempre no fuso da organização (o servidor roda em UTC).
+function fmtDate(iso: string | null, timeZone: string): string {
+  return formatDateTime(iso, timeZone);
 }
 
 function isContactNotFound(e: unknown): boolean {
@@ -82,7 +85,8 @@ function Avatar({ fullName }: { fullName: string | null }) {
 
 /**
  * Detalhe do contato (PR 2.6c; F2: cabeçalho estilo conversa e linha do
- * tempo em balões): dados essenciais, canais completos (só para membros),
+ * tempo em balões): dados essenciais, canais mascarados como na lista
+ * (decisão reversível pós-teste da demo: nenhum valor completo na tela),
  * origem permanente das importações e o estado da permissão registrada por
  * canal e finalidade — sem transformar permissão em elegibilidade.
  */
@@ -118,7 +122,7 @@ export default async function ContatoDetailPage({
   const now = new Date();
   // Associação por DESTINO (contact_channel), nunca só pelo tipo do canal:
   // um contato pode ter dois e-mails/telefones com permissões distintas.
-  // Elegibilidade (Etapa 2.7b): avaliação por destino × finalidade, no
+  // Elegibilidade: avaliação por destino × finalidade, no
   // servidor, ao renderizar. É informativa — não autoriza envio.
   const eligibility = new Map<
     string,
@@ -170,11 +174,13 @@ export default async function ContatoDetailPage({
         <header className="flex items-center gap-4 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4">
           <Avatar fullName={detail.fullName} />
           <div className="min-w-0">
-            <h1 className="truncate text-xl font-bold">{detail.fullName ?? 'Sem nome'}</h1>
+            <h1 className="truncate text-xl font-bold" title={detail.fullName ?? undefined}>
+              {detail.fullName ?? 'Sem nome'}
+            </h1>
             <p className="truncate text-sm text-tinta-suave">{meta.join(' · ')}</p>
             <p className="mt-1 text-sm text-tinta-suave">
-              Última interação: {fmtDate(detail.lastInteractionAt)} · Cadastrado em:{' '}
-              {fmtDate(detail.createdAt)}
+              Última interação: {fmtDate(detail.lastInteractionAt, organization.timezone)} ·
+              Cadastrado em: {fmtDate(detail.createdAt, organization.timezone)}
             </p>
           </div>
         </header>
@@ -191,9 +197,9 @@ export default async function ContatoDetailPage({
         <section aria-label="Canais e permissões" className="mt-6">
           <h2 className="text-base font-bold">Canais e permissões</h2>
           <p className="mt-1 text-sm text-tinta-suave">
-            Estado da permissão registrada e, abaixo, a elegibilidade calculada pela Etapa 2.7 para
-            cada finalidade. A exibição é informativa: uma futura tentativa de envio reavalia a
-            elegibilidade no momento do envio.
+            Estado da permissão registrada e, abaixo, quem pode ser abordado em cada finalidade. Os
+            canais aparecem mascarados, como na lista. A exibição é informativa: uma futura
+            tentativa de envio reavalia a permissão no momento do envio.
           </p>
           {detail.channels.length === 0 ? (
             <p className="mt-2 text-sm">Sem canal de contato registrado para este contato.</p>
@@ -207,7 +213,8 @@ export default async function ContatoDetailPage({
                     className="rounded-[var(--radius-painel)] border border-linha bg-superficie p-4"
                   >
                     <p className="font-semibold break-all">
-                      {labelOrRaw(CHANNEL_LABELS, ch.channel)}: {ch.value}
+                      {labelOrRaw(CHANNEL_LABELS, ch.channel)}:{' '}
+                      {maskChannelValue(ch.channel, ch.value)}
                       {ch.isValid ? '' : ' (valor inválido)'}
                     </p>
                     {perms.length === 0 ? (
@@ -231,8 +238,12 @@ export default async function ContatoDetailPage({
                                   p.legalBasis
                                     ? `base legal: ${labelOrRaw(LEGAL_BASIS_LABELS, p.legalBasis)}`
                                     : null,
-                                  p.capturedAt ? `capturada em ${fmtDate(p.capturedAt)}` : null,
-                                  p.expiresAt ? `validade: ${fmtDate(p.expiresAt)}` : null,
+                                  p.capturedAt
+                                    ? `capturada em ${fmtDate(p.capturedAt, organization.timezone)}`
+                                    : null,
+                                  p.expiresAt
+                                    ? `validade: ${fmtDate(p.expiresAt, organization.timezone)}`
+                                    : null,
                                   `origem: ${labelOrRaw(PERMISSION_SOURCE_LABELS, p.source)}`,
                                   p.hasAttestation ? 'com atestado do responsável' : null,
                                 ]
@@ -261,7 +272,7 @@ export default async function ContatoDetailPage({
                             {labelOrRaw(PURPOSE_LABELS, purpose)}
                             <span className="block text-tinta-suave">
                               Motivo: {ELIGIBILITY_REASON_LABELS[d.reason] ?? d.reason} · avaliado
-                              em {fmtDate(d.evaluatedAt)}
+                              em {fmtDate(d.evaluatedAt, organization.timezone)}
                             </span>
                           </li>
                         ))}
@@ -302,7 +313,9 @@ export default async function ContatoDetailPage({
                           {labelOrRaw(TIMELINE_TYPE_LABELS, t.type)}
                           {t.direction ? ` · ${labelOrRaw(DIRECTION_LABELS, t.direction)}` : ''}
                         </p>
-                        <p className="text-xs text-tinta-suave">{fmtDate(t.occurredAt)}</p>
+                        <p className="text-xs text-tinta-suave">
+                          {fmtDate(t.occurredAt, organization.timezone)}
+                        </p>
                       </div>
                     </li>
                   );
@@ -326,10 +339,13 @@ export default async function ContatoDetailPage({
                   <p className="font-semibold">{d.title ?? 'Negócio'}</p>
                   <p className="text-tinta-suave">
                     {[
-                      d.status ?? d.stage,
-                      d.amount ? `${d.amount} ${d.currency ?? ''}`.trim() : null,
-                      d.openedAt ? `aberto em ${fmtDate(d.openedAt)}` : null,
-                      d.closedAt ? `fechado em ${fmtDate(d.closedAt)}` : null,
+                      d.status ? labelOrRaw(DEAL_STATUS_LABELS, d.status) : d.stage,
+                      d.stage && d.status ? d.stage : null,
+                      d.amount ? formatMoney(d.amount, d.currency) : null,
+                      d.openedAt ? `aberto em ${fmtDate(d.openedAt, organization.timezone)}` : null,
+                      d.closedAt
+                        ? `fechado em ${fmtDate(d.closedAt, organization.timezone)}`
+                        : null,
                     ]
                       .filter(Boolean)
                       .join(' · ') || '—'}
@@ -365,8 +381,9 @@ export default async function ContatoDetailPage({
                         {o.sourceName}
                       </span>
                       <span className="block text-tinta-suave">
-                        Importação de {fmtDate(o.jobCreatedAt)} · {o.fieldsObserved} campo(s)
-                        observado(s) · última observação em {fmtDate(o.lastObservedAt)}
+                        Importação de {fmtDate(o.jobCreatedAt, organization.timezone)} ·{' '}
+                        {o.fieldsObserved} campo(s) observado(s) · última observação em{' '}
+                        {fmtDate(o.lastObservedAt, organization.timezone)}
                       </span>
                     </span>
                     <span aria-hidden="true" className="shrink-0 text-tinta-suave">

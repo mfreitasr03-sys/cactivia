@@ -42,8 +42,9 @@ const CATALOG: Record<string, IssueInfo> = {
   },
   invalid_phone: {
     category: 'validacao',
-    message: 'Telefone em formato inválido; o valor foi descartado.',
-    guidance: 'Use DDD + número, preferencialmente com o código do país (55).',
+    message: 'Telefone em formato inválido neste campo; só este valor foi descartado.',
+    guidance:
+      'Use DDD + número, preferencialmente com o código do país (55). Se o arquivo também traz WhatsApp em outra coluna, esse canal continua valendo — o descarte é só do campo de telefone.',
   },
   invalid_date: {
     category: 'validacao',
@@ -184,5 +185,67 @@ export function isJobNotFoundError(e: unknown): boolean {
     e instanceof Error &&
     e.name === 'ImportError' &&
     (e as { code?: unknown }).code === 'job_not_found'
+  );
+}
+
+/** Rótulo do campo do arquivo em linguagem simples. */
+export const FIELD_LABELS: Record<string, string> = {
+  phone: 'telefone',
+  phone_secondary: 'telefone 2',
+  whatsapp: 'WhatsApp',
+  email: 'e-mail',
+  email_secondary: 'e-mail secundário',
+  full_name: 'nome',
+  company_name: 'empresa',
+  deal_amount: 'valor do negócio',
+  deal_currency: 'moeda do negócio',
+  last_interaction_at: 'última interação',
+  permission_evidence: 'evidência de permissão',
+};
+
+export function fieldLabel(field: string | null | undefined): string {
+  if (!field) return '—';
+  return FIELD_LABELS[field] ?? field;
+}
+
+/**
+ * Limitações sem repetição: códigos duplicados e mensagens genéricas
+ * repetidas viram uma ocorrência só na tela.
+ */
+export const LIMITATION_MESSAGES: Record<string, string> = {
+  permission_blocked_by_revocation:
+    'Algumas permissões não foram concedidas porque havia uma revogação vigente mais recente que a evidência apresentada.',
+  occurred_at_assumed_tz:
+    'Algumas datas de atividades não traziam fuso horário; o fuso da organização foi assumido e registrado.',
+  no_external_id:
+    'O arquivo não trazia identificador externo dos registros; a conferência de duplicados usou e-mail e telefone.',
+  no_reference_date:
+    'O arquivo não trazia data de referência dos registros; em reimportações, a ordem de atualização pode ficar menos precisa.',
+};
+
+export function limitationMessages(codes: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const code of codes) {
+    const message =
+      LIMITATION_MESSAGES[code] ??
+      'Uma limitação foi registrada durante o processamento desta importação.';
+    if (!seen.has(message)) {
+      seen.add(message);
+      out.push(message);
+    }
+  }
+  return out;
+}
+
+/**
+ * Explicação da conta de permissões: a contagem é por canal × finalidade,
+ * então pode passar do número de contatos — não é erro nem duplicação.
+ */
+export function permissionsExplanation(granted: number): string {
+  return (
+    `${granted} permissão(ões) concedida(s), contadas por canal e finalidade: ` +
+    'um mesmo contato pode somar mais de uma (por exemplo, WhatsApp e e-mail), ' +
+    'por isso o total pode passar do número de contatos.'
   );
 }

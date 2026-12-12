@@ -83,23 +83,7 @@ export function contactInitials(fullName: string | null): string | null {
   return first + words[words.length - 1]!.charAt(0).toUpperCase();
 }
 
-/**
- * Data amigável estilo lista de conversas: hoje → hora; ontem → "ontem";
- * mesmo ano → dd/mm; outro ano → dd/mm/aaaa. Sem data ou inválida → "—".
- */
-export function friendlyDate(iso: string | null, now: Date): string {
-  if (!iso) return '—';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '—';
-  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const diffDays = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
-  if (diffDays === 0) {
-    return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  }
-  if (diffDays === 1) return 'ontem';
-  const dayMonth = date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-  return date.getFullYear() === now.getFullYear() ? dayMonth : `${dayMonth}/${date.getFullYear()}`;
-}
+export { friendlyDate } from './dates-ui';
 
 export const UNIVERSE_LABELS: Record<string, string> = {
   customer: 'Cliente',
@@ -175,3 +159,48 @@ export const ELIGIBILITY_REASON_LABELS: Record<string, string> = {
   evaluation_failed: 'falha técnica durante a verificação',
   inconsistent_data: 'dados inconsistentes encontrados na verificação',
 };
+
+/**
+ * URL da lista de contatos com filtro/busca/página explícitos. `universe`
+ * ausente significa "Todos" de verdade: nenhum parâmetro de filtro é
+ * carregado (regressão do chip "Todos", que herdava o filtro atual por
+ * um parâmetro padrão da função que montava a URL).
+ */
+export function contactsHref(
+  base: string,
+  opts: { page?: number; universe?: string; query?: string },
+): string {
+  const qs = new URLSearchParams();
+  if (opts.page && opts.page > 1) qs.set('page', String(opts.page));
+  if (opts.universe) qs.set('universe', opts.universe);
+  if (opts.query) qs.set('q', opts.query);
+  const suffix = qs.toString();
+  return suffix ? `${base}?${suffix}` : base;
+}
+
+export const DEAL_STATUS_LABELS: Record<string, string> = {
+  open: 'Em aberto',
+  won: 'Ganho',
+  lost: 'Perdido',
+};
+
+/** Valor do negócio em pt-BR: "R$ 12.900,00". Sem moeda válida, mostra como veio. */
+export function formatMoney(amount: string, currency: string | null): string {
+  const value = Number(amount);
+  if (!Number.isFinite(value)) return currency ? `${amount} ${currency}` : amount;
+  if (currency && /^[A-Z]{3}$/.test(currency)) {
+    try {
+      return new Intl.NumberFormat('pt-BR', {
+        style: 'currency',
+        currency,
+      }).format(value);
+    } catch {
+      // moeda desconhecida do Intl: cai para o formato simples abaixo
+    }
+  }
+  const formatted = value.toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return currency ? `${formatted} ${currency}` : formatted;
+}

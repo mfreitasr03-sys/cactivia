@@ -7,12 +7,16 @@ import { getDb } from '../../../../../lib/db';
 import { StatusBadge, StatusIcon } from '../../../../../components/app/import-status';
 import { normalizeSearchParam } from '../../../../../lib/contacts-ui';
 import { kindLabel } from '../../../../../lib/imports-ui';
+import { formatDateTime } from '../../../../../lib/dates-ui';
 import {
   acceptanceRate,
   CATEGORY_LABELS,
   diagnosticView,
   isJobNotFoundError,
+  fieldLabel,
   issueInfo,
+  limitationMessages,
+  permissionsExplanation,
   ROW_STATUS_LABELS,
   showsFinalDiagnostic,
   type IssueCategory,
@@ -20,15 +24,8 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-const LIMITATION_MESSAGES: Record<string, string> = {
-  permission_blocked_by_revocation:
-    'Algumas permissões não foram concedidas porque havia uma revogação vigente mais recente que a evidência apresentada.',
-  occurred_at_assumed_tz:
-    'Algumas datas de atividades não traziam fuso horário; o fuso da organização foi assumido e registrado.',
-};
-
-function fmtDate(iso: string): string {
-  return new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+function fmtDate(iso: string, timeZone: string): string {
+  return formatDateTime(iso, timeZone);
 }
 
 /**
@@ -110,9 +107,11 @@ export default async function ImportDiagnosticsPage({
         <div className="mb-5 flex items-center gap-3 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4">
           <StatusIcon status={diag.status} />
           <div className="min-w-0 flex-1">
-            <p className="truncate font-bold">{diag.sourceName ?? 'Arquivo CSV'}</p>
+            <p className="truncate font-bold" title={diag.sourceName ?? undefined}>
+              {diag.sourceName ?? 'Arquivo CSV'}
+            </p>
             <p className="text-sm text-tinta-suave">
-              {kindLabel(diag.kind)} · importada em {fmtDate(diag.createdAt)}
+              {kindLabel(diag.kind)} · importada em {fmtDate(diag.createdAt, organization.timezone)}
             </p>
             <p className="mt-1.5">
               <StatusBadge status={diag.status} />
@@ -152,8 +151,10 @@ export default async function ImportDiagnosticsPage({
         ) : null}
         {view === 'available-with-problems' ? (
           <Alert tone="aviso">
-            Importação concluída com problemas. Veja abaixo o que foi aproveitado, o que foi
-            rejeitado e os motivos — registros pendentes nunca são contados como rejeitados.
+            Importação concluída. Os registros aceitos já estão na base; &ldquo;com problemas&rdquo;
+            quer dizer que alguns valores ou linhas precisaram de atenção — veja abaixo o que foi
+            aproveitado, o que foi descartado ou rejeitado e os motivos. Registros pendentes nunca
+            são contados como rejeitados.
           </Alert>
         ) : null}
 
@@ -170,7 +171,7 @@ export default async function ImportDiagnosticsPage({
                 ['Aproveitamento', rate !== null ? `${rate.toLocaleString('pt-BR')}%` : '—'],
                 [
                   'Permissões de contato',
-                  `${stats.permissions.granted} concedida(s) · ${stats.permissions.blockedByRevocation} bloqueada(s) por revogação`,
+                  `${stats.permissions.granted} concedida(s) · ${stats.permissions.alreadyReflected ?? 0} já registrada(s) antes · ${stats.permissions.blockedByRevocation} bloqueada(s) por revogação`,
                 ],
               ].map(([label, value]) => (
                 <div
@@ -193,20 +194,19 @@ export default async function ImportDiagnosticsPage({
               ))}
             </div>
             <p className="mt-2 text-xs text-tinta-suave">
-              Permissão de contato nasce apenas de evidência ou atestado registrado — a presença de
-              telefone ou e-mail no arquivo não é autorização, e a ausência deles não é o motivo de
-              nenhuma rejeição acima.
+              {permissionsExplanation(stats.permissions.granted)} Permissão de contato nasce apenas
+              de evidência ou atestado registrado — a presença de telefone ou e-mail no arquivo não
+              é autorização, e a ausência deles não é o motivo de nenhuma rejeição acima.
             </p>
           </section>
         ) : null}
 
-        {showDiag && diag.limitations.length > 0 ? (
+        {showDiag && limitationMessages(diag.limitations).length > 0 ? (
           <section aria-label="Limitações" className="mt-5 grid gap-2">
             <h2 className="text-base font-bold">Limitações registradas</h2>
-            {diag.limitations.map((code) => (
-              <Alert key={code} tone="aviso">
-                {LIMITATION_MESSAGES[code] ??
-                  'Uma limitação foi registrada durante o processamento desta importação.'}
+            {limitationMessages(diag.limitations).map((message) => (
+              <Alert key={message} tone="aviso">
+                {message}
               </Alert>
             ))}
           </section>
@@ -234,7 +234,7 @@ export default async function ImportDiagnosticsPage({
                             </span>
                           </p>
                           <p className="mt-1 text-sm text-tinta-suave">
-                            Campo: {issue.field ?? '—'}
+                            Campo: {fieldLabel(issue.field)}
                           </p>
                           <p className="mt-2 text-sm">
                             <strong>Como corrigir:</strong> {info.guidance}
@@ -280,7 +280,7 @@ export default async function ImportDiagnosticsPage({
                           {row.issues.map((i, idx) => (
                             <li key={idx}>
                               {issueInfo(i.code).message}
-                              {i.field ? ` (campo: ${i.field})` : ''}
+                              {i.field ? ` (campo: ${fieldLabel(i.field)})` : ''}
                             </li>
                           ))}
                         </ul>

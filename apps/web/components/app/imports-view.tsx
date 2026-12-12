@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import { PendingLink } from './pending-link';
 import type { ImportListItem } from '@retorna/core/imports';
 import { Alert } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -25,11 +25,13 @@ export function ImportsView({
   initialJobs,
   declarationVersions,
   canImport,
+  timeZone,
 }: {
   orgId: string;
   initialJobs: ImportListItem[];
   declarationVersions: string[];
   canImport: boolean;
+  timeZone: string;
 }) {
   const [jobs, setJobs] = useState<ImportListItem[]>(initialJobs);
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -143,21 +145,23 @@ export function ImportsView({
             const summary = importResultSummary(j);
             return (
               <li key={j.jobId}>
-                <Link
+                <PendingLink
                   href={`/o/${orgId}/importacoes/${j.jobId}`}
-                  aria-label={`Importação ${j.sourceName ?? 'sem nome'}, ${statusLabel(j.status)} — ver diagnóstico`}
+                  ariaLabel={`Importação ${j.sourceName ?? 'sem nome'}, ${statusLabel(j.status)} — ver diagnóstico`}
                   className="flex min-h-16 items-center gap-3 px-4 py-3 hover:bg-petroleo-claro/50"
                 >
                   <StatusIcon status={j.status} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-2">
-                      <span className="truncate font-semibold">{j.sourceName ?? 'Importação'}</span>
+                      <span className="truncate font-semibold" title={j.sourceName ?? undefined}>
+                        {j.sourceName ?? 'Importação'}
+                      </span>
                       <span className="ml-auto shrink-0 text-xs text-tinta-suave">
-                        {friendlyDate(j.createdAt, now)}
+                        {friendlyDate(j.createdAt, now, timeZone)}
                       </span>
                     </span>
                     <span className="block truncate text-sm text-tinta-suave">
-                      {kindLabel(j.kind)} · {j.jobId.slice(0, 8)}
+                      {kindLabel(j.kind)}
                       {j.rowCount != null ? ` · ${j.rowCount} registro(s)` : ''}
                     </span>
                     <span className="mt-1 flex flex-wrap items-center gap-2">
@@ -168,7 +172,7 @@ export function ImportsView({
                   <span aria-hidden="true" className="shrink-0 text-tinta-suave">
                     ›
                   </span>
-                </Link>
+                </PendingLink>
               </li>
             );
           })}

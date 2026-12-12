@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   contactInitials,
+  contactsHref,
+  formatMoney,
   DIRECTION_LABELS,
   friendlyDate,
   labelOrRaw,
@@ -79,15 +81,35 @@ describe('contacts-ui: apresentação modelo conversa (F2)', () => {
     expect(contactInitials(null)).toBeNull();
   });
 
-  it('data amigável: hoje é hora, ontem, mesmo ano dd/mm, outro ano com ano', () => {
-    const now = new Date(2026, 11, 12, 15, 30);
-    const iso = (d: Date) => d.toISOString();
-    expect(friendlyDate(iso(new Date(2026, 11, 12, 9, 5)), now)).toBe('09:05');
-    expect(friendlyDate(iso(new Date(2026, 11, 11, 23, 59)), now)).toBe('ontem');
-    expect(friendlyDate(iso(new Date(2026, 0, 5, 10, 0)), now)).toBe('05/01');
-    expect(friendlyDate(iso(new Date(2025, 0, 5, 10, 0)), now)).toBe('05/01/2025');
-    expect(friendlyDate(null, now)).toBe('—');
-    expect(friendlyDate('não é data', now)).toBe('—');
+  it('data amigável no fuso da organização: hoje é hora, ontem, dd/mm, ano', () => {
+    const now = new Date('2026-12-12T18:30:00.000Z'); // 15:30 em São Paulo
+    const tz = 'America/Sao_Paulo';
+    expect(friendlyDate('2026-12-12T12:05:00.000Z', now, tz)).toBe('09:05');
+    expect(friendlyDate('2026-12-12T02:59:00.000Z', now, tz)).toBe('ontem');
+    expect(friendlyDate('2026-01-05T13:00:00.000Z', now, tz)).toBe('05/01');
+    expect(friendlyDate('2025-01-05T13:00:00.000Z', now, tz)).toBe('05/01/2025');
+    expect(friendlyDate(null, now, tz)).toBe('—');
+    expect(friendlyDate('não é data', now, tz)).toBe('—');
+  });
+
+  it('chip "Todos" não carrega o filtro atual (regressão da demo)', () => {
+    const base = '/o/org/contatos';
+    expect(contactsHref(base, { universe: undefined, query: 'ana' })).toBe('/o/org/contatos?q=ana');
+    expect(contactsHref(base, {})).toBe(base);
+    expect(contactsHref(base, { universe: 'lead', query: 'ana' })).toBe(
+      '/o/org/contatos?universe=lead&q=ana',
+    );
+    expect(contactsHref(base, { page: 2, universe: 'customer' })).toBe(
+      '/o/org/contatos?page=2&universe=customer',
+    );
+    expect(contactsHref(base, { page: 1 })).toBe(base);
+  });
+
+  it('valor do negócio em pt-BR, sem código cru', () => {
+    expect(formatMoney('12900.00', 'BRL')).toBe('R$\u00a012.900,00');
+    expect(formatMoney('1490', 'BRL')).toBe('R$\u00a01.490,00');
+    expect(formatMoney('10.5', null)).toBe('10,50');
+    expect(formatMoney('abc', 'BRL')).toBe('abc BRL');
   });
 
   it('parâmetro da URL: só string vale; repetido (array) vira ausente, sem erro', () => {

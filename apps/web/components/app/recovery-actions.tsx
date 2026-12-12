@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Alert } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -32,6 +33,18 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
   const [channels, setChannels] = useState<string[]>(['whatsapp', 'email']);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Lista já criada (montagem falhou ou abertura demorou): o formulário
+  // destrava com saída — tentar montar de novo na MESMA lista ou abri-la
+  // pelo link — sem criar outra lista nem ficar morto esperando navegação.
+  const [createdListId, setCreatedListId] = useState<string | null>(null);
+  const navigationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (navigationTimer.current) clearTimeout(navigationTimer.current);
+    },
+    [],
+  );
 
   function toggleChannel(value: string) {
     setChannels((prev) =>
@@ -39,10 +52,48 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
     );
   }
 
+  function openCreatedList(listId: string) {
+    // Anti-flash no caminho feliz: `busy` continua ligado enquanto a
+    // navegação não conclui, então o formulário não pisca de volta.
+    // Se a abertura travar (rede do celular), destrava com link direto.
+    router.push(`/o/${orgId}/reativacao/${listId}`);
+    if (navigationTimer.current) clearTimeout(navigationTimer.current);
+    navigationTimer.current = setTimeout(() => {
+      setCreatedListId(listId);
+      setError(
+        'A lista foi criada, mas a abertura demorou mais que o esperado. Abra a lista pelo link abaixo.',
+      );
+      setBusy(false);
+    }, 8000);
+  }
+
+  async function calculate(listId: string): Promise<boolean> {
+    const calculated = await fetch(
+      `/api/organizations/${orgId}/recovery-lists/${listId}/calculate`,
+      { method: 'POST' },
+    );
+    if (!calculated.ok) {
+      const body = (await calculated.json().catch(() => ({}))) as { error?: string };
+      setCreatedListId(listId);
+      setError(
+        ERROR_LABELS[body.error ?? ''] ??
+          'A lista foi criada, mas a montagem falhou. Tente montar de novo ou abra a lista.',
+      );
+      setBusy(false);
+      return false;
+    }
+    return true;
+  }
+
   async function submit() {
     setBusy(true);
     setError(null);
     try {
+      // Retry após montagem falhar: remonta a lista já criada, sem duplicar.
+      if (createdListId) {
+        if (await calculate(createdListId)) openCreatedList(createdListId);
+        return;
+      }
       const created = await fetch(`/api/organizations/${orgId}/recovery-lists`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -54,26 +105,13 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
       };
       if (!created.ok || !createdBody.list) {
         setError(ERROR_LABELS[createdBody.error ?? ''] ?? 'Não foi possível criar a lista.');
+        setBusy(false);
         return;
       }
       const listId = createdBody.list.id;
-      const calculated = await fetch(
-        `/api/organizations/${orgId}/recovery-lists/${listId}/calculate`,
-        { method: 'POST' },
-      );
-      if (!calculated.ok) {
-        const body = (await calculated.json().catch(() => ({}))) as { error?: string };
-        setError(
-          ERROR_LABELS[body.error ?? ''] ??
-            'A lista foi criada, mas a montagem falhou. Abra a lista e tente recalcular.',
-        );
-        router.push(`/o/${orgId}/reativacao/${listId}`);
-        return;
-      }
-      router.push(`/o/${orgId}/reativacao/${listId}`);
+      if (await calculate(listId)) openCreatedList(listId);
     } catch {
       setError('Falha de conexão. Tente de novo.');
-    } finally {
       setBusy(false);
     }
   }
@@ -110,6 +148,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
         Nome da lista
         <input
           value={name}
+          disabled={createdListId !== null}
           onChange={(e) => setName(e.target.value)}
           placeholder="Ex.: Leads parados de novembro"
           maxLength={120}
@@ -123,6 +162,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
             type="button"
             aria-pressed={universe === 'lead'}
             className={chip(universe === 'lead')}
+            disabled={createdListId !== null}
             onClick={() => setUniverse('lead')}
           >
             Leads
@@ -131,6 +171,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
             type="button"
             aria-pressed={universe === 'customer'}
             className={chip(universe === 'customer')}
+            disabled={createdListId !== null}
             onClick={() => setUniverse('customer')}
           >
             Clientes
@@ -146,6 +187,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
               type="button"
               aria-pressed={channels.includes(option.value)}
               className={chip(channels.includes(option.value))}
+              disabled={createdListId !== null}
               onClick={() => toggleChannel(option.value)}
             >
               {option.label}
@@ -157,6 +199,16 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
           comprovada aparece na lista como não abordável, com o motivo.
         </p>
       </fieldset>
+      {createdListId ? (
+        <p className="text-sm">
+          <Link
+            href={`/o/${orgId}/reativacao/${createdListId}`}
+            className="font-semibold text-petroleo underline"
+          >
+            Abrir a lista criada
+          </Link>
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-3">
         <Button
           className="min-h-11"
@@ -164,7 +216,11 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
           disabled={name.trim().length === 0 || channels.length === 0}
           onClick={submit}
         >
-          {busy ? 'Montando a lista…' : 'Criar e montar a lista'}
+          {busy
+            ? 'Montando a lista…'
+            : createdListId
+              ? 'Tentar montar de novo'
+              : 'Criar e montar a lista'}
         </Button>
         <Button
           variant="secundario"
@@ -182,6 +238,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
 /** Recalcular: ação principal do detalhe; a foto nova substitui a anterior. */
 export function RecalculateButton({ orgId, listId }: { orgId: string; listId: string }) {
   const router = useRouter();
+  const [refreshing, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -197,7 +254,11 @@ export function RecalculateButton({ orgId, listId }: { orgId: string; listId: st
         setError(ERROR_LABELS[body.error ?? ''] ?? 'Não foi possível recalcular. Tente de novo.');
         return;
       }
-      router.refresh();
+      // A transição segura o estado ocupado até a tela nova (horário e
+      // resultados recalculados) substituir a atual — sem recarregar.
+      startTransition(() => {
+        router.refresh();
+      });
     } catch {
       setError('Falha de conexão. Tente de novo.');
     } finally {
@@ -207,8 +268,8 @@ export function RecalculateButton({ orgId, listId }: { orgId: string; listId: st
 
   return (
     <div className="grid gap-2">
-      <Button className="min-h-11" busy={busy} onClick={recalculate}>
-        {busy ? 'Recalculando…' : 'Recalcular'}
+      <Button className="min-h-11" busy={busy || refreshing} onClick={recalculate}>
+        {busy || refreshing ? 'Recalculando…' : 'Recalcular'}
       </Button>
       {error ? <Alert tone="erro">{error}</Alert> : null}
     </div>
