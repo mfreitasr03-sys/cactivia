@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { PendingLink } from '../../../../../components/app/pending-link';
 import { getImportDiagnostics, listImportProblemRows } from '@retorna/core/imports';
 import { AppShell, PageTitle } from '../../../../../components/app/app-shell';
 import { Alert } from '../../../../../components/ui/alert';
@@ -66,9 +66,9 @@ export default async function ImportDiagnosticsPage({
         <PageTitle title="Diagnóstico da importação" />
         <Alert tone="erro">
           Importação não encontrada nesta organização.{' '}
-          <Link className="underline" href={backPath}>
+          <PendingLink className="underline" href={backPath}>
             Voltar para a lista
-          </Link>
+          </PendingLink>
         </Alert>
       </AppShell>
     );
@@ -99,12 +99,12 @@ export default async function ImportDiagnosticsPage({
       <div className="mx-auto max-w-3xl">
         <PageTitle title="Diagnóstico da importação" />
         <p className="mb-4">
-          <Link
-            className="inline-flex min-h-11 items-center text-sm font-semibold text-petroleo"
+          <PendingLink
+            className="inline-flex min-h-12 items-center text-sm font-semibold text-petroleo"
             href={backPath}
           >
             ← Voltar para as importações
-          </Link>
+          </PendingLink>
         </p>
         <div className="mb-5 flex items-center gap-3 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4">
           <StatusIcon status={diag.status} />
@@ -307,23 +307,23 @@ export default async function ImportDiagnosticsPage({
                     aria-label="Paginação"
                   >
                     {page > 1 ? (
-                      <Link
-                        className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
+                      <PendingLink
+                        className="inline-flex min-h-12 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
                         href={`/o/${orgId}/importacoes/${jobId}?page=${page - 1}`}
                       >
                         ← Anterior
-                      </Link>
+                      </PendingLink>
                     ) : null}
                     <span>
                       Página {page} de {totalPages}
                     </span>
                     {page < totalPages ? (
-                      <Link
-                        className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
+                      <PendingLink
+                        className="inline-flex min-h-12 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
                         href={`/o/${orgId}/importacoes/${jobId}?page=${page + 1}`}
                       >
                         Próxima →
-                      </Link>
+                      </PendingLink>
                     ) : null}
                   </nav>
                 ) : null}

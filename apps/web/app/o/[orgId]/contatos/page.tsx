@@ -1,4 +1,3 @@
-import Link from 'next/link';
 import { PendingLink } from '../../../../components/app/pending-link';
 import { SearchForm } from '../../../../components/app/search-form';
 import { listContacts } from '@retorna/core/records';
@@ -100,7 +99,7 @@ export default async function ContatosPage({
       <PendingLink
         href={contactsHref(base, { universe: u, query })}
         ariaCurrent={active ? 'page' : undefined}
-        className={`inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold ${
+        className={`inline-flex min-h-12 items-center rounded-full px-4 text-sm font-semibold ${
           active
             ? 'bg-petroleo text-sobre-acento'
             : 'border border-linha bg-superficie text-tinta-suave hover:text-tinta'
@@ -122,7 +121,7 @@ export default async function ContatosPage({
         <SearchForm
           action={base}
           className="mb-4 flex gap-2"
-          submitClassName="min-h-11 shrink-0 rounded-full bg-petroleo px-4 text-sm font-semibold text-sobre-acento hover:opacity-90 disabled:opacity-60"
+          submitClassName="min-h-12 shrink-0 rounded-full bg-petroleo px-4 text-sm font-semibold text-sobre-acento hover:opacity-90 disabled:opacity-60"
         >
           {universe ? <input type="hidden" name="universe" value={universe} /> : null}
           <label className="sr-only" htmlFor="busca-contatos">
@@ -135,12 +134,12 @@ export default async function ContatosPage({
             name="q"
             defaultValue={query ?? ''}
             placeholder="Buscar por nome ou empresa"
-            className="min-h-11 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-base text-tinta placeholder:text-tinta-suave"
+            className="min-h-12 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-base text-tinta placeholder:text-tinta-suave"
           />
           {query ? (
             <PendingLink
               href={contactsHref(base, { universe })}
-              className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold text-tinta-suave hover:text-tinta"
+              className="inline-flex min-h-12 shrink-0 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold text-tinta-suave hover:text-tinta"
             >
               Limpar
             </PendingLink>
@@ -160,17 +159,17 @@ export default async function ContatosPage({
               <>
                 Nenhum contato encontrado para “{query}”
                 {universe ? ` em ${universe === 'lead' ? 'Leads' : 'Clientes'}` : ''}.{' '}
-                <Link className="underline" href={base}>
+                <PendingLink className="underline" href={base}>
                   Limpar busca e filtro
-                </Link>
+                </PendingLink>
               </>
             ) : (
               <>
                 Nenhum contato encontrado. Contatos aparecem aqui depois que uma importação é
                 processada.{' '}
-                <Link className="underline" href={`/o/${orgId}/importacoes`}>
+                <PendingLink className="underline" href={`/o/${orgId}/importacoes`}>
                   Ir para Importações
-                </Link>
+                </PendingLink>
               </>
             )}
           </Alert>
@@ -234,23 +233,23 @@ export default async function ContatosPage({
         {totalPages > 1 ? (
           <nav className="mt-4 flex items-center gap-3 text-sm" aria-label="Paginação">
             {page > 1 ? (
-              <Link
-                className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
+              <PendingLink
+                className="inline-flex min-h-12 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
                 href={contactsHref(base, { page: page - 1, universe, query })}
               >
                 ← Anterior
-              </Link>
+              </PendingLink>
             ) : null}
             <span className="text-tinta-suave">
               Página {page} de {totalPages}
             </span>
             {page < totalPages ? (
-              <Link
-                className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
+              <PendingLink
+                className="inline-flex min-h-12 items-center rounded-full border border-linha bg-superficie px-4 font-semibold text-petroleo"
                 href={contactsHref(base, { page: page + 1, universe, query })}
               >
                 Próxima →
-              </Link>
+              </PendingLink>
             ) : null}
           </nav>
         ) : null}

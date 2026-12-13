@@ -1,3 +1,4 @@
+import { PendingLink } from '../../components/app/pending-link';
 import { AuthShell } from '../../components/auth/auth-shell';
 import { SignupForm } from '../../components/auth/signup-form';
 
@@ -11,9 +12,9 @@ export default function CadastroPage() {
       footer={
         <>
           Já tem conta?{' '}
-          <a href="/entrar" className="font-semibold text-petroleo hover:underline">
+          <PendingLink href="/entrar" className="font-semibold text-petroleo hover:underline">
             Entrar
-          </a>
+          </PendingLink>
         </>
       }
     >

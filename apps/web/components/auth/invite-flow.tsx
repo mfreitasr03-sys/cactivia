@@ -1,5 +1,7 @@
 'use client';
 
+import { PendingLink } from '../app/pending-link';
+
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../lib/ui/api';
 import { errorMessage } from '../../lib/ui/messages';
@@ -113,9 +115,9 @@ export function InviteFlow() {
         <p className="text-tinta-suave">
           Peça a quem convidou um novo link. Se você já faz parte de uma organização, é só entrar.
         </p>
-        <a href="/" className={buttonClasses('secundario')}>
+        <PendingLink href="/" className={buttonClasses('secundario')}>
           Ir para a CactivIA
-        </a>
+        </PendingLink>
       </div>
     );
   }

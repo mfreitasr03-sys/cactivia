@@ -1,3 +1,4 @@
+import { PendingLink } from '../components/app/pending-link';
 import { BrandMark } from '../components/ui/brand';
 import { buttonClasses } from '../components/ui/button';
 
@@ -9,9 +10,9 @@ export default function NotFound() {
       <p className="text-tinta-suave">
         O endereço não existe ou você não tem acesso a esta organização.
       </p>
-      <a href="/" className={buttonClasses('secundario')}>
+      <PendingLink href="/" className={buttonClasses('secundario')}>
         Ir para o início
-      </a>
+      </PendingLink>
     </main>
   );
 }
