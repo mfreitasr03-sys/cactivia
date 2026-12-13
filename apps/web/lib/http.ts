@@ -66,6 +66,7 @@ const IMPORT_STATUS: Record<ImportErrorCode, number> = {
   file_too_large: 413,
   invalid_file: 422,
   declaration_version_not_approved: 422,
+  upload_quota_exceeded: 429,
 };
 
 const RECORDS_STATUS: Record<RecordsErrorCode, number> = {

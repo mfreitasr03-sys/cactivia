@@ -6,6 +6,11 @@ describe('filas (packages/config)', () => {
     expect(QUEUES.import.name).toBe('retorna-import');
     expect(QUEUES.import.options.expireInSeconds).toBeGreaterThan(0);
     expect(QUEUES.import.options.retryLimit).toBeGreaterThanOrEqual(1);
+    // Heartbeat do lease (Pacote B): batimento bem abaixo do lease de 900 s.
+    expect(QUEUES.import.options.heartbeatSeconds).toBe(120);
+    expect(QUEUES.import.options.heartbeatSeconds!).toBeLessThan(
+      QUEUES.import.options.expireInSeconds,
+    );
   });
 
   it('a fila do varredor B1 se chama retorna-file-purge-sweep (especificação §5.2)', () => {

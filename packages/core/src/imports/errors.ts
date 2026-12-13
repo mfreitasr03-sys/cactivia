@@ -8,7 +8,8 @@ export type ImportErrorCode =
   | 'part_conflict'
   | 'invalid_file'
   | 'declaration_version_not_approved'
-  | 'concurrent_modification';
+  | 'concurrent_modification'
+  | 'upload_quota_exceeded';
 
 /** Erro de domínio das importações (PR 2.5b). Sem dados pessoais na mensagem. */
 export class ImportError extends Error {

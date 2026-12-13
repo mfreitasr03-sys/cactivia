@@ -2,8 +2,10 @@ import type { Job } from 'pg-boss';
 import {
   FILE_PURGE_SWEEP_LIMITS,
   listPendingPurgeOrgs,
+  reconcileQueuedImports,
   sweepPendingPurges,
   type FilePurgeSweepLimits,
+  type ImportPublisher,
 } from '@retorna/core/imports';
 import type { Database } from '@retorna/db';
 
@@ -24,6 +26,12 @@ export interface FilePurgeSweepHandlerOptions {
   limits?: FilePurgeSweepLimits;
   /** Somente testes: pausa entre jobs do sweep (simula tique longo). */
   holdBetweenJobsMs?: number;
+  /**
+   * Publicador da fila de importação (Pacote B): com ele, cada tique também
+   * reconcilia importações presas em `queued` sem mensagem. Sem publicador
+   * (testes unitários do sweep), o reconciliador não roda.
+   */
+  importPublisher?: ImportPublisher;
 }
 
 function pgCode(e: unknown): string | undefined {
@@ -86,6 +94,22 @@ export function filePurgeSweepHandler(db: Database, opts: FilePurgeSweepHandlerO
           remaining -= r.attempted;
           if (opts.holdBetweenJobsMs) {
             await new Promise((resolve) => setTimeout(resolve, opts.holdBetweenJobsMs));
+          }
+        }
+        // Reconciliador de `queued` (Pacote B): republica importações cuja
+        // mensagem se perdeu. Best-effort por tique — falha aqui não invalida
+        // o expurgo já executado; o próximo tique retenta.
+        if (opts.importPublisher) {
+          try {
+            await reconcileQueuedImports(db, opts.importPublisher);
+          } catch (e) {
+            console.error(
+              JSON.stringify({
+                event: 'import_reconcile_failed',
+                sweepJobId,
+                code: pgCode(e),
+              }),
+            );
           }
         }
         // Idade da `pending` mais antiga APÓS o tique (observável do nível 4).

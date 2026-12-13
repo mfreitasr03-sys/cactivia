@@ -33,6 +33,7 @@ import { ImportError, mapImportDbConflicts } from './errors';
  */
 
 const PART_MAX_BYTES = schema.IMPORT_FILE_PART_MAX_BYTES;
+const MAX_PARTS = schema.IMPORT_FILE_MAX_PARTS;
 const IMPORT_ROLES: readonly string[] = schema.IMPORT_ROLES;
 
 export interface MemberCtx {
@@ -152,6 +153,16 @@ export async function createImport(
   return mapImportDbConflicts(
     withMember(db, ctx, async (tx, member) => {
       requireImportRole(member.role);
+      // Quota de uploads simultâneos por org (Pacote B), serializada por
+      // trava consultiva para a contagem não furar em criações concorrentes.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${'import-upload:' + ctx.organizationId}))`,
+      );
+      const uploading = await tx.execute<{ n: number }>(sql`
+        select count(*)::int as n from app.import_jobs where status = 'uploading'`);
+      if (uploading.rows[0]!.n >= LIMITS.maxUploadingJobsPerOrg) {
+        throw new ImportError('upload_quota_exceeded');
+      }
       let dataSourceId = input.dataSourceId;
       if (!dataSourceId) {
         const name = (input.sourceName ?? '').trim();
@@ -209,7 +220,9 @@ export async function appendPart(
   partNumber: number,
   content: Uint8Array,
 ): Promise<AppendPartResult> {
-  if (!Number.isInteger(partNumber) || partNumber < 1) throw new ImportError('invalid_input');
+  if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > MAX_PARTS) {
+    throw new ImportError('invalid_input');
+  }
   if (content.length < 1) throw new ImportError('invalid_input');
   if (content.length > PART_MAX_BYTES) throw new ImportError('part_too_large');
   const buffer = Buffer.from(content);
@@ -242,6 +255,20 @@ export async function appendPart(
         };
       }
       if (total + buffer.length > LIMITS.maxFileBytes) throw new ImportError('file_too_large');
+      if (count >= MAX_PARTS) throw new ImportError('upload_quota_exceeded');
+      // Quota de bytes em upload da organização (Pacote B): soma das partes
+      // de todos os jobs `uploading`, serializada pela mesma trava da criação.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${'import-upload:' + ctx.organizationId}))`,
+      );
+      const orgBytes = await tx.execute<{ total: number }>(sql`
+        select coalesce(sum(f.byte_size), 0)::int as total
+          from app.import_files f
+          join app.import_jobs j on j.id = f.import_job_id
+         where j.status = 'uploading'`);
+      if (orgBytes.rows[0]!.total + buffer.length > LIMITS.maxUploadingBytesPerOrg) {
+        throw new ImportError('upload_quota_exceeded');
+      }
       await tx.execute(sql`
         insert into app.import_files (organization_id, import_job_id, part_number, content, byte_size)
         values (${ctx.organizationId}, ${jobId}, ${partNumber}, ${buffer}, ${buffer.length})`);
@@ -655,6 +682,58 @@ export async function ensureImportEnqueued(
     }
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------
+// Reconciliador de `queued` (auditoria Pacote B)
+// ---------------------------------------------------------------------------
+
+export interface ReconcileQueuedResult {
+  examined: number;
+  outcomes: Record<string, number>;
+  errors: number;
+}
+
+/**
+ * Republica importações presas em `queued` cuja mensagem se perdeu (falha
+ * entre o commit da declaração e o envio, sem ninguém ler o status depois).
+ * Descoberta sem PII pela função controlada `list_queued_imports` (só o
+ * worker tem EXECUTE); a republicação é o `ensureImportEnqueued` idempotente
+ * de sistema — mensagem existente não duplica, estado avançado não regride.
+ * Erro num job não derruba os demais.
+ */
+export async function reconcileQueuedImports(
+  db: Database,
+  publisher: ImportPublisher,
+  limit = 20,
+): Promise<ReconcileQueuedResult> {
+  const { rows } = await db.execute<{ organizationId: string; importJobId: string }>(sql`
+    select organization_id as "organizationId", import_job_id as "importJobId"
+      from app.list_queued_imports(${limit})`);
+  const outcomes: Record<string, number> = {};
+  let errors = 0;
+  for (const row of rows) {
+    try {
+      const r = await ensureImportEnqueued(
+        db,
+        publisher,
+        { organizationId: row.organizationId },
+        row.importJobId,
+        { recordSignal: true },
+      );
+      outcomes[r.outcome] = (outcomes[r.outcome] ?? 0) + 1;
+    } catch {
+      errors += 1;
+      logEvent('import_reconcile_error', {
+        importJobId: row.importJobId,
+        organizationId: row.organizationId,
+      });
+    }
+  }
+  if (rows.length > 0) {
+    logEvent('import_reconcile_tick', { examined: rows.length, outcomes, errors });
+  }
+  return { examined: rows.length, outcomes, errors };
 }
 
 // ---------------------------------------------------------------------------

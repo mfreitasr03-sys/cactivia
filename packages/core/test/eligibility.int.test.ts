@@ -205,7 +205,9 @@ describe('evaluateContactEligibility (PR 2.7b)', () => {
         })
       ).reason,
     ).toBe('no_evidence');
-    await releaseSuppressionBlock(webDb, ctx, block.entryId, 'revisão humana');
+    await releaseSuppressionBlock(webDb, ctx, block.entryId, 'revisão humana', {
+      reauthenticatedAt: new Date(),
+    });
     expect(
       (
         await evaluateContactEligibility(webDb, ctx, ringBoth, {
@@ -297,7 +299,9 @@ describe('evaluateContactEligibility (PR 2.7b)', () => {
       reason: 'opt_out',
       source: 'manual',
     });
-    await releaseSuppressionBlock(webDb, ctx, block.entryId, 'liberação revisada');
+    await releaseSuppressionBlock(webDb, ctx, block.entryId, 'liberação revisada', {
+      reauthenticatedAt: new Date(),
+    });
     // Block antigo ATIVO, mas de outra finalidade: a sonda não dispara para P.
     await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV1Current, {
       valueKind: 'email',

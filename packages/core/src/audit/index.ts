@@ -17,11 +17,86 @@ export interface AuditEvent {
 }
 
 /**
+ * Allowlist de chaves de metadata por ação (auditoria Pacote B). Espelho do
+ * trigger `audit_log_metadata_guard` (migration 0029): chave fora da lista
+ * ou ação desconhecida falha ANTES do INSERT — metadata livre era canal de
+ * vazamento de PII para o log permanente. Ação nova exige entrada aqui e na
+ * migration, na mesma PR.
+ */
+export const AUDIT_METADATA_ALLOWLIST: Readonly<Record<string, readonly string[]>> = {
+  'organization.created': [],
+  'member.role_changed': ['from', 'to'],
+  'member.removed': ['role'],
+  'invitation.created': ['role', 'replacedPending'],
+  'invitation.accepted': ['role'],
+  'import.created': ['kind'],
+  'import.finalized': ['byteSize', 'rowCount'],
+  'import.canceled': [],
+  'import.declared': ['declarationTextVersion'],
+  'import.enqueued': ['messageId'],
+  'import.enqueue_failed': ['reason'],
+  'import.enqueue_inconsistent': ['reason'],
+  'import.failed': ['failure_stage', 'failureStage', 'reason'],
+  'import.completed': [
+    'committed',
+    'invalid',
+    'conflict',
+    'duplicate_in_file',
+    'skipped',
+    'erasure_suppressed',
+  ],
+  'import.data_purged': ['filesDeleted', 'rowsDeleted', 'retentionDays', 'purgedAt'],
+  'import.erasure_purged': [
+    'filesDeleted',
+    'rowsDeleted',
+    'intentsCompleted',
+    'intentsNotApplicable',
+    'purgedAt',
+    'preserved',
+    'justification',
+  ],
+  'suppression.block_created': ['channel', 'purpose', 'reason', 'keyVersion', 'origin'],
+  'suppression.block_released': ['releasedEntryId', 'justification'],
+  'permission.revoked': ['purpose', 'revocationSource'],
+  'recovery_list.created': ['universe', 'purpose', 'channels'],
+  'recovery_list.calculated': ['counts', 'calculationVersion'],
+  'contact.erased': [
+    'reasonCode',
+    'counts',
+    'suppressionsEnsured',
+    'requestRef',
+    'requestedBy',
+    'asyncRequestId',
+  ],
+};
+
+export class AuditMetadataError extends Error {
+  constructor(action: string, key?: string) {
+    super(
+      key
+        ? `audit: chave de metadata não permitida (${action}: ${key})`
+        : `audit: ação sem allowlist de metadata (${action})`,
+    );
+    this.name = 'AuditMetadataError';
+  }
+}
+
+export function assertAuditMetadata(action: string, metadata: Record<string, unknown>): void {
+  const allowed = AUDIT_METADATA_ALLOWLIST[action];
+  if (!allowed) throw new AuditMetadataError(action);
+  for (const key of Object.keys(metadata)) {
+    if (!allowed.includes(key)) throw new AuditMetadataError(action, key);
+  }
+  if (JSON.stringify(metadata).length > 8192) throw new AuditMetadataError(action, '<tamanho>');
+}
+
+/**
  * Grava um evento de auditoria na transação recebida: se a operação falhar, o
  * registro é desfeito junto. A tabela é somente inserção para os papéis de
  * execução, e o RLS exige que o ator 'user' seja o usuário da transação.
  */
 export async function recordAudit(tx: Tx, e: AuditEvent): Promise<void> {
+  assertAuditMetadata(e.action, e.metadata ?? {});
   const actorId = e.actor.type === 'user' ? e.actor.id : null;
   await tx.execute(sql`
     insert into app.audit_log
