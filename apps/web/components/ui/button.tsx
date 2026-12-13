@@ -8,7 +8,7 @@ type Variant = 'primario' | 'secundario' | 'discreto' | 'perigo';
  * temas, com texto verde bem escuro por cima (contraste >= 4.5:1).
  */
 const base =
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full px-5 min-h-12 text-base font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55';
+  'inline-flex max-w-full items-center justify-center gap-2 rounded-full px-5 py-2 text-center leading-tight min-h-12 text-base font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55';
 const variants: Record<Variant, string> = {
   // botao-primario: anel interno de foco contra o menta (globals.css).
   primario: 'botao-primario bg-acao text-sobre-acao hover:opacity-90',
@@ -39,9 +39,10 @@ export function Button({
       {busy ? (
         <span
           aria-hidden="true"
-          className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent opacity-70"
+          className="indicador-carregando inline-block h-4 w-4 shrink-0 rounded-full border-2 border-current border-t-transparent opacity-70"
         />
       ) : null}
+      {busy ? <span className="sr-only">Carregando…</span> : null}
       {children}
     </button>
   );

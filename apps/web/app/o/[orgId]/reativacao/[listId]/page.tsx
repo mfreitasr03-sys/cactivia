@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { PendingLink } from '../../../../../components/app/pending-link';
 import { notFound } from 'next/navigation';
 import {
   getRecoveryList,
@@ -8,7 +8,6 @@ import {
 } from '@retorna/core/recovery';
 import { AppShell, PageTitle } from '../../../../../components/app/app-shell';
 import { RecalculateButton } from '../../../../../components/app/recovery-actions';
-import { PendingLink } from '../../../../../components/app/pending-link';
 import { SearchForm } from '../../../../../components/app/search-form';
 import { formatDateTime } from '../../../../../lib/dates-ui';
 import { Alert } from '../../../../../components/ui/alert';
@@ -59,7 +58,7 @@ function CandidateItem({
     <li>
       <PendingLink
         href={`/o/${orgId}/reativacao/${listId}/${candidate.contactId}`}
-        className="flex min-h-11 items-center gap-3 rounded-[var(--radius-painel)] border border-linha bg-superficie p-3 hover:border-petroleo"
+        className="flex min-h-12 items-center gap-3 rounded-[var(--radius-painel)] border border-linha bg-superficie p-3 hover:border-petroleo"
       >
         <span
           aria-hidden="true"
@@ -149,7 +148,7 @@ export default async function ReativacaoListaPage({
   const canWrite = (RECOVERY_WRITE_ROLES as readonly string[]).includes(role);
   const totalPages = Math.max(1, Math.ceil(total / detail.pageSize));
   const chip = (active: boolean) =>
-    `inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold ${
+    `inline-flex min-h-12 items-center rounded-full px-4 text-sm font-semibold ${
       active
         ? 'bg-petroleo text-sobre-acento'
         : 'border border-linha bg-superficie text-tinta-suave hover:text-tinta'
@@ -213,7 +212,7 @@ export default async function ReativacaoListaPage({
               defaultValue={query ?? ''}
               placeholder="Buscar por nome ou empresa"
               aria-label="Buscar por nome ou empresa"
-              className="min-h-11 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-base"
+              className="min-h-12 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-base"
             />
           </SearchForm>
         </div>
@@ -247,9 +246,9 @@ export default async function ReativacaoListaPage({
         {totalPages > 1 ? (
           <nav aria-label="Páginas da lista" className="flex items-center justify-between gap-3">
             {page > 1 ? (
-              <Link className={chip(false)} href={hrefFor({ page: page - 1 })}>
+              <PendingLink className={chip(false)} href={hrefFor({ page: page - 1 })}>
                 Anterior
-              </Link>
+              </PendingLink>
             ) : (
               <span />
             )}
@@ -257,9 +256,9 @@ export default async function ReativacaoListaPage({
               Página {page} de {totalPages}
             </span>
             {page < totalPages ? (
-              <Link className={chip(false)} href={hrefFor({ page: page + 1 })}>
+              <PendingLink className={chip(false)} href={hrefFor({ page: page + 1 })}>
                 Próxima
-              </Link>
+              </PendingLink>
             ) : (
               <span />
             )}

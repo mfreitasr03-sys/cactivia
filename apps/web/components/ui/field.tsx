@@ -3,7 +3,7 @@ import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react
 /* Campo base v2: raio de 20px, alvo de toque de 48px, fonte de 16px
    (abaixo disso o Safari do iOS amplia a página ao focar). */
 const control =
-  'min-h-12 w-full rounded-[var(--radius-campo)] border border-linha bg-superficie px-4 text-base text-tinta placeholder:text-tinta-suave/60 focus:border-petroleo';
+  'min-h-12 w-full rounded-[var(--radius-campo)] border border-linha bg-superficie px-4 text-base text-tinta placeholder:text-tinta-suave focus:border-petroleo';
 
 export function Field({
   label,

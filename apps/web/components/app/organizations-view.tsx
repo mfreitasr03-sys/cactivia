@@ -1,3 +1,4 @@
+import { PendingLink } from './pending-link';
 import type { MemberRole } from '@retorna/db';
 import { ROLE_LABEL } from '../../lib/ui/roles';
 import { Alert } from '../ui/alert';
@@ -45,7 +46,7 @@ export function OrganizationsView({
                       <span className="shrink-0 text-sm">Acesso suspenso</span>
                     </div>
                   ) : (
-                    <a
+                    <PendingLink
                       href={`/o/${o.id}`}
                       className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-petroleo-claro/60"
                     >
@@ -53,7 +54,7 @@ export function OrganizationsView({
                       <span className="shrink-0 text-sm text-tinta-suave">
                         {ROLE_LABEL[o.role]}
                       </span>
-                    </a>
+                    </PendingLink>
                   )}
                 </li>
               );

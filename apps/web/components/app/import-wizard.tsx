@@ -370,7 +370,7 @@ export function ImportWizard({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onKindChange(option)}
-                    className={`min-h-11 rounded-[var(--radius-campo)] border px-4 py-3 text-left ${
+                    className={`min-h-12 rounded-[var(--radius-campo)] border px-4 py-3 text-left ${
                       active
                         ? 'border-petroleo bg-petroleo-claro text-petroleo-escuro dark:text-petroleo'
                         : 'border-linha bg-superficie text-tinta hover:border-petroleo'
@@ -394,7 +394,7 @@ export function ImportWizard({
             <Input
               type="file"
               accept=".csv,text/csv"
-              className="min-h-11 py-2"
+              className="min-h-12 py-2"
               onChange={(e) => void onFileChosen(e.target.files?.[0] ?? null)}
             />
           </Field>
@@ -463,7 +463,7 @@ export function ImportWizard({
                   <Field label="Classificação">
                     <Select
                       aria-label={`Classificação de ${h}`}
-                      className="min-h-11"
+                      className="min-h-12"
                       value={cls}
                       onChange={(e) =>
                         setDraft((d) => ({
@@ -486,7 +486,7 @@ export function ImportWizard({
                     <Field label="Campo">
                       <Select
                         aria-label={`Campo de ${h}`}
-                        className="min-h-11"
+                        className="min-h-12"
                         value={draft.fieldByHeader[h] ?? ''}
                         onChange={(e) =>
                           setDraft((d) => ({
@@ -585,7 +585,7 @@ export function ImportWizard({
             <>
               <Field label="Versão da declaração">
                 <Select
-                  className="min-h-11"
+                  className="min-h-12"
                   value={version}
                   onChange={(e) => setVersion(e.target.value)}
                 >
@@ -596,7 +596,7 @@ export function ImportWizard({
                   ))}
                 </Select>
               </Field>
-              <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-[var(--radius-campo)] border border-petroleo/40 bg-petroleo-claro/60 p-4 text-sm">
+              <label className="flex min-h-12 cursor-pointer items-start gap-3 rounded-[var(--radius-campo)] border border-petroleo/40 bg-petroleo-claro/60 p-4 text-sm">
                 <input
                   type="checkbox"
                   checked={confirmed}
