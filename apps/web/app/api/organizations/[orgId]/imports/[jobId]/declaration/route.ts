@@ -2,7 +2,13 @@ import type { NextRequest } from 'next/server';
 import { resolveDeclarationTextVersions } from '@retorna/config';
 import { declareImport } from '@retorna/core/imports';
 import { requireUser } from '../../../../../../../lib/auth/session';
-import { handle, json, JSON_BODY_LARGE_MAX_BYTES, readJson } from '../../../../../../../lib/http';
+import {
+  assertUuidParams,
+  handle,
+  json,
+  JSON_BODY_LARGE_MAX_BYTES,
+  readJson,
+} from '../../../../../../../lib/http';
 import { getImportPublisher } from '../../../../../../../lib/queue';
 
 /**
@@ -16,8 +22,10 @@ export async function POST(
 ) {
   return handle(request, async ({ supabase, db, env }) => {
     const { orgId, jobId } = await ctx.params;
+    assertUuidParams(orgId, jobId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const body = await readJson(request, JSON_BODY_LARGE_MAX_BYTES);
+    if (body.mappingProfileId !== undefined) assertUuidParams(body.mappingProfileId);
     const result = await declareImport(
       db,
       getImportPublisher(),

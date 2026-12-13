@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTestEnv } from './setup-env';
+import { resetRateLimitForTests } from '../lib/rate-limit';
 
 type SetAll = (c: { name: string; value: string; options: object }[], h: object) => void;
 const calls: string[] = [];
@@ -14,8 +15,12 @@ const auth = {
   signInWithOtp: vi.fn(async () => ({ data: {}, error: new Error('rate limit') })),
   verifyOtp: vi.fn(async () => {
     setAll([{ name: 'sb-t-auth-token', value: 'sessao', options: {} }], {});
-    return { data: {}, error: null as null | Error };
+    return {
+      data: { user: { email_confirmed_at: '2020-01-01T00:00:00Z' } },
+      error: null as null | Error,
+    };
   }),
+  updateUser: vi.fn(async () => ({ data: {}, error: null as null | Error })),
   signOut: vi.fn(async () => {
     setAll([{ name: 'sb-t-auth-token', value: '', options: { maxAge: 0 } }], {});
     return { error: null };
@@ -30,7 +35,10 @@ vi.mock('@supabase/ssr', () => ({
 }));
 
 beforeAll(() => useTestEnv());
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  resetRateLimitForTests();
+});
 
 const ORIGIN = 'http://127.0.0.1:3000';
 const post = (path: string, body: unknown, origin: string | null = ORIGIN) =>
@@ -101,32 +109,123 @@ describe('rotas de autenticação', () => {
     const res = await POST(post('/auth/magic-link', { email: 'a@x.test' }));
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ status: 'link_sent' });
+    expect(auth.signInWithOtp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({ shouldCreateUser: true }),
+      }),
+    );
   });
 
-  it('confirmação: grava sessão e redireciona só para caminho interno', async () => {
+  const confirmPost = (fields: Record<string, string>, origin: string | null = ORIGIN) =>
+    new NextRequest(`${ORIGIN}/auth/confirm`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        ...(origin ? { origin } : {}),
+      },
+      body: new URLSearchParams(fields).toString(),
+    });
+
+  it('confirmação: GET não autentica, mostra intersticial com POST', async () => {
     const { GET } = await import('../app/auth/confirm/route');
-    const ok = await GET(
-      new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email&next=/painel`),
+    const res = await GET(
+      new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email&flow=signup&next=/painel`),
+    );
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('Confirmar e entrar');
+    expect(html).toContain('name="token_hash" value="h"');
+    expect(auth.verifyOtp).not.toHaveBeenCalled();
+    expect(res.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('confirmação: POST grava sessão e redireciona só para caminho interno', async () => {
+    const { POST } = await import('../app/auth/confirm/route');
+    const ok = await POST(
+      confirmPost({ token_hash: 'h', type: 'email', flow: 'signup', next: '/painel' }),
     );
     expect(ok.status).toBe(303);
     expect(ok.headers.get('location')).toBe(`${ORIGIN}/painel`);
     expect(ok.headers.get('set-cookie')).toMatch(/HttpOnly/i);
-    const evil = await GET(
-      new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email&next=//evil.test`),
+    const evil = await POST(
+      confirmPost({ token_hash: 'h', type: 'email', flow: 'signup', next: '//evil.test' }),
     );
     expect(evil.headers.get('location')).toBe(`${ORIGIN}/`);
+    // Sem Origin: 403, token não é consumido.
+    const noOrigin = await POST(
+      confirmPost({ token_hash: 'h', type: 'email', flow: 'signup' }, null),
+    );
+    expect(noOrigin.status).toBe(403);
   });
 
-  it('confirmação: tipo não permitido ou link inválido → 400', async () => {
-    const { GET } = await import('../app/auth/confirm/route');
-    expect(
-      (await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=recovery`))).status,
-    ).toBe(400);
-    expect(auth.verifyOtp).not.toHaveBeenCalled();
-    auth.verifyOtp.mockResolvedValueOnce({ data: {}, error: new Error('expired') });
+  it('confirmação: tipo fora dos fluxos existentes → 400 sem consumir token', async () => {
+    const { GET, POST } = await import('../app/auth/confirm/route');
+    for (const type of ['signup', 'magiclink', 'recovery', 'invite', 'email_change']) {
+      expect(
+        (await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=${type}&flow=signup`)))
+          .status,
+      ).toBe(400);
+      expect((await POST(confirmPost({ token_hash: 'h', type, flow: 'signup' }))).status).toBe(400);
+    }
+    // type=email sem flow válido também é recusado.
     expect(
       (await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email`))).status,
     ).toBe(400);
+    expect(
+      (await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'recovery' }))).status,
+    ).toBe(400);
+    expect(auth.verifyOtp).not.toHaveBeenCalled();
+    auth.verifyOtp.mockResolvedValueOnce({
+      data: { user: null as never },
+      error: new Error('expired'),
+    });
+    expect(
+      (await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'signup' }))).status,
+    ).toBe(400);
+  });
+
+  it('pré-sequestro: magic link que confirma o e-mail invalida a senha anterior', async () => {
+    const { POST } = await import('../app/auth/confirm/route');
+    auth.verifyOtp.mockResolvedValueOnce({
+      data: { user: { email_confirmed_at: new Date().toISOString() } },
+      error: null,
+    });
+    const res = await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'magiclink' }));
+    expect(res.status).toBe(303);
+    expect(auth.updateUser).toHaveBeenCalledWith(
+      expect.objectContaining({ password: expect.any(String) }),
+    );
+    const sent = (auth.updateUser.mock.calls as unknown as [{ password: string }][])[0]![0]
+      .password;
+    expect(sent.length).toBeGreaterThanOrEqual(32);
+  });
+
+  it('magic link de conta já confirmada não mexe na senha', async () => {
+    const { POST } = await import('../app/auth/confirm/route');
+    const res = await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'magiclink' }));
+    expect(res.status).toBe(303);
+    expect(auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('rate limit próprio: login repetido → 429 com Retry-After, sem chamar o Supabase', async () => {
+    const { POST } = await import('../app/auth/login/route');
+    for (let i = 0; i < 10; i++) {
+      expect((await POST(post('/auth/login', creds))).status).toBe(200);
+    }
+    const blocked = await POST(post('/auth/login', creds));
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toEqual({ error: 'rate_limited' });
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(auth.signInWithPassword).toHaveBeenCalledTimes(10);
+  });
+
+  it('rate limit próprio: magic link repetido → 429', async () => {
+    const { POST } = await import('../app/auth/magic-link/route');
+    for (let i = 0; i < 5; i++) {
+      expect((await POST(post('/auth/magic-link', { email: 'a@x.test' }))).status).toBe(202);
+    }
+    expect((await POST(post('/auth/magic-link', { email: 'a@x.test' }))).status).toBe(429);
+    expect(auth.signInWithOtp).toHaveBeenCalledTimes(5);
   });
 
   it('logout: encerra só a sessão atual e limpa o cookie', async () => {

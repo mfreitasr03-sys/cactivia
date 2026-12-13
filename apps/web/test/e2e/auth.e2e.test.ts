@@ -16,7 +16,7 @@ async function signUpAndConfirm(email: string): Promise<Browser> {
   // Antes de confirmar, o login é recusado.
   expect((await new Browser().post('/auth/login', { email, password: PASSWORD })).status).toBe(401);
   const hash = await tokenHashFromEmail(email, t0);
-  const res = await b.fetch(`/auth/confirm?token_hash=${hash}&type=email&next=/api/me`);
+  const res = await b.confirm(hash, 'signup', '/api/me');
   expect(res.status).toBe(303);
   expect(res.headers.get('location')).toMatch(/\/api\/me$/);
   return b;
@@ -137,7 +137,7 @@ describe('autenticação real (Supabase local)', () => {
     await new Promise((r) => setTimeout(r, 1500)); // intervalo mínimo entre e-mails
     expect((await b.post('/auth/magic-link', { email: memberEmail })).status).toBe(202);
     const hash = await tokenHashFromEmail(memberEmail, t0);
-    expect((await b.fetch(`/auth/confirm?token_hash=${hash}&type=email`)).status).toBe(303);
+    expect((await b.confirm(hash, 'magiclink')).status).toBe(303);
     const me = await b.fetch('/api/me');
     expect(me.status).toBe(200);
     expect((await me.json()).organizations).toEqual([

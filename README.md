@@ -1,10 +1,10 @@
 # CactivIA
 
-**Revenue Recovery Intelligence** — plataforma de inteligência comercial e agentes autônomos para identificar, recuperar e desenvolver oportunidades comerciais existentes na base das empresas.
+**Revenue Recovery Intelligence** — plataforma de inteligência comercial para identificar, recuperar e desenvolver oportunidades comerciais existentes na base das empresas. A visão do produto inclui agentes autônomos de abordagem (Etapas 3–7, ainda não construídos); o estado atual está em [Status](#status).
 
 > Renomeação (2026-12-06): o produto anteriormente identificado como RETORNA/ReativAI passa a se chamar **CactivIA**. Identificadores técnicos legados (pacotes `@retorna/*`, papéis de banco, variáveis de ambiente e códigos internos) foram preservados por compatibilidade — ver o relatório da tarefa de renomeação.
 
-A CactivIA analisa históricos de CRM, identifica clientes e leads inativos, reconstrói o contexto de cada relacionamento e utiliza agentes de IA para retomar conversas, recuperar oportunidades comerciais e gerar novas oportunidades de receita.
+Hoje a CactivIA importa a base (CSV), normaliza os dados, reconstrói o contexto de cada relacionamento, verifica permissões/elegibilidade e entrega a lista priorizada de quem pode ser abordado. Na visão do produto, agentes de IA retomarão as conversas pelo WhatsApp e encaminharão ao vendedor quem demonstrar interesse (Etapas 3–7).
 
 > A CactivIA **não é um CRM**. Ela opera sobre os dados dos CRMs existentes como uma camada especializada de inteligência e execução de recuperação comercial.
 
@@ -14,14 +14,14 @@ A CactivIA analisa históricos de CRM, identifica clientes e leads inativos, rec
 
 **Ainda falta:** abordagem pelo WhatsApp e conversa/handoff (Etapas 3–7), integração com CRMs (hoje a entrada é CSV), e-mail (Etapa 9), extração por LLM (PR 2.10, depende de PD-08/PD-15) e o provisionamento de produção (PD-07/PD-09). Nenhuma mensagem é enviada a partir das listas atuais. Ver [roadmap](docs/development/roadmap.md) e [decisões pendentes](docs/open-decisions.md).
 
-## Como funciona (visão curta)
+## Como funciona (visão do produto — passos 5 e 6 ainda não existem)
 
 1. A empresa importa sua base (CSV no MVP; integrações com CRMs depois).
 2. A CactivIA normaliza os dados e reconstrói a linha do tempo comercial de cada contato.
 3. O **Context Engine** separa fatos, inferências e desconhecidos e escolhe a abordagem: contextual, parcial ou neutra.
 4. O **Policy Engine** aplica, de forma determinística, permissões, opt-out, limites, janelas de contato e o nível de autonomia da campanha.
-5. Agentes executam cadências pelo WhatsApp Business Platform (canal principal, com templates aprovados e conversa livre na janela de 24 h) e por e-mail, interpretam respostas e encaminham oportunidades qualificadas ao time comercial.
-6. O dashboard mede reativações, oportunidades e receita recuperada.
+5. **[Futuro — Etapas 3–7]** Agentes executarão cadências pelo WhatsApp Business Platform (canal principal, com templates aprovados e conversa livre na janela de 24 h) e por e-mail (Etapa 9), interpretarão respostas e encaminharão oportunidades qualificadas ao time comercial.
+6. **[Futuro]** O dashboard medirá reativações, oportunidades e receita recuperada.
 
 ## Stack
 

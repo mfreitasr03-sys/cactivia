@@ -1,12 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { createRecoveryList, listRecoveryLists } from '@retorna/core/recovery';
 import { requireUser } from '../../../../../lib/auth/session';
-import { handle, json, readJson } from '../../../../../lib/http';
+import { assertUuidParams, handle, json, readJson } from '../../../../../lib/http';
 
 /** Listas de reativação da organização (Etapa 2.9, rascunho). */
 export async function GET(request: NextRequest, ctx: { params: Promise<{ orgId: string }> }) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId } = await ctx.params;
+    assertUuidParams(orgId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const lists = await listRecoveryLists(db, { organizationId: orgId, userId: user.id });
     return json({ lists });
@@ -17,6 +18,7 @@ export async function GET(request: NextRequest, ctx: { params: Promise<{ orgId: 
 export async function POST(request: NextRequest, ctx: { params: Promise<{ orgId: string }> }) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId } = await ctx.params;
+    assertUuidParams(orgId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const body = await readJson(request);
     const list = await createRecoveryList(
