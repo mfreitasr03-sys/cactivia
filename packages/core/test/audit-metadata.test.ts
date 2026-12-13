@@ -19,6 +19,27 @@ describe('allowlist de metadata de auditoria (Pacote B)', () => {
     expect(() => assertAuditMetadata('import.inventado', {})).toThrow(AuditMetadataError);
   });
 
+  it('aceita as ações da fase WhatsApp só com as chaves declaradas', () => {
+    expect(() =>
+      assertAuditMetadata('whatsapp_approach.started', { listId: 'l', contactId: 'c' }),
+    ).not.toThrow();
+    expect(() =>
+      assertAuditMetadata('whatsapp_message.attempted', {
+        cadenceStep: 1,
+        provider: 'fake',
+        eligibilityResult: 'eligible',
+        eligibilityReason: null,
+        rulesVersion: 'eligibility-v2',
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertAuditMetadata('whatsapp_message.received', { provider: 'zapi', signal: 'interested' }),
+    ).not.toThrow();
+    expect(() =>
+      assertAuditMetadata('whatsapp_message.sent', { cadenceStep: 1, phone: '+5500' }),
+    ).toThrow(AuditMetadataError);
+  });
+
   it('recusa metadata acima do teto de tamanho', () => {
     expect(() =>
       assertAuditMetadata('suppression.block_released', { justification: 'x'.repeat(9000) }),

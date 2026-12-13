@@ -18,7 +18,7 @@ export interface AuditEvent {
 
 /**
  * Allowlist de chaves de metadata por ação (auditoria Pacote B). Espelho do
- * trigger `audit_log_metadata_guard` (migration 0029): chave fora da lista
+ * trigger `audit_log_metadata_guard` (migrations 0029/0030): chave fora da lista
  * ou ação desconhecida falha ANTES do INSERT — metadata livre era canal de
  * vazamento de PII para o log permanente. Ação nova exige entrada aqui e na
  * migration, na mesma PR.
@@ -68,6 +68,19 @@ export const AUDIT_METADATA_ALLOWLIST: Readonly<Record<string, readonly string[]
     'requestedBy',
     'asyncRequestId',
   ],
+  'whatsapp_approach.started': ['listId', 'contactId'],
+  'whatsapp_message.blocked': ['block', 'eligibilityResult', 'eligibilityReason'],
+  'whatsapp_message.attempted': [
+    'cadenceStep',
+    'provider',
+    'eligibilityResult',
+    'eligibilityReason',
+    'rulesVersion',
+  ],
+  'whatsapp_message.sent': ['cadenceStep', 'provider'],
+  'whatsapp_message.failed': ['cadenceStep', 'provider', 'failureReason'],
+  'whatsapp_approach.handed_off': ['listId', 'contactId'],
+  'whatsapp_message.received': ['provider', 'signal'],
 };
 
 export class AuditMetadataError extends Error {

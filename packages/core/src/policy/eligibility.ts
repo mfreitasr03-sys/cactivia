@@ -385,6 +385,31 @@ function failedDecision(
   };
 }
 
+/**
+ * Avaliação dentro de uma transação existente do chamador — para quem
+ * precisa decidir e registrar sob a mesma trava (ex.: reserva do passo
+ * da cadência WhatsApp), sem abrir janela entre decisão e registro.
+ * Falha fechada igual às variantes com transação própria.
+ */
+export async function evaluateContactEligibilityInTx(
+  tx: Tx,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  input: { contactChannelId: string; purpose: string; at?: Date },
+): Promise<EligibilityDecision> {
+  try {
+    return await evaluateInTx(tx, organizationId, keyring, input);
+  } catch (e) {
+    if (e instanceof SuppressionError) {
+      return {
+        ...failedDecision(organizationId, input),
+        reason: e.code === 'keys_unavailable' ? 'keyring_unavailable' : 'evaluation_failed',
+      };
+    }
+    return failedDecision(organizationId, input);
+  }
+}
+
 /** Avaliação em contexto de membro (web). organizationId vem do contexto. */
 export async function evaluateContactEligibility(
   db: Database,

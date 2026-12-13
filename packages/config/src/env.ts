@@ -161,6 +161,20 @@ export const appEnvSchema = base
     SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1).optional(),
     ERASURE_SIGNING_KEY_ID: z.string().min(1).optional(),
     ERASURE_SIGNING_PRIVATE_KEY: z.string().min(1).optional(),
+    /**
+     * Abordagem WhatsApp: envio DESLIGADO por padrão. Só "true" explícito
+     * liga, e ligar exige provedor + credenciais completas (superRefine) —
+     * flag ligada sem credencial recusa o boot, nunca envia pela metade.
+     */
+    WHATSAPP_SENDING_ENABLED: explicitBoolean.optional().transform((v) => v ?? false),
+    WHATSAPP_PROVIDER: z.enum(['zapi']).optional(),
+    ZAPI_INSTANCE_ID: z.string().min(1).optional(),
+    ZAPI_INSTANCE_TOKEN: z.string().min(1).optional(),
+    ZAPI_CLIENT_TOKEN: z.string().min(1).optional(),
+    ZAPI_BASE_URL: httpUrl.optional(),
+    /** Webhook de recebimento: segredo compartilhado + organização da instância. */
+    WHATSAPP_WEBHOOK_SECRET: z.string().min(16).optional(),
+    WHATSAPP_WEBHOOK_ORGANIZATION_ID: z.uuid().optional(),
   })
   .superRefine((env, ctx) => {
     checkHostedRuntime(env, ctx);
@@ -183,6 +197,39 @@ export const appEnvSchema = base
         code: 'custom',
         path: ['AUTH_REQUIRE_MFA_FOR_ADMINS'],
         message: 'MFA ainda não tem cadastro/recuperação; manter false fora de local/test',
+      });
+    }
+    if (env.WHATSAPP_SENDING_ENABLED) {
+      if (!env.WHATSAPP_PROVIDER) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['WHATSAPP_PROVIDER'],
+          message: 'envio WhatsApp ligado exige provedor configurado',
+        });
+      }
+      for (const field of [
+        'ZAPI_INSTANCE_ID',
+        'ZAPI_INSTANCE_TOKEN',
+        'ZAPI_CLIENT_TOKEN',
+      ] as const) {
+        if (!env[field]) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [field],
+            message: 'envio WhatsApp ligado exige credencial Z-API completa',
+          });
+        }
+      }
+    }
+    if (env.ZAPI_BASE_URL) checkHttps(env.APP_ENV, 'ZAPI_BASE_URL', env.ZAPI_BASE_URL, ctx);
+    if (
+      (env.WHATSAPP_WEBHOOK_SECRET === undefined) !==
+      (env.WHATSAPP_WEBHOOK_ORGANIZATION_ID === undefined)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['WHATSAPP_WEBHOOK_SECRET'],
+        message: 'webhook WhatsApp exige segredo e organização juntos',
       });
     }
     checkHttps(env.APP_ENV, 'APP_BASE_URL', env.APP_BASE_URL, ctx);

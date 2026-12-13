@@ -7,5 +7,7 @@ function required(name: string): string {
 export const urls = {
   migrator: required('DATABASE_URL_MIGRATOR'),
   app: required('DATABASE_URL_APP'),
+  // Fase WhatsApp: inbound roda no papel worker (contexto de sistema).
+  worker: required('DATABASE_URL_WORKER'),
   monitor: required('DATABASE_URL_MONITOR'),
 };

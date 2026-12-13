@@ -8,6 +8,7 @@ import { exampleHandler } from './jobs/example';
 import { erasureAsyncHandler } from './jobs/erasure-async';
 import { filePurgeSweepHandler } from './jobs/file-purge-sweep';
 import { importHandler } from './jobs/import';
+import { whatsappInboundHandler } from './jobs/whatsapp-inbound';
 
 /** Expressão cron do varredor B1 (G-20: a cada 15 min, UTC, `missed: 'once'`). */
 export const FILE_PURGE_SWEEP_CRON = '*/15 * * * *';
@@ -157,6 +158,11 @@ export function createWorker(opts: WorkerOptions) {
           holdBetweenJobsMs: opts.sweepHoldBetweenJobsMs,
           importPublisher,
         }),
+      );
+      await boss.work(
+        QUEUES.whatsappInbound.name,
+        { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
+        whatsappInboundHandler(db, { keyring: opts.suppressionKeyring }),
       );
       await boss.work(
         QUEUES.erasureAsync.name,

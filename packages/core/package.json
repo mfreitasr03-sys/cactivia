@@ -15,7 +15,8 @@
     "./policy": "./src/policy/index.ts",
     "./context": "./src/context/index.ts",
     "./ai": "./src/ai/index.ts",
-    "./recovery": "./src/recovery/index.ts"
+    "./recovery": "./src/recovery/index.ts",
+    "./messaging": "./src/messaging/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

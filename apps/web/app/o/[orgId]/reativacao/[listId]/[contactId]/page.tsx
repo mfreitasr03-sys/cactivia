@@ -1,6 +1,9 @@
 import { PendingLink } from '../../../../../../components/app/pending-link';
 import { notFound } from 'next/navigation';
 import { getRecoveryCandidate, RecoveryError } from '@retorna/core/recovery';
+import { getWhatsAppConversation } from '@retorna/core/messaging';
+import { WhatsAppConversation } from '../../../../../../components/app/whatsapp-conversation';
+import { whatsappConfig } from '../../../../../../lib/whatsapp';
 import { AppShell, PageTitle } from '../../../../../../components/app/app-shell';
 import { Alert } from '../../../../../../components/ui/alert';
 import { requireMemberPage } from '../../../../../../lib/auth/page';
@@ -60,6 +63,13 @@ export default async function ReativacaoCandidatoPage({
     if (e instanceof RecoveryError) notFound();
     throw e;
   }
+  const conversation = await getWhatsAppConversation(
+    getDb(),
+    { organizationId: orgId, userId: user.id },
+    listId,
+    contactId,
+    whatsappConfig(),
+  );
   const pkg = candidate.contextPackage;
   const eligible = candidate.eligibilityResult === 'eligible';
 
@@ -177,6 +187,14 @@ export default async function ReativacaoCandidatoPage({
             </Section>
           </>
         ) : null}
+        <Section title="Abordagem no WhatsApp">
+          <WhatsAppConversation
+            orgId={orgId}
+            listId={listId}
+            contactId={contactId}
+            initial={conversation}
+          />
+        </Section>
         <div className="flex flex-wrap gap-3">
           <PendingLink
             href={`/o/${orgId}/contatos/${contactId}`}
