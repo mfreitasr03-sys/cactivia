@@ -103,3 +103,64 @@ REVOKE ALL ON app.whatsapp_messages FROM retorna_app, retorna_worker, retorna_mo
 GRANT SELECT, INSERT, UPDATE ON app.whatsapp_approaches TO retorna_app, retorna_worker;
 --> statement-breakpoint
 GRANT SELECT, INSERT, UPDATE ON app.whatsapp_messages TO retorna_app, retorna_worker;
+--> statement-breakpoint
+-- Allowlist de metadata de auditoria (Pacote B, migration 0029) estendida
+-- às ações da fase WhatsApp, espelho de packages/core/src/audit. Sem isto o
+-- trigger recusaria toda auditoria da abordagem. Só ids, códigos e versões:
+-- nunca telefone, corpo da mensagem ou destino.
+CREATE OR REPLACE FUNCTION app.audit_metadata_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = app, pg_catalog
+AS $$
+DECLARE
+  v_allowed text[];
+  v_key text;
+BEGIN
+  IF jsonb_typeof(NEW.metadata) <> 'object' OR pg_column_size(NEW.metadata) > 8192 THEN
+    RAISE EXCEPTION 'audit_log: metadata fora do formato permitido'
+      USING ERRCODE = '42501';
+  END IF;
+  v_allowed := CASE NEW.action
+    WHEN 'organization.created' THEN ARRAY[]::text[]
+    WHEN 'member.role_changed' THEN ARRAY['from', 'to']
+    WHEN 'member.removed' THEN ARRAY['role']
+    WHEN 'invitation.created' THEN ARRAY['role', 'replacedPending']
+    WHEN 'invitation.accepted' THEN ARRAY['role']
+    WHEN 'import.created' THEN ARRAY['kind']
+    WHEN 'import.finalized' THEN ARRAY['byteSize', 'rowCount']
+    WHEN 'import.canceled' THEN ARRAY[]::text[]
+    WHEN 'import.declared' THEN ARRAY['declarationTextVersion']
+    WHEN 'import.enqueued' THEN ARRAY['messageId']
+    WHEN 'import.enqueue_failed' THEN ARRAY['reason']
+    WHEN 'import.enqueue_inconsistent' THEN ARRAY['reason']
+    WHEN 'import.failed' THEN ARRAY['failure_stage', 'failureStage', 'reason']
+    WHEN 'import.completed' THEN ARRAY['committed', 'invalid', 'conflict', 'duplicate_in_file', 'skipped', 'erasure_suppressed']
+    WHEN 'import.data_purged' THEN ARRAY['filesDeleted', 'rowsDeleted', 'retentionDays', 'purgedAt']
+    WHEN 'import.erasure_purged' THEN ARRAY['filesDeleted', 'rowsDeleted', 'intentsCompleted', 'intentsNotApplicable', 'purgedAt', 'preserved', 'justification']
+    WHEN 'suppression.block_created' THEN ARRAY['channel', 'purpose', 'reason', 'keyVersion', 'origin']
+    WHEN 'suppression.block_released' THEN ARRAY['releasedEntryId', 'justification']
+    WHEN 'permission.revoked' THEN ARRAY['purpose', 'revocationSource']
+    WHEN 'recovery_list.created' THEN ARRAY['universe', 'purpose', 'channels']
+    WHEN 'recovery_list.calculated' THEN ARRAY['counts', 'calculationVersion']
+    WHEN 'contact.erased' THEN ARRAY['reasonCode', 'counts', 'suppressionsEnsured', 'requestRef', 'requestedBy', 'asyncRequestId']
+    WHEN 'whatsapp_approach.started' THEN ARRAY['listId', 'contactId']
+    WHEN 'whatsapp_message.blocked' THEN ARRAY['block', 'eligibilityResult', 'eligibilityReason']
+    WHEN 'whatsapp_message.attempted' THEN ARRAY['cadenceStep', 'provider', 'eligibilityResult', 'eligibilityReason', 'rulesVersion']
+    WHEN 'whatsapp_message.sent' THEN ARRAY['cadenceStep', 'provider']
+    WHEN 'whatsapp_message.failed' THEN ARRAY['cadenceStep', 'provider', 'failureReason']
+    WHEN 'whatsapp_approach.handed_off' THEN ARRAY['listId', 'contactId']
+    WHEN 'whatsapp_message.received' THEN ARRAY['provider', 'signal']
+    ELSE ARRAY[]::text[]
+  END;
+  FOR v_key IN SELECT jsonb_object_keys(NEW.metadata) LOOP
+    IF NOT (v_key = ANY (v_allowed)) THEN
+      RAISE EXCEPTION 'audit_log: chave de metadata nao permitida para a acao'
+        USING ERRCODE = '42501';
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION app.audit_metadata_guard() FROM PUBLIC;
