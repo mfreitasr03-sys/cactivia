@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { enrollMfa, getMfaState, MfaError, normalizeTotpCode, verifyMfa } from '../lib/auth/mfa';
+import { enrollMfa, getMfaState, normalizeTotpCode, verifyMfa } from '../lib/auth/mfa';
+import type { MfaError } from '../lib/auth/mfa';
 import type { AuthClient } from '../lib/supabase/server';
 
 function fakeClient(overrides: Record<string, unknown> = {}): AuthClient {
