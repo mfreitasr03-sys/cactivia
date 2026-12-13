@@ -153,7 +153,7 @@ ALTER TABLE "app"."whatsapp_approaches" ADD CONSTRAINT "whatsapp_approaches_lead
 -- worker executa (tique do varredor). Retry da fila é de minutos —
 -- 1 dia é folga ampla sem virar retenção.
 CREATE POLICY whatsapp_inbound_events_migrator_purge ON app.whatsapp_inbound_events
-  TO retorna_migrator FOR DELETE
+  FOR DELETE TO retorna_migrator
   USING (created_at < now() - interval '1 day');
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION app.purge_stale_whatsapp_inbound_events()
