@@ -1,4 +1,6 @@
+import { notFound } from 'next/navigation';
 import { PendingLink } from '../../../../../components/app/pending-link';
+import { isUuid } from '../../../../../lib/http';
 import { getContactDetail } from '@retorna/core/records';
 import { evaluateContactEligibility } from '@retorna/core/policy';
 import { getSuppressionKeyring } from '../../../../../lib/suppression';
@@ -96,6 +98,7 @@ export default async function ContatoDetailPage({
   params: Promise<{ orgId: string; contactId: string }>;
 }) {
   const { orgId, contactId } = await params;
+  if (!isUuid(contactId)) notFound();
   const backPath = `/o/${orgId}/contatos`;
   const { user, organization } = await requireMemberPage(orgId, `${backPath}/${contactId}`);
   let detail: Awaited<ReturnType<typeof getContactDetail>> | null = null;

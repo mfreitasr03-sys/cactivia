@@ -35,6 +35,19 @@ describe('appEnvSchema', () => {
   it.each([
     ['AUTH_REQUIRE_MFA_FOR_ADMINS ausente', { AUTH_REQUIRE_MFA_FOR_ADMINS: undefined }],
     ['AUTH_REQUIRE_MFA_FOR_ADMINS não explícito', { AUTH_REQUIRE_MFA_FOR_ADMINS: '1' }],
+    ['hospedado Vercel com APP_ENV local', { VERCEL_ENV: 'production' }],
+    ['hospedado Render com APP_ENV test', { APP_ENV: 'test', RENDER: 'true' }],
+    ['base pública com APP_ENV local', { APP_BASE_URL: 'https://app.exemplo.com' }],
+    [
+      'MFA exigido em staging sem enrollment',
+      {
+        APP_ENV: 'staging',
+        APP_BASE_URL: 'https://demo.exemplo.com',
+        SUPABASE_URL: 'https://demo.supabase.co',
+        DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=no-verify',
+        AUTH_REQUIRE_MFA_FOR_ADMINS: 'true',
+      },
+    ],
     ['lista ausente', { ORG_CREATION_ALLOWED_EMAILS: undefined }],
     ['e-mail inválido na lista', { ORG_CREATION_ALLOWED_EMAILS: 'a@x.com,nao-email' }],
     ['chave de serviço no lugar da publicável', { SUPABASE_PUBLISHABLE_KEY: 'sb_secret_xyz' }],

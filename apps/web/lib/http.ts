@@ -19,8 +19,25 @@ export class HttpError extends Error {
   }
 }
 
-export function json(body: unknown, status = 200) {
-  return NextResponse.json(body, { status, headers: { 'Cache-Control': NO_STORE } });
+export function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return NextResponse.json(body, {
+    status,
+    headers: { 'Cache-Control': NO_STORE, ...headers },
+  });
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
+/**
+ * Identificador de rota/corpo que não é UUID vira o mesmo 404 de
+ * inexistente (anti-enumeração), nunca 500 de cast no banco.
+ */
+export function assertUuidParams(...values: unknown[]) {
+  for (const v of values) if (!isUuid(v)) throw new HttpError(404, 'not_found');
 }
 
 const TENANCY_STATUS: Record<TenancyErrorCode, number> = {
