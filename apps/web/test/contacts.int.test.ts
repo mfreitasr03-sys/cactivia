@@ -131,7 +131,7 @@ async function seedContact(orgId: string): Promise<string> {
 }
 
 describe('rotas de contatos (PR 2.6c)', () => {
-  it('lista serializada sem PII completa e sem raw; detalhe completo só para membro', async () => {
+  it('lista e detalhe serializados sem PII completa e sem raw (máscara também na API)', async () => {
     const a = await ownerWithOrg();
     const b = await ownerWithOrg();
     const contactId = await seedContact(a.org);
@@ -152,8 +152,11 @@ describe('rotas de contatos (PR 2.6c)', () => {
       detail(req('GET', '/x', a.owner), params({ orgId: a.org, contactId })),
     );
     expect(ownDetail.status).toBe(200);
-    // No detalhe, o membro autorizado vê o valor completo do canal.
-    expect(JSON.stringify(ownDetail.body)).toContain('pessoa.secreta@empresa.com');
+    // No detalhe, nem o dono recebe o canal completo: só mascarado.
+    expect(JSON.stringify(ownDetail.body)).not.toContain('pessoa.secreta@empresa.com');
+    expect(JSON.stringify(ownDetail.body)).not.toContain('5511987654321');
+    expect(JSON.stringify(ownDetail.body)).toContain('p•••@empresa.com');
+    expect(ownDetail.body.channels[0]).not.toHaveProperty('value');
     expect(JSON.stringify(ownDetail.body)).not.toContain('"raw"');
 
     const cross = await call(

@@ -33,6 +33,16 @@ vi.mock('@supabase/ssr', () => ({
           ? { data: { claims: { sub: s.id, email: s.email, aal: 'aal1' } }, error: null }
           : { data: null, error: new Error('x') };
       },
+      // Páginas revalidam a sessão no Auth (getUser).
+      getUser: async () => {
+        const s = sessions.get(o.cookies.getAll()[0]?.value ?? '');
+        return s
+          ? {
+              data: { user: { id: s.id, email: s.email, email_confirmed_at: '2026-01-01' } },
+              error: null,
+            }
+          : { data: { user: null }, error: new Error('x') };
+      },
     },
   }),
 }));

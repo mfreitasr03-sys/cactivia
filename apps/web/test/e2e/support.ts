@@ -33,7 +33,7 @@ export class Browser {
     const method = init.method ?? 'GET';
     const headers = new Headers(init.headers);
     if (method !== 'GET') headers.set('origin', BASE);
-    if (init.body) headers.set('content-type', 'application/json');
+    if (init.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
     const cookie = [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ');
     if (cookie) headers.set('cookie', cookie);
     const res = await fetch(`${BASE}${path}`, { ...init, method, headers, redirect: 'manual' });
@@ -43,6 +43,21 @@ export class Browser {
       else this.cookies.set(c.name, c.value);
     }
     return res;
+  }
+
+  /** Confirma link de e-mail pelo intersticial: POST de formulário, como o botão. */
+  confirm(hash: string, type: 'signup' | 'magiclink', next?: string) {
+    const body = new URLSearchParams({
+      token_hash: hash,
+      type: 'email',
+      flow: type,
+      ...(next ? { next } : {}),
+    });
+    return this.fetch('/auth/confirm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
   }
 
   post(path: string, body: unknown, method = 'POST') {
