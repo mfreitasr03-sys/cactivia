@@ -35,6 +35,7 @@
 - [Frontend F1 — Casca + temas](development/frontend-f1-casca-temas.md) — casca da interface e temas.
 - [Frontend F2 — Contatos em modelo conversa](development/frontend-f2-leads.md) — tela de contatos/leads em modelo conversa.
 - [Frontend F3 — Importações em modelo conversa](development/frontend-f3-importacoes.md) — tela de importações em modelo conversa.
+- [Frontend F4 — Playwright celular + computador](development/frontend-f4-playwright.md) — fluxos do produto no computador e no celular emulado, nos dois temas, com cortes declarados.
 - [Correções pós-teste da demonstração](development/demo-pos-teste-correcoes.md) — pacote de apresentação/feedback a partir dos testes na demonstração.
 - [Resíduos pós-reteste da demo](development/demo-residuos-pos-reteste.md) — fato traduzido, diagnóstico sem repetição e Início por estado.
 - [Auditoria completa — Pacote A](development/auditoria-pacote-a.md) — segurança barata, código pequeno, dispositivos e governança.
