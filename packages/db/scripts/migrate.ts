@@ -61,7 +61,8 @@ export async function runMigrations(connectionString: string): Promise<void> {
     // enumerado abaixo. Exceção: default privileges do worker nas tabelas do
     // schema — partições de job e a fila interna do timekeeper nascem fora
     // do migrate (no start do worker) e ele precisa de DML nelas; a web não
-    // tem default nenhum (fail-closed).
+    // tem default nenhum (fail-closed). CREATE no schema só do worker, para
+    // essas partições; sem CREATE no schema app.
     // - app (web, só publica): SELECT em version/queue (start/send) e
     //   SELECT/INSERT em job/partições (send + leitura por PK).
     // - worker (consome/supervisiona/agenda): DML nas tabelas operacionais
@@ -79,6 +80,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
       alter default privileges in schema ${s}
         revoke execute on functions from ${worker}, ${app};
       grant usage on schema ${s} to ${worker}, ${app};
+      grant create on schema ${s} to ${worker};
       grant select on ${s}.version, ${s}.queue to ${app}, ${worker};
       grant select, insert on ${s}.job to ${app};
       grant select, insert, update, delete on ${s}.job to ${worker};
