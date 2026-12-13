@@ -36,6 +36,13 @@ export async function runMigrations(connectionString: string): Promise<void> {
       if (!(await boss.getQueue(q.name))) await boss.createQueue(q.name, q.options);
       else await boss.updateQueue(q.name, q.options);
     }
+    // Fila interna do timekeeper (Pacote B): nasce aqui, pelo migrador,
+    // porque criar partição exige ser dono da tabela-mãe `job` — o worker,
+    // com grants mínimos, não consegue criá-la no start e os tiques do
+    // schedule nunca sairiam. Nome interno do pg-boss 12.
+    if (!(await boss.getQueue('__pgboss__send-it'))) {
+      await boss.createQueue('__pgboss__send-it');
+    }
     // B1 (2.7c-3, §5.3 registro (a)): schedule do varredor, idempotente.
     // O cliente do migrate tem `schedule: false`, então o registro é SQL
     // puro e nenhum disparo ocorre no processo do migrate. A fila já existe
@@ -55,17 +62,73 @@ export async function runMigrations(connectionString: string): Promise<void> {
 
     const s = `"${PGBOSS_SCHEMA}"`;
     const { worker, app } = { worker: `"${ROLES.worker}"`, app: `"${ROLES.app}"` };
+    // Grants mínimos do pg-boss (auditoria Pacote B): antes, app tinha
+    // SELECT/INSERT em TODAS as tabelas e worker DML completo, com default
+    // privileges para tabelas futuras. Agora: revoga tudo e concede só o
+    // enumerado abaixo. Exceção: default privileges do worker nas tabelas do
+    // schema — partições de job e a fila interna do timekeeper nascem fora
+    // do migrate (no start do worker) e ele precisa de DML nelas; a web não
+    // tem default nenhum (fail-closed). CREATE no schema só do worker, para
+    // essas partições; sem CREATE no schema app.
+    // - app (web, só publica): SELECT em version/queue (start/send) e
+    //   SELECT/INSERT em job/partições (send + leitura por PK).
+    // - worker (consome/supervisiona/agenda): DML nas tabelas operacionais
+    //   que o pg-boss usa (o timekeeper cria a fila interna no start); sem DELETE em queue nem INSERT em version.
     await db.$client.query(`
+      revoke all on all tables in schema ${s} from ${worker}, ${app};
+      revoke all on all sequences in schema ${s} from ${worker}, ${app};
+      revoke all on all functions in schema ${s} from ${worker}, ${app};
+      alter default privileges in schema ${s}
+        grant select, insert, update, delete on tables to ${worker};
+      alter default privileges in schema ${s}
+        revoke select, insert on tables from ${app};
+      alter default privileges in schema ${s}
+        revoke usage, select on sequences from ${worker}, ${app};
+      alter default privileges in schema ${s}
+        revoke execute on functions from ${worker}, ${app};
       grant usage on schema ${s} to ${worker}, ${app};
+      grant create on schema ${s} to ${worker};
+      grant select on ${s}.version, ${s}.queue to ${app}, ${worker};
+      grant select, insert on ${s}.job to ${app};
+      grant select, insert, update, delete on ${s}.job to ${worker};
+      grant select, insert, update, delete on
+        ${s}.schedule, ${s}.instance, ${s}.warning, ${s}.subscription,
+        ${s}.job_dependency, ${s}.queue_stats, ${s}.bam
+        to ${worker};
+      grant insert, update on ${s}.queue to ${worker};
+      grant usage, select on all sequences in schema ${s} to ${worker};
       grant select, insert, update, delete on all tables in schema ${s} to ${worker};
-      grant select, insert on all tables in schema ${s} to ${app};
-      grant usage, select on all sequences in schema ${s} to ${worker}, ${app};
-      grant execute on all functions in schema ${s} to ${worker}, ${app};
-      alter default privileges in schema ${s} grant select, insert, update, delete on tables to ${worker};
-      alter default privileges in schema ${s} grant select, insert on tables to ${app};
-      alter default privileges in schema ${s} grant usage, select on sequences to ${worker}, ${app};
-      alter default privileges in schema ${s} grant execute on functions to ${worker}, ${app};
+      revoke insert, update, delete on ${s}.version from ${worker};
+      revoke delete on ${s}.queue from ${worker};
     `);
+    // Partições de job existentes (uma por fila) + funções auxiliares do
+    // pg-boss (job_now etc.), enumeradas do catálogo neste migrate.
+    const partitions = await db.$client.query<{ relname: string }>(
+      `select c.relname from pg_class c
+         join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = $1 and c.relkind = 'r' and starts_with(c.relname, 'job_')`,
+      [PGBOSS_SCHEMA],
+    );
+    for (const { relname } of partitions.rows) {
+      const t = `${s}."${relname.replaceAll('"', '""')}"`;
+      await db.$client.query(
+        relname.includes('__pgboss__')
+          ? `grant select, insert, update, delete on ${t} to ${worker};
+             revoke all on ${t} from ${app};`
+          : `grant select, insert on ${t} to ${app};
+             grant select, insert, update, delete on ${t} to ${worker};`,
+      );
+    }
+    const functions = await db.$client.query<{ proname: string; args: string }>(
+      `select p.proname, pg_get_function_identity_arguments(p.oid) as args
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = $1`,
+      [PGBOSS_SCHEMA],
+    );
+    for (const fn of functions.rows) {
+      const f = `${s}."${fn.proname.replaceAll('"', '""')}"(${fn.args})`;
+      await db.$client.query(`grant execute on function ${f} to ${worker}, ${app}`);
+    }
 
     // G-21/G-22 (migration 0024): grants do papel de monitor sobre o schema
     // do pg-boss — SELECT por coluna (Adendo de Precisão, ponto 1). Vivem

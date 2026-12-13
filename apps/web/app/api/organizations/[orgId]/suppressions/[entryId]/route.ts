@@ -32,12 +32,14 @@ export async function POST(
         { organizationId: orgId, userId: user.id },
         entryId,
         parsed.data.justification,
+        { reauthenticatedAt: user.authenticatedAt },
       );
       return json(result, 201);
     } catch (e) {
       if (e instanceof SuppressionError) {
         if (e.code === 'entry_not_found') throw new HttpError(404, 'entry_not_found');
         if (e.code === 'forbidden') throw new HttpError(403, 'forbidden');
+        if (e.code === 'reauth_required') throw new HttpError(403, 'reauth_required');
         throw new HttpError(400, e.code);
       }
       throw e;

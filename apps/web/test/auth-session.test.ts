@@ -54,6 +54,7 @@ describe('requireUser', () => {
       email: 'a@x.test',
       aal: 'aal1',
       emailConfirmed: null,
+      authenticatedAt: null,
     });
     expect(f.getUser).not.toHaveBeenCalled();
   });
@@ -92,7 +93,27 @@ describe('requireUser', () => {
       email: 'atual@x.test',
       aal: 'aal2',
       emailConfirmed: true,
+      authenticatedAt: null,
     });
+  });
+});
+
+describe('authenticatedAt (claim amr, Pacote B)', () => {
+  it('usa o método mais recente do amr; sem amr → null (falha fechado)', async () => {
+    const ts = Math.floor(Date.now() / 1000);
+    const f = fakeClient({
+      claims: {
+        sub: ID,
+        email: 'a@x.test',
+        amr: [
+          { method: 'password', timestamp: ts - 3600 },
+          { method: 'totp', timestamp: ts - 60 },
+        ],
+      },
+    });
+    expect((await requireUser(f.client)).authenticatedAt).toEqual(new Date((ts - 60) * 1000));
+    const g = fakeClient({ claims: { sub: ID, email: 'a@x.test', amr: 'lixo' } });
+    expect((await requireUser(g.client)).authenticatedAt).toBeNull();
   });
 });
 

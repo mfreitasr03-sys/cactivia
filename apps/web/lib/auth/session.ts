@@ -9,6 +9,11 @@ export interface SessionUser extends AuthenticatedUser {
   aal: 'aal1' | 'aal2' | null;
   /** Só conhecido quando revalidado com getUser(). */
   emailConfirmed: boolean | null;
+  /**
+   * Instante da autenticação mais recente (claim `amr` do JWT verificado).
+   * Null quando o provedor não informa — operações sensíveis falham fechado.
+   */
+  authenticatedAt: Date | null;
 }
 
 export interface RequireUserOptions {
@@ -48,5 +53,29 @@ export async function requireUser(
   if (opts.requireConfirmedEmail && !emailConfirmed) throw new AuthError('email_not_confirmed');
 
   const aal = claims.aal === 'aal2' ? 'aal2' : claims.aal === 'aal1' ? 'aal1' : null;
-  return { id: claims.sub, email: email.toLowerCase(), aal, emailConfirmed };
+  return {
+    id: claims.sub,
+    email: email.toLowerCase(),
+    aal,
+    emailConfirmed,
+    authenticatedAt: authenticatedAtFromClaims(claims),
+  };
+}
+
+/**
+ * `amr` (Authentication Methods References): lista de métodos com o instante
+ * de cada um (segundos desde epoch). O mais recente é a última autenticação
+ * de verdade — diferente de `iat`, que renova a cada refresh do token.
+ */
+export function authenticatedAtFromClaims(claims: Record<string, unknown>): Date | null {
+  const amr = claims['amr'];
+  if (!Array.isArray(amr)) return null;
+  let latest: number | null = null;
+  for (const entry of amr) {
+    const ts = (entry as { timestamp?: unknown } | null)?.timestamp;
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+      latest = latest === null ? ts : Math.max(latest, ts);
+    }
+  }
+  return latest === null ? null : new Date(latest * 1000);
 }

@@ -238,6 +238,7 @@ async function insertIntent(
       values (${ctx.organizationId}, ${jobId}, ${contactId}, ${`req-${randomUUID()}`},
               ${opts.source ?? 'erasure'}, 1, 1, ${opts.inconclusive ?? false})
       returning id`) as Promise<{ rows: { id: string }[] }>,
+    { userId: ctx.userId },
   )) as { rows: { id: string }[] };
   return r.rows[0]!.id;
 }
