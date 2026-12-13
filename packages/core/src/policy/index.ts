@@ -62,6 +62,7 @@ export {
   ErasureSigningError,
   ErasureTimeoutError,
   eraseContact,
+  hasErasureRecord,
   type ErasureCounts,
   type ErasureOutcome,
   type ErasureReasonCode,
@@ -83,6 +84,13 @@ export {
   type ProcessErasureRequestOutcome,
   type ProcessErasureRequestResult,
 } from './erasure-async';
+export {
+  assertRetentionConfig,
+  hasAnyRetention,
+  runRetentionSweep,
+  type RetentionConfig,
+  type RetentionSweepResult,
+} from './retention';
 export {
   buildErasureCanonical,
   loadErasureSigner,

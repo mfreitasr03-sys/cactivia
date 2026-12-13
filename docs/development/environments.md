@@ -54,6 +54,7 @@ pnpm test && pnpm test:integration
 | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` | Do `pnpm exec supabase status`. Só no servidor; nunca a chave de serviço |
 | `ORG_CREATION_ALLOWED_EMAILS` | E-mails separados por vírgula; vazio = ninguém cria organização |
 | `AUTH_REQUIRE_MFA_FOR_ADMINS` | `true`/`false`, sem padrão. `false` até existir fluxo de MFA |
+| `AUTH_EMAIL_CONFIRMATION_REQUIRED` | Declaração de que o provedor exige confirmação de e-mail (autoconfirm desligado). Produção recusa o boot sem `true` explícito; staging de demo pode declarar `false` (2.7c-4) |
 
 E-mails do Supabase local (confirmação e magic link) aparecem em http://127.0.0.1:54324.
 

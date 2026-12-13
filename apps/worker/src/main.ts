@@ -13,6 +13,13 @@ if (!keyring) throw new Error('keyring de supressão ausente (SUPPRESSION_HMAC_K
 const worker = createWorker({
   connectionString: env.DATABASE_URL_WORKER,
   suppressionKeyring: keyring,
+  // Retenção (2.7c-4): só os prazos explicitamente definidos executam;
+  // sem nenhuma RETENTION_*_DAYS o varredor fica desligado (PD-13).
+  retention: {
+    erasureRequestsDays: env.RETENTION_ERASURE_REQUESTS_DAYS,
+    rawDays: env.RETENTION_RAW_DAYS,
+    inboundDays: env.RETENTION_INBOUND_DAYS,
+  },
 });
 
 let health: HealthServer | undefined;
