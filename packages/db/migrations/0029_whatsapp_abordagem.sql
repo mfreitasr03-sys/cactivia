@@ -64,9 +64,9 @@ CREATE INDEX "whatsapp_approaches_org_status_idx" ON "app"."whatsapp_approaches"
 CREATE INDEX "whatsapp_messages_approach_idx" ON "app"."whatsapp_messages" USING btree ("organization_id","approach_id","created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "whatsapp_messages_provider_id" ON "app"."whatsapp_messages" USING btree ("organization_id","provider","provider_message_id") WHERE "app"."whatsapp_messages"."provider_message_id" is not null;--> statement-breakpoint
 -- Fase WhatsApp — parte manual (RLS, policies, grants), padrão 0028.
--- Somente retorna_app acessa (tela + rotas + webhook autenticado por
--- segredo de ambiente rodam no processo web). Worker/monitor sem acesso:
--- nenhuma fila nova nesta fase. Sem DELETE: conversa e mensagens são
+-- retorna_app acessa pela tela/rotas; retorna_worker grava a resposta do
+-- lead (webhook só enfileira; auditoria system e supressão de opt-out são
+-- do papel worker). Monitor sem acesso. Sem DELETE: conversa e mensagens são
 -- registro da abordagem (exclusão do titular apaga por cascata do contato).
 ALTER TABLE app.whatsapp_approaches ENABLE ROW LEVEL SECURITY;
 --> statement-breakpoint
@@ -100,6 +100,6 @@ REVOKE ALL ON app.whatsapp_approaches FROM retorna_app, retorna_worker, retorna_
 --> statement-breakpoint
 REVOKE ALL ON app.whatsapp_messages FROM retorna_app, retorna_worker, retorna_monitor;
 --> statement-breakpoint
-GRANT SELECT, INSERT, UPDATE ON app.whatsapp_approaches TO retorna_app;
+GRANT SELECT, INSERT, UPDATE ON app.whatsapp_approaches TO retorna_app, retorna_worker;
 --> statement-breakpoint
-GRANT SELECT, INSERT, UPDATE ON app.whatsapp_messages TO retorna_app;
+GRANT SELECT, INSERT, UPDATE ON app.whatsapp_messages TO retorna_app, retorna_worker;

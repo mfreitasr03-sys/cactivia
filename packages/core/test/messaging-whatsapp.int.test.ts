@@ -25,6 +25,9 @@ import { urls } from './env';
  */
 
 const webDb = createDatabase(urls.app, 'test-core-whatsapp-web');
+// Inbound roda no worker (contexto de sistema): auditoria system e
+// supressão de opt-out são do papel retorna_worker.
+const workerDb = createDatabase(urls.worker, 'test-core-whatsapp-worker');
 const migrator = new pg.Pool({ connectionString: urls.migrator });
 const ring = parseSuppressionKeyring(`v1:${Buffer.alloc(32, 43).toString('base64')}`, 'v1');
 const P = 'commercial_reactivation';
@@ -97,7 +100,7 @@ async function makeList(ctx: { organizationId: string; userId: string }) {
 }
 
 afterAll(async () => {
-  await Promise.allSettled([webDb.$client.end(), migrator.end()]);
+  await Promise.allSettled([webDb.$client.end(), workerDb.$client.end(), migrator.end()]);
 });
 
 describe('abordagem WhatsApp', () => {
@@ -180,7 +183,7 @@ describe('abordagem WhatsApp', () => {
     expect(fake.sent).toHaveLength(1);
 
     // Resposta com interesse: sinal, portão de qualificação, handoff.
-    const inbound = await recordInboundWhatsAppMessage(webDb, ctx.organizationId, ring, {
+    const inbound = await recordInboundWhatsAppMessage(workerDb, ctx.organizationId, ring, {
       phone: '5511999991001',
       body: 'Sim, tenho interesse! Pode mandar detalhes?',
       provider: 'fake',
@@ -241,7 +244,7 @@ describe('abordagem WhatsApp', () => {
     );
     expect(sent.outcome).toBe('sent');
 
-    const inbound = await recordInboundWhatsAppMessage(webDb, ctx.organizationId, ring, {
+    const inbound = await recordInboundWhatsAppMessage(workerDb, ctx.organizationId, ring, {
       phone: '5511999991002',
       body: 'PARAR',
       provider: 'fake',

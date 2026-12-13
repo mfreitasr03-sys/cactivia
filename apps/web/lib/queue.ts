@@ -28,7 +28,7 @@ function startBoss(): Promise<PgBoss> {
   return boss.start().then(() => boss);
 }
 
-export function getImportPublisher(): ImportPublisher {
+function getBoss(): Promise<PgBoss> {
   if (!globalForQueue.retornaBoss) {
     const pending = startBoss();
     globalForQueue.retornaBoss = pending;
@@ -41,7 +41,11 @@ export function getImportPublisher(): ImportPublisher {
       if (globalForQueue.retornaBoss === pending) globalForQueue.retornaBoss = undefined;
     });
   }
-  const bossPromise = globalForQueue.retornaBoss;
+  return globalForQueue.retornaBoss;
+}
+
+export function getImportPublisher(): ImportPublisher {
+  const bossPromise = getBoss();
   return {
     async send(queueName, data, options) {
       const boss = await bossPromise;
@@ -72,3 +76,23 @@ export async function stopImportPublisher(): Promise<void> {
 }
 
 export { QUEUES };
+
+/**
+ * Publicador da resposta do lead (fase WhatsApp): o webhook autenticado só
+ * enfileira; o worker grava conversa, sinal e opt-out em contexto de
+ * sistema. `singletonKey` por id do provedor evita duplicar a fila em
+ * reentrega do webhook (a gravação também é idempotente no núcleo).
+ */
+export function publishWhatsAppInbound(payload: {
+  organizationId: string;
+  phone: string;
+  body: string;
+  provider: string;
+  providerMessageId: string;
+}): Promise<string | null> {
+  return getBoss().then((boss) =>
+    boss.send(QUEUES.whatsappInbound.name, payload, {
+      singletonKey: `${payload.organizationId}:${payload.provider}:${payload.providerMessageId}`,
+    }),
+  );
+}

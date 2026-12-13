@@ -1,17 +1,17 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
-import { recordInboundWhatsAppMessage } from '@retorna/core/messaging';
-import { getDb } from '../../../../../lib/db';
 import { getEnv } from '../../../../../lib/env';
 import { readJson } from '../../../../../lib/http';
-import { getSuppressionKeyring } from '../../../../../lib/suppression';
+import { publishWhatsAppInbound } from '../../../../../lib/queue';
 
 /**
  * Webhook de recebimento Z-API. Sem segredo + organização configurados no
  * ambiente, responde 404 (fail-closed): nenhuma resposta de lead entra sem
  * autenticação do canal. O segredo vai no header x-webhook-secret,
  * configurado no provedor junto da URL; comparação em tempo constante.
- * Mensagens próprias (fromMe) e de grupo são ignoradas.
+ * Mensagens próprias (fromMe) e de grupo são ignoradas. A rota só
+ * enfileira: quem grava conversa, sinal e opt-out é o worker, em
+ * contexto de sistema (auditoria system e supressão são do papel worker).
  */
 export async function POST(request: NextRequest) {
   const env = getEnv();
@@ -45,13 +45,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ outcome: 'ignored' });
   }
   try {
-    const result = await recordInboundWhatsAppMessage(
-      getDb(),
+    await publishWhatsAppInbound({
       organizationId,
-      getSuppressionKeyring(),
-      { phone, body: text, provider: 'zapi', providerMessageId },
-    );
-    return NextResponse.json(result);
+      phone,
+      body: text,
+      provider: 'zapi',
+      providerMessageId,
+    });
+    return NextResponse.json({ outcome: 'queued' });
   } catch (e) {
     console.error('Erro no webhook WhatsApp:', (e as Error)?.name ?? 'desconhecido');
     return NextResponse.json({ error: 'internal_error' }, { status: 500 });
