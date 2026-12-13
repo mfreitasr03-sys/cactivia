@@ -25,10 +25,14 @@ describe('runRetentionSweep', () => {
     expect(hasAnyRetention({ rawDays: 30 })).toBe(true);
   });
 
-  it('prazo inválido falha fechado antes de tocar no banco', async () => {
-    for (const bad of [0, -1, 1.5, Number.NaN]) {
+  it('prazo inválido ou abaixo do piso falha fechado antes de tocar no banco', async () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, 29]) {
       await expect(runRetentionSweep(explodingDb, { rawDays: bad })).rejects.toThrow(/retention/);
     }
+    await expect(runRetentionSweep(explodingDb, { erasureRequestsDays: 364 })).rejects.toThrow(
+      /365/,
+    );
+    await expect(runRetentionSweep(explodingDb, { inboundDays: 6 })).rejects.toThrow(/retention/);
   });
 
   it('executa somente os expurgos configurados', async () => {

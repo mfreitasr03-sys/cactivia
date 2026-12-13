@@ -113,36 +113,42 @@ DROP POLICY timeline_events_migrator_scrub ON app.timeline_events;
 DROP POLICY import_declarations_migrator_scrub ON app.import_declarations;
 --> statement-breakpoint
 -- Policies estreitas do dono para as funções de retenção (padrão 0029):
--- o migrador só enxerga/altera o que a função pode expurgar — limpar
--- `raw` (nunca gravar outro valor) e apagar inbound antigo.
+-- o migrador só enxerga/altera o que a função pode expurgar, e só além
+-- do piso de idade de cada expurgo (raw 30d, inbound 7d, solicitações
+-- de exclusão terminais 365d) sob o GUC sentinela da função — linha
+-- recente não é visível nem alterável por este caminho.
 CREATE POLICY contacts_retention_select ON app.contacts FOR SELECT
   TO retorna_migrator
-  USING (current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
+  USING (created_at < now() - interval '30 days'
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 CREATE POLICY timeline_events_retention_select ON app.timeline_events FOR SELECT
   TO retorna_migrator
-  USING (current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
+  USING (created_at < now() - interval '30 days'
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 CREATE POLICY whatsapp_inbound_retention_select ON app.whatsapp_inbound_events FOR SELECT
   TO retorna_migrator
-  USING (created_at < now() - interval '1 day'
+  USING (created_at < now() - interval '7 days'
     AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 CREATE POLICY contacts_retention_update ON app.contacts FOR UPDATE
   TO retorna_migrator
   USING (raw <> '{}'::jsonb
+    AND created_at < now() - interval '30 days'
     AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000')
   WITH CHECK (raw = '{}'::jsonb);
 --> statement-breakpoint
 CREATE POLICY timeline_events_retention_update ON app.timeline_events FOR UPDATE
   TO retorna_migrator
   USING (raw <> '{}'::jsonb
+    AND created_at < now() - interval '30 days'
     AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000')
   WITH CHECK (raw = '{}'::jsonb);
 --> statement-breakpoint
 CREATE POLICY whatsapp_inbound_retention_delete ON app.whatsapp_inbound_events FOR DELETE
   TO retorna_migrator
-  USING (created_at < now() - interval '1 day'
+  USING (created_at < now() - interval '7 days'
     AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 -- Expurgo do `raw` canônico além do prazo explícito: o registro
@@ -158,8 +164,8 @@ DECLARE
   v_timeline int := 0;
   v_prev text := current_setting('app.organization_id', true);
 BEGIN
-  IF p_retention_days IS NULL OR p_retention_days < 1 THEN
-    RAISE EXCEPTION 'purge_expired_raw: prazo explicito obrigatorio (PD-13)'
+  IF p_retention_days IS NULL OR p_retention_days < 30 THEN
+    RAISE EXCEPTION 'purge_expired_raw: prazo minimo de 30 dias (piso de seguranca; PD-13 pode ser maior)'
       USING ERRCODE = '22023';
   END IF;
   PERFORM set_config('app.organization_id', '00000000-0000-0000-0000-000000000000', true);
@@ -197,8 +203,8 @@ DECLARE
   v_deleted int := 0;
   v_prev text := current_setting('app.organization_id', true);
 BEGIN
-  IF p_retention_days IS NULL OR p_retention_days < 1 THEN
-    RAISE EXCEPTION 'purge_expired_inbound: prazo explicito obrigatorio (PD-13)'
+  IF p_retention_days IS NULL OR p_retention_days < 7 THEN
+    RAISE EXCEPTION 'purge_expired_inbound: prazo minimo de 7 dias (piso de seguranca; PD-13 pode ser maior)'
       USING ERRCODE = '22023';
   END IF;
   PERFORM set_config('app.organization_id', '00000000-0000-0000-0000-000000000000', true);
@@ -213,3 +219,69 @@ $$;
 REVOKE ALL ON FUNCTION app.purge_expired_inbound(int) FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION app.purge_expired_inbound(int) TO retorna_worker;
+--> statement-breakpoint
+-- Solicitações de exclusão (0029): policies de retenção estreitadas por
+-- idade e sentinela, e piso de 365 dias na função — histórico de prova
+-- da exclusão não some com prazo curto por engano. O scrub não toca
+-- `updated_at`: a idade da linha fica estável entre scrub e delete na
+-- mesma chamada (a policy enxerga a linha limpa).
+DROP POLICY IF EXISTS erasure_requests_retention_select ON app.erasure_requests;
+--> statement-breakpoint
+CREATE POLICY erasure_requests_retention_select ON app.erasure_requests FOR SELECT
+  TO retorna_migrator
+  USING (status IN ('completed', 'failed')
+    AND coalesce(completed_at, updated_at) < now() - interval '365 days'
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
+--> statement-breakpoint
+DROP POLICY IF EXISTS erasure_requests_retention_update ON app.erasure_requests;
+--> statement-breakpoint
+CREATE POLICY erasure_requests_retention_update ON app.erasure_requests FOR UPDATE
+  TO retorna_migrator
+  USING (status IN ('completed', 'failed')
+    AND coalesce(completed_at, updated_at) < now() - interval '365 days'
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000')
+  WITH CHECK (status IN ('completed', 'failed'));
+--> statement-breakpoint
+DROP POLICY IF EXISTS erasure_requests_retention_delete ON app.erasure_requests;
+--> statement-breakpoint
+CREATE POLICY erasure_requests_retention_delete ON app.erasure_requests FOR DELETE
+  TO retorna_migrator
+  USING (status IN ('completed', 'failed')
+    AND coalesce(completed_at, updated_at) < now() - interval '365 days'
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION app.purge_erasure_requests(p_retention_days int)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = app, pg_catalog
+AS $$
+DECLARE
+  v_scrubbed int := 0;
+  v_deleted int := 0;
+  v_prev text := current_setting('app.organization_id', true);
+BEGIN
+  IF p_retention_days IS NULL OR p_retention_days < 365 THEN
+    RAISE EXCEPTION 'purge_erasure_requests: prazo minimo de 365 dias (piso de seguranca; PD-13 pode ser maior)'
+      USING ERRCODE = '22023';
+  END IF;
+  PERFORM set_config('app.organization_id', '00000000-0000-0000-0000-000000000000', true);
+  UPDATE app.erasure_requests
+     SET identities = '{}'::jsonb, purge_jobs = '[]'::jsonb, request_ref = NULL
+   WHERE status IN ('completed', 'failed')
+     AND coalesce(completed_at, updated_at) < now() - make_interval(days => p_retention_days)
+     AND (identities <> '{}'::jsonb OR purge_jobs <> '[]'::jsonb OR request_ref IS NOT NULL);
+  GET DIAGNOSTICS v_scrubbed = ROW_COUNT;
+  DELETE FROM app.erasure_requests
+   WHERE status IN ('completed', 'failed')
+     AND coalesce(completed_at, updated_at) < now() - make_interval(days => p_retention_days);
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  PERFORM set_config('app.organization_id', coalesce(v_prev, ''), true);
+  RETURN jsonb_build_object('scrubbed', v_scrubbed, 'deleted', v_deleted,
+                            'retentionDays', p_retention_days);
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION app.purge_erasure_requests(int) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION app.purge_erasure_requests(int) TO retorna_worker;

@@ -265,14 +265,36 @@ describe('retenção parametrizada no worker (2.7c-4, PD-13)', () => {
     expect(env.RETENTION_RAW_DAYS).toBeUndefined();
     expect(env.RETENTION_INBOUND_DAYS).toBeUndefined();
   });
-  it('prazo explícito válido é aceito; inválido recusa o boot', () => {
+  it('env vazia desliga o expurgo (como ausente)', () => {
+    const env = loadEnv(workerEnvSchema, {
+      ...worker,
+      RETENTION_ERASURE_REQUESTS_DAYS: '',
+      RETENTION_RAW_DAYS: '  ',
+      RETENTION_INBOUND_DAYS: '',
+    });
+    expect(env.RETENTION_ERASURE_REQUESTS_DAYS).toBeUndefined();
+    expect(env.RETENTION_RAW_DAYS).toBeUndefined();
+    expect(env.RETENTION_INBOUND_DAYS).toBeUndefined();
+  });
+  it('prazo explícito válido é aceito; inválido ou abaixo do piso recusa o boot', () => {
     expect(
       loadEnv(workerEnvSchema, { ...worker, RETENTION_RAW_DAYS: '90' }).RETENTION_RAW_DAYS,
     ).toBe(90);
-    for (const bad of ['0', '-1', '1.5', 'abc', '']) {
+    for (const bad of ['0', '-1', '1.5', 'abc', '29']) {
       expect(() => loadEnv(workerEnvSchema, { ...worker, RETENTION_RAW_DAYS: bad })).toThrow(
         EnvValidationError,
       );
     }
+    // Pisos de segurança por expurgo.
+    expect(() =>
+      loadEnv(workerEnvSchema, { ...worker, RETENTION_ERASURE_REQUESTS_DAYS: '364' }),
+    ).toThrow(EnvValidationError);
+    expect(() => loadEnv(workerEnvSchema, { ...worker, RETENTION_INBOUND_DAYS: '6' })).toThrow(
+      EnvValidationError,
+    );
+    expect(
+      loadEnv(workerEnvSchema, { ...worker, RETENTION_ERASURE_REQUESTS_DAYS: '365' })
+        .RETENTION_ERASURE_REQUESTS_DAYS,
+    ).toBe(365);
   });
 });

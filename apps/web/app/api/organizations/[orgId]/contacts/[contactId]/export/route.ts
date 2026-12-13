@@ -31,6 +31,36 @@ export async function GET(
       {
         exportedAt: new Date().toISOString(),
         organizationId: orgId,
+        // Cortes declarados no próprio payload: esta exportação é parcial
+        // por desenho (PD-10 + limites de leitura) e não deve ser lida
+        // como cópia integral de tudo que o sistema guarda do contato.
+        scope: {
+          channelsMasked: true,
+          permissions: 'current_only_superseded_excluded',
+          deals: {
+            returned: detail.deals.items.length,
+            total: detail.deals.total,
+            limit: 20,
+            truncated: detail.deals.items.length < detail.deals.total,
+          },
+          timeline: {
+            returned: detail.timeline.recent.length,
+            total: detail.timeline.total,
+            limit: 10,
+            truncated: detail.timeline.recent.length < detail.timeline.total,
+            fields: ['type', 'direction', 'occurredAt'],
+          },
+          omitted: [
+            'raw_import_values',
+            'restricted_or_sensitive_values',
+            'import_staging_rows',
+            'superseded_permissions',
+            'whatsapp_approaches_and_message_bodies',
+            'recovery_candidates_and_snapshots',
+            'audit_log',
+            'suppression_entries',
+          ],
+        },
         contact: {
           ...detail,
           channels: detail.channels.map((ch) => ({

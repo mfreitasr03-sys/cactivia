@@ -181,6 +181,18 @@ describe('porta do titular (2.7c-4)', () => {
     expect(serialized).not.toContain('5511987654321');
     expect(serialized).toContain('p•••@empresa.com');
     expect(serialized).not.toContain('"raw"');
+    // Cortes declarados no próprio payload.
+    expect(own.body.scope.channelsMasked).toBe(true);
+    expect(own.body.scope.permissions).toBe('current_only_superseded_excluded');
+    expect(own.body.scope.deals).toMatchObject({
+      returned: 0,
+      total: 0,
+      limit: 20,
+      truncated: false,
+    });
+    expect(own.body.scope.timeline).toMatchObject({ limit: 10, truncated: false });
+    expect(own.body.scope.omitted).toContain('raw_import_values');
+    expect(own.body.scope.omitted).toContain('whatsapp_approaches_and_message_bodies');
 
     const cross = await call(GET(req('GET', '/x', b.owner), params({ orgId: b.org, contactId })));
     expect(cross.status).toBe(404);

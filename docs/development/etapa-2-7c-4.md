@@ -16,7 +16,14 @@ hospedada é afirmada sem verificação.
   pendente — corte declarado). A exportação grava auditoria
   `contact.exported` na mesma transação, só com contagens (sem PII).
   Contato de outra organização ou UUID inválido: 404, sem vazar
-  existência.
+  existência. **A exportação é parcial por desenho e declara os cortes
+  no próprio payload** (`scope`): canais mascarados, permissões só as
+  vigentes (substituídas fora), negócios até 20 e linha do tempo até
+  10 eventos recentes (só tipo/direção/data), com `returned`/`total`/
+  `truncated`; fora do payload ficam valores brutos de importação,
+  valores restritos/sensíveis, staging, corpos de mensagens WhatsApp e
+  abordagens, candidatos/snapshots de recuperação, log de auditoria e
+  entradas de supressão. Não é cópia integral do que o sistema guarda.
 - `POST /api/organizations/:orgId/contacts/:contactId/erasure` —
   solicita a exclusão reusando `eraseContact` (supressões
   anti-ressurreição, auditoria, expurgo de arquivos e executor
@@ -46,8 +53,14 @@ separada, com expurgo próprio.
 ## 3. Retenção executável parametrizada (PD-13)
 
 O varredor roda no tique existente do executor assíncrono do worker e
-só executa os prazos **explicitamente definidos por env**; sem env,
-nada executa (fail-closed). Valor inválido recusa o boot do worker.
+só executa os prazos **explicitamente definidos por env**; sem env ou
+com env vazia, nada executa (fail-closed). Valor inválido recusa o boot
+do worker. Pisos de segurança contra prazo curto demais por engano
+(validados na env, no núcleo e no banco; não são o prazo jurídico
+PD-13, que pode ser maior): solicitações de exclusão ≥ 365 dias,
+`raw` ≥ 30 dias, inbound ≥ 7 dias. As policies do migrador das funções
+de retenção enxergam só linhas além do piso de idade correspondente
+(e, nas de exclusão, só terminais sob o GUC sentinela da função).
 
 | Env (worker) | Expurgo |
 |---|---|
@@ -55,7 +68,7 @@ nada executa (fail-closed). Valor inválido recusa o boot do worker.
 | `RETENTION_RAW_DAYS` | `app.purge_expired_raw(days)` (0032): limpa `contacts.raw`/`timeline_events.raw` antigos (canônico permanece) |
 | `RETENTION_INBOUND_DAYS` | `app.purge_expired_inbound(days)` (0032): apaga eventos inbound do WhatsApp não processados além do prazo |
 
-As funções validam prazo ≥ 1 no banco e só o papel worker executa.
+As funções validam o piso no banco e só o papel worker executa.
 **Cortes:** partes/staging de importação seguem no expurgo próprio
 parametrizado (`purge:imports --days`); corpo de `whatsapp_messages`
 (evidência da cadência) não é apagado aqui. Definir os prazos é decisão

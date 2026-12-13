@@ -10,7 +10,10 @@ import type { Database } from '@retorna/db';
  * prazo é decisão jurídica/operacional registrada fora do código.
  *
  * Mecanismos reusados/criados na migration 0032, todos com prazo explícito
- * validado no banco (>= 1 dia) e executáveis só pelo papel worker:
+ * validado no banco e executáveis só pelo papel worker. Pisos de segurança
+ * contra prazo curto demais por engano (não são o prazo jurídico PD-13,
+ * que pode ser maior): solicitações de exclusão >= 365 dias (histórico de
+ * prova), raw >= 30 dias, inbound >= 7 dias:
  * - `app.purge_erasure_requests(days)` (0029): solicitações de exclusão
  *   terminais além do prazo;
  * - `app.purge_expired_raw(days)` (0032): limpa `contacts.raw` e
@@ -37,10 +40,17 @@ export interface RetentionSweepResult {
   inbound: { deleted: number } | null;
 }
 
-function assertDays(name: string, days: number | undefined): void {
+export const RETENTION_MIN_DAYS = {
+  erasureRequestsDays: 365,
+  rawDays: 30,
+  inboundDays: 7,
+} as const;
+
+function assertDays(name: keyof typeof RETENTION_MIN_DAYS, days: number | undefined): void {
   if (days === undefined) return;
-  if (!Number.isInteger(days) || days < 1 || days > 36_500) {
-    throw new Error(`retention: ${name} deve ser inteiro entre 1 e 36500 dias`);
+  const min = RETENTION_MIN_DAYS[name];
+  if (!Number.isInteger(days) || days < min || days > 36_500) {
+    throw new Error(`retention: ${name} deve ser inteiro entre ${min} e 36500 dias`);
   }
 }
 

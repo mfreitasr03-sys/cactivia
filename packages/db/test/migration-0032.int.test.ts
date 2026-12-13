@@ -63,7 +63,7 @@ describe('migration 0032 — retenção parametrizada e auditoria da exportaçã
     await expect(app.query(`select app.purge_expired_raw(365)`)).rejects.toMatchObject({
       code: '42501',
     });
-    await expect(worker.query(`select app.purge_expired_raw(0)`)).rejects.toMatchObject({
+    await expect(worker.query(`select app.purge_expired_raw(29)`)).rejects.toMatchObject({
       code: '22023',
     });
     const { rows } = await worker.query<{
@@ -89,6 +89,12 @@ describe('migration 0032 — retenção parametrizada e auditoria da exportaçã
       code: '42501',
     });
     await expect(worker.query(`select app.purge_expired_inbound(null)`)).rejects.toMatchObject({
+      code: '22023',
+    });
+    await expect(worker.query(`select app.purge_expired_inbound(6)`)).rejects.toMatchObject({
+      code: '22023',
+    });
+    await expect(worker.query(`select app.purge_erasure_requests(364)`)).rejects.toMatchObject({
       code: '22023',
     });
     const { rows } = await worker.query<{ r: { deleted: number } }>(

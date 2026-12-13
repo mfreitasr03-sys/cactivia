@@ -44,6 +44,13 @@ const emailList = z.string().transform((v, ctx) => {
   return items;
 });
 
+/** Prazo de retenção em dias: vazio = desligado; piso de segurança por expurgo. */
+const retentionDays = (min: number) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.coerce.number().int().min(min).max(36_500).optional(),
+  );
+
 /** Booleano explícito: só "true" ou "false" (sem padrão). */
 const explicitBoolean = z.enum(['true', 'false']).transform((v) => v === 'true');
 
@@ -269,13 +276,15 @@ export const workerEnvSchema = base
     PORT: z.coerce.number().int().min(1).max(65535).optional(),
     /**
      * Retenção parametrizada (2.7c-4, PD-13 aberto): cada prazo, em dias,
-     * só executa quando definido explicitamente aqui. Ausente = expurgo
-     * desligado (fail-closed); valor inválido recusa o boot. Nenhum prazo
-     * jurídico embutido no código.
+     * só executa quando definido explicitamente aqui. Ausente ou vazio =
+     * expurgo desligado (fail-closed); valor inválido recusa o boot.
+     * Os pisos abaixo são trava de segurança contra prazo curto demais
+     * por engano (ex.: apagar histórico de exclusões com 1 dia), NÃO o
+     * prazo jurídico — PD-13 pode definir prazo maior, nunca menor.
      */
-    RETENTION_ERASURE_REQUESTS_DAYS: z.coerce.number().int().min(1).max(36_500).optional(),
-    RETENTION_RAW_DAYS: z.coerce.number().int().min(1).max(36_500).optional(),
-    RETENTION_INBOUND_DAYS: z.coerce.number().int().min(1).max(36_500).optional(),
+    RETENTION_ERASURE_REQUESTS_DAYS: retentionDays(365),
+    RETENTION_RAW_DAYS: retentionDays(30),
+    RETENTION_INBOUND_DAYS: retentionDays(7),
   })
   .superRefine((env, ctx) => {
     checkHostedRuntime(env, ctx);
