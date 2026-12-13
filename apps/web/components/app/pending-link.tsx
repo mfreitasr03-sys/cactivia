@@ -4,14 +4,25 @@ import Link, { useLinkStatus } from 'next/link';
 import type { ReactNode } from 'react';
 
 /**
- * Link de navegação interna do produto: navegação SPA com prefetch e
- * feedback imediato de clique (indicador + texto "Carregando…" para
- * leitor de tela e para quem usa movimento reduzido, em que o giro é
- * lento). Toda navegação interna usa este componente — `<a href>`
- * recarrega a página inteira (HTML + JS + tema + sessão) a cada toque,
- * e `Link` comum não sinaliza o clique em tela lenta, virando toque
- * repetido. O prefetch pode ser desligado onde a rota é cara e o
- * destino improvável.
+ * Link de navegação interna do produto: navegação SPA com feedback
+ * imediato de clique (indicador + texto "Carregando…" para leitor de
+ * tela e para quem usa movimento reduzido, em que o giro é lento).
+ * Toda navegação interna usa este componente — `<a href>` recarrega a
+ * página inteira (HTML + JS + tema + sessão) a cada toque, e `Link`
+ * comum não sinaliza o clique em tela lenta, virando toque repetido.
+ *
+ * Prefetch no padrão automático do Next (sem `prefetch`): em rota
+ * dinâmica ele baixa só o esqueleto de carregamento e o layout
+ * compartilhado, não o RSC completo. Forçar prefetch completo baixaria
+ * a página inteira de cada link visível — todas as rotas da casca,
+ * cada linha de lista e cada organização — gastando rede e servidor
+ * com destinos que talvez nunca sejam abertos. Só passar `prefetch`
+ * explicitamente onde houver motivo medido.
+ *
+ * Exceção deliberada: links de recuperação para `/` (erro de segmento,
+ * convite inválido, 404) usam `<a href="/">` com recarga total, para
+ * sair de qualquer estado quebrado do cliente em vez de navegar por
+ * cima dele.
  */
 function PendingIndicator() {
   const { pending } = useLinkStatus();
@@ -47,7 +58,7 @@ export function PendingLink({
   ariaLabel,
   ariaCurrent,
   title,
-  prefetch = true,
+  prefetch,
   children,
 }: {
   href: string;
@@ -55,7 +66,8 @@ export function PendingLink({
   ariaLabel?: string;
   ariaCurrent?: 'page';
   title?: string;
-  prefetch?: boolean;
+  /** Sem valor = padrão automático do Next (só esqueleto/layout). */
+  prefetch?: boolean | null;
   children: ReactNode;
 }) {
   return (

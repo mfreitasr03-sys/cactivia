@@ -14,9 +14,14 @@ própria sem conflito de arquivos.
   `<a href>` ou `Link` comum: cada toque recarregava HTML + JS + tema +
   sessão, sem sinal de clique — a ação mais frequente do app era a que
   mais parecia "sistema lento". Agora tudo usa `PendingLink`
-  (navegação interna, prefetch, indicador + "Carregando…" textual).
-  Recargas totais intencionais por troca de sessão (login, logout,
-  aceitar convite, criar organização) foram mantidas e são as únicas.
+  (navegação interna, indicador + "Carregando…" textual) com prefetch
+  no padrão automático do Next: em rota dinâmica ele baixa só o
+  esqueleto de carregamento e o layout compartilhado, não o RSC
+  completo de cada rota/lista/organização visível. Recargas totais
+  intencionais foram mantidas: troca de sessão (login, logout, aceitar
+  convite, criar organização) e links de recuperação para `/` (erro de
+  segmento, convite inválido, 404), para sair de qualquer estado
+  quebrado do cliente em vez de navegar por cima dele.
 - **Carregamento dentro da casca e erro por segmento (M1).** O único
   `loading` era um texto solto e a navegação sumia na troca de tela.
   Esqueleto com a forma da casca (cabeçalho + navegação inferior) em

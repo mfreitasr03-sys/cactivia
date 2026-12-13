@@ -24,21 +24,46 @@ function tsxFiles(dir: string): string[] {
 const uiFiles = [...tsxFiles(join(webRoot, 'app')), ...tsxFiles(join(webRoot, 'components'))];
 
 describe('navegação interna: SPA com prefetch e feedback', () => {
+  // Recuperação para `/` é a única exceção ao SPA: recarga total para
+  // sair de estado quebrado do cliente (erro de segmento, convite
+  // inválido, 404). Qualquer outro <a href> interno é regressão.
+  const recoveryFiles = ['page-error.tsx', 'invite-flow.tsx', 'not-found.tsx'];
+
   it('nenhuma tela usa <a href> interno nem Link comum fora do PendingLink', () => {
     for (const file of uiFiles) {
       if (file.endsWith('pending-link.tsx')) continue;
       const source = readFileSync(file, 'utf8');
-      expect(source, file).not.toMatch(/<a\s+href=/);
+      const anchors = source.match(/<a\s[^>]*href="([^"]*)"/g) ?? [];
+      for (const anchor of anchors) {
+        const isRecovery = recoveryFiles.some((name) => file.endsWith(name));
+        expect(isRecovery && anchor.includes('href="/"'), `${file}: ${anchor}`).toBe(true);
+      }
       expect(source, file).not.toContain("from 'next/link'");
     }
   });
 
-  it('PendingLink: prefetch ligado e sinal textual de carregamento', () => {
+  it('links de recuperação para / recarregam a página inteira', () => {
+    for (const relative of [
+      'components/app/page-error.tsx',
+      'components/auth/invite-flow.tsx',
+      'app/not-found.tsx',
+    ]) {
+      const source = read(relative);
+      expect(source, relative).toMatch(/<a\s[^>]*href="\/"/);
+      expect(source, relative).not.toContain('<PendingLink href="/"');
+    }
+  });
+
+  it('PendingLink: prefetch automático (sem baixar RSC completo) e sinal textual', () => {
     const pending = read('components/app/pending-link.tsx');
-    expect(pending).toContain('prefetch = true');
+    expect(pending).not.toContain('prefetch = true');
     expect(pending).toContain('prefetch={prefetch}');
     expect(pending).toContain('Carregando…');
     expect(pending).toContain('indicador-carregando');
+    // Nenhum chamador força prefetch completo de rota/lista/organização.
+    for (const file of uiFiles) {
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(/prefetch=\{true\}|prefetch\s*=\s*true/);
+    }
   });
 
   it('casca (lateral, inferior, marca, trocar de organização) usa PendingLink', () => {
