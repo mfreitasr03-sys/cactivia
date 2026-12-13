@@ -24,7 +24,7 @@ CREATE POLICY file_purge_intents_insert ON app.file_purge_intents FOR INSERT
       current_user = 'retorna_migrator'
       OR EXISTS (
         SELECT 1 FROM app.memberships m
-         WHERE m.organization_id = organization_id
+         WHERE m.organization_id = file_purge_intents.organization_id
            AND m.user_id = nullif(current_setting('app.user_id', true), '')::uuid
            AND m.status = 'active'
            AND m.role IN ('owner', 'admin')
@@ -47,14 +47,15 @@ CREATE POLICY erasure_requests_insert ON app.erasure_requests FOR INSERT
         requested_by = nullif(current_setting('app.user_id', true), '')::uuid
         AND EXISTS (
           SELECT 1 FROM app.memberships m
-           WHERE m.organization_id = organization_id
-             AND m.user_id = requested_by
+           WHERE m.organization_id = erasure_requests.organization_id
+             AND m.user_id = erasure_requests.requested_by
              AND m.status = 'active'
              AND m.role IN ('owner', 'admin')
         )
         AND EXISTS (
           SELECT 1 FROM app.contacts c
-           WHERE c.id = contact_id AND c.organization_id = organization_id
+           WHERE c.id = erasure_requests.contact_id
+             AND c.organization_id = erasure_requests.organization_id
         )
       )
     )
