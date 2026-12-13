@@ -1,5 +1,5 @@
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { PendingLink } from '../../../../../components/app/pending-link';
 import { isUuid } from '../../../../../lib/http';
 import { getContactDetail } from '@retorna/core/records';
 import { evaluateContactEligibility } from '@retorna/core/policy';
@@ -114,9 +114,9 @@ export default async function ContatoDetailPage({
         <PageTitle title="Contato" />
         <Alert tone="erro">
           Contato não encontrado nesta organização.{' '}
-          <Link className="underline" href={backPath}>
+          <PendingLink className="underline" href={backPath}>
             Voltar para a lista
-          </Link>
+          </PendingLink>
         </Alert>
       </AppShell>
     );
@@ -166,12 +166,12 @@ export default async function ContatoDetailPage({
     <AppShell email={user.email} org={organization} active="contatos">
       <div className="mx-auto max-w-3xl">
         <p className="mb-4 text-sm">
-          <Link
-            className="inline-flex min-h-11 items-center font-semibold text-petroleo"
+          <PendingLink
+            className="inline-flex min-h-12 items-center font-semibold text-petroleo"
             href={backPath}
           >
             ← Voltar para os contatos
-          </Link>
+          </PendingLink>
         </p>
 
         <header className="flex items-center gap-4 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4">
@@ -375,8 +375,8 @@ export default async function ContatoDetailPage({
             <ul className="mt-3 grid gap-2">
               {detail.origins.map((o) => (
                 <li key={o.jobId}>
-                  <Link
-                    className="flex min-h-11 items-center justify-between gap-3 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4 text-sm hover:bg-petroleo-claro/50"
+                  <PendingLink
+                    className="flex min-h-12 items-center justify-between gap-3 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4 text-sm hover:bg-petroleo-claro/50"
                     href={`/o/${orgId}/importacoes/${o.jobId}`}
                   >
                     <span className="min-w-0">
@@ -392,7 +392,7 @@ export default async function ContatoDetailPage({
                     <span aria-hidden="true" className="shrink-0 text-tinta-suave">
                       ›
                     </span>
-                  </Link>
+                  </PendingLink>
                 </li>
               ))}
             </ul>

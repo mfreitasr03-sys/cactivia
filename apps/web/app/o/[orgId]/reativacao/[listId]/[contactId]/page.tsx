@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import { PendingLink } from '../../../../../../components/app/pending-link';
 import { notFound } from 'next/navigation';
 import { getRecoveryCandidate, RecoveryError } from '@retorna/core/recovery';
 import { AppShell, PageTitle } from '../../../../../../components/app/app-shell';
@@ -86,7 +86,7 @@ export default async function ReativacaoCandidatoPage({
               {(candidate.priorityFactors ?? []).map((factor) => (
                 <li
                   key={factor.code}
-                  className="flex min-h-11 items-center justify-between gap-3 rounded-[var(--radius-campo)] border border-linha bg-papel px-4 py-2"
+                  className="flex min-h-12 items-center justify-between gap-3 rounded-[var(--radius-campo)] border border-linha bg-papel px-4 py-2"
                 >
                   <span>
                     <span className="block font-semibold">
@@ -178,18 +178,18 @@ export default async function ReativacaoCandidatoPage({
           </>
         ) : null}
         <div className="flex flex-wrap gap-3">
-          <Link
+          <PendingLink
             href={`/o/${orgId}/contatos/${contactId}`}
-            className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold hover:border-petroleo"
+            className="inline-flex min-h-12 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold hover:border-petroleo"
           >
             Ver contato completo
-          </Link>
-          <Link
+          </PendingLink>
+          <PendingLink
             href={`/o/${orgId}/reativacao/${listId}`}
-            className="inline-flex min-h-11 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold hover:border-petroleo"
+            className="inline-flex min-h-12 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold hover:border-petroleo"
           >
             Voltar para a lista
-          </Link>
+          </PendingLink>
         </div>
       </div>
     </AppShell>

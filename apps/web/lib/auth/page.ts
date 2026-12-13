@@ -29,15 +29,20 @@ async function pageAuthClient() {
  * redireciona para /entrar com retorno para o caminho atual.
  */
 export async function requireSessionPage(currentPath: string): Promise<SessionUser> {
-  let user: SessionUser | null = null;
-  try {
-    // Páginas exibem PII: revalidar no Auth (sessão revogada não lê até o JWT expirar).
-    user = await requireUser(await pageAuthClient(), { revalidate: true });
-  } catch (e) {
-    if (!(e instanceof AuthError)) throw e;
-  }
+  const user = await optionalSessionPage();
   if (!user) redirect(`/entrar?next=${encodeURIComponent(safeNextPath(currentPath))}`);
   return user;
+}
+
+/** Sessão da página, se houver — sem redirecionar (raiz "/" decide o destino). */
+export async function optionalSessionPage(): Promise<SessionUser | null> {
+  try {
+    // Páginas exibem PII: revalidar no Auth (sessão revogada não lê até o JWT expirar).
+    return await requireUser(await pageAuthClient(), { revalidate: true });
+  } catch (e) {
+    if (!(e instanceof AuthError)) throw e;
+    return null;
+  }
 }
 
 export interface OrgPageContext {
