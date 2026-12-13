@@ -13,7 +13,7 @@ const PASSWORD = 'senha-telas-segura-123';
 const INVITE_KEY = 'retorna.convite';
 const uid = () => randomUUID().slice(0, 8);
 const confirmUrl = (hash: string, type: 'signup' | 'magiclink' = 'signup') =>
-  `${BASE}/auth/confirm?token_hash=${hash}&type=${type}`;
+  `${BASE}/auth/confirm?token_hash=${hash}&type=email&flow=${type}`;
 /** Abre o link e toca no botão do intersticial (GET não autentica). */
 async function openConfirm(page: Page, hash: string, type: 'signup' | 'magiclink' = 'signup') {
   await page.goto(confirmUrl(hash, type));

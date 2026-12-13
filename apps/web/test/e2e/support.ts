@@ -47,7 +47,12 @@ export class Browser {
 
   /** Confirma link de e-mail pelo intersticial: POST de formulário, como o botão. */
   confirm(hash: string, type: 'signup' | 'magiclink', next?: string) {
-    const body = new URLSearchParams({ token_hash: hash, type, ...(next ? { next } : {}) });
+    const body = new URLSearchParams({
+      token_hash: hash,
+      type: 'email',
+      flow: type,
+      ...(next ? { next } : {}),
+    });
     return this.fetch('/auth/confirm', {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },

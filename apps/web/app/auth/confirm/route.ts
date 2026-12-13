@@ -1,11 +1,17 @@
 import { randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
-import type { EmailOtpType } from '@supabase/supabase-js';
 import { handle, json, safeNextPath } from '../../../lib/http';
 import { checkRateLimit } from '../../../lib/rate-limit';
 
-/** Só os fluxos que existem: confirmação de cadastro e magic link. */
-const ALLOWED: ReadonlySet<EmailOtpType> = new Set<EmailOtpType>(['signup', 'magiclink']);
+/**
+ * Só os fluxos que existem: confirmação de cadastro e magic link.
+ * O verifyOtp com token_hash exige type=email nos dois fluxos
+ * (signup/magiclink são recusados pelo servidor de Auth); quem
+ * distingue o fluxo é o parâmetro próprio `flow`, definido no
+ * template de cada e-mail. Recovery/invite/email_change não existem
+ * no produto e são recusados.
+ */
+const ALLOWED_FLOWS: ReadonlySet<string> = new Set(['signup', 'magiclink']);
 
 function escapeHtml(value: string): string {
   return value
@@ -24,8 +30,11 @@ function escapeHtml(value: string): string {
 export async function GET(request: NextRequest) {
   const url = request.nextUrl;
   const tokenHash = url.searchParams.get('token_hash');
-  const type = url.searchParams.get('type') as EmailOtpType | null;
-  if (!tokenHash || !type || !ALLOWED.has(type)) return json({ error: 'invalid_link' }, 400);
+  const type = url.searchParams.get('type');
+  const flow = url.searchParams.get('flow');
+  if (!tokenHash || type !== 'email' || !flow || !ALLOWED_FLOWS.has(flow)) {
+    return json({ error: 'invalid_link' }, 400);
+  }
   const next = safeNextPath(url.searchParams.get('next'));
   const html = `<!doctype html>
 <html lang="pt-BR">
@@ -37,7 +46,8 @@ export async function GET(request: NextRequest) {
 <p>Toque no botão para concluir a confirmação do seu e-mail e entrar na CactivIA.</p>
 <form method="post" action="/auth/confirm">
 <input type="hidden" name="token_hash" value="${escapeHtml(tokenHash)}">
-<input type="hidden" name="type" value="${escapeHtml(type)}">
+<input type="hidden" name="type" value="email">
+<input type="hidden" name="flow" value="${escapeHtml(flow)}">
 <input type="hidden" name="next" value="${escapeHtml(next)}">
 <button type="submit" style="min-height:48px;padding:0 2rem;border:0;border-radius:999px;background:#3ecf9f;color:#052e21;font-size:1rem;font-weight:700;cursor:pointer">Confirmar e entrar</button>
 </form>
@@ -54,14 +64,21 @@ export async function POST(request: NextRequest) {
   return handle(request, async ({ supabase, env }) => {
     const form = await request.formData().catch(() => null);
     const tokenHash = form?.get('token_hash');
-    const type = form?.get('type') as EmailOtpType | null;
-    if (typeof tokenHash !== 'string' || !tokenHash || !type || !ALLOWED.has(type)) {
+    const type = form?.get('type');
+    const flow = form?.get('flow');
+    if (
+      typeof tokenHash !== 'string' ||
+      !tokenHash ||
+      type !== 'email' ||
+      typeof flow !== 'string' ||
+      !ALLOWED_FLOWS.has(flow)
+    ) {
       return json({ error: 'invalid_link' }, 400);
     }
     const retry = checkRateLimit('confirm', request, '');
     if (retry !== null)
       return json({ error: 'rate_limited' }, 429, { 'Retry-After': String(retry) });
-    const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
+    const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'email' });
     if (error || !data.user) return json({ error: 'invalid_link' }, 400);
 
     // Pré-sequestro: se foi ESTE link que confirmou o e-mail (conta criada
@@ -73,7 +90,7 @@ export async function POST(request: NextRequest) {
       ? new Date(data.user.email_confirmed_at).getTime()
       : 0;
     const justConfirmed = Date.now() - confirmedAt < 120_000;
-    if (type === 'magiclink' && justConfirmed) {
+    if (flow === 'magiclink' && justConfirmed) {
       const { error: rotateError } = await supabase.auth.updateUser({
         password: randomBytes(32).toString('base64url'),
       });

@@ -30,7 +30,7 @@ motivo e a razão da correção.
    posse do e-mail. `shouldCreateUser` segue `true` porque o convite
    entra por link sem conta prévia. Resíduo declarado: vítima que
    clica no link de confirmação de cadastro criado por terceiro
-   (`type=signup`) mantém a senha dele; fechar isso exige fluxo de
+   (`flow=signup`) mantém a senha dele; fechar isso exige fluxo de
    definição de senha pós-confirmação (**decisão de produto**).
    A demo com autoconfirm não é afetada (não há etapa de confirmação).
 4. **Sessão revalidada onde há PII.** Páginas autenticadas, `GET
@@ -40,10 +40,13 @@ motivo e a razão da correção.
 5. **Confirmação de e-mail por POST.** `GET /auth/confirm` autenticava:
    scanner de e-mail consumia o token de uso único e o link era
    login-CSRF. O GET mostra página intersticial; só o POST (Origin
-   conferida) chama `verifyOtp`. Tipos aceitos: só `signup` e
-   `magiclink` (os fluxos que existem); templates de e-mail ajustados.
+   conferida) chama `verifyOtp`. O `verifyOtp` com `token_hash` exige
+   `type=email` nos dois fluxos (o CI provou: `signup`/`magiclink` são
+   recusados pelo servidor de Auth); quem distingue cadastro de magic
+   link é o parâmetro próprio `flow=signup|magiclink` do template, e
+   qualquer outro fluxo (recovery/invite/email_change) é recusado.
    **Ação operacional:** os templates hospedados do Supabase precisam
-   do mesmo `type=` (`signup`/`magiclink`) — o padrão hospedado pode
+   do mesmo link (`type=email&flow=...`) — o padrão hospedado pode
    divergir do repositório.
 6. **`APP_ENV` × runtime.** Deploy hospedado (sinal `VERCEL_ENV` ou
    `RENDER`) ou base pública fora de localhost com `APP_ENV`

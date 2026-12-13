@@ -129,7 +129,7 @@ describe('rotas de autenticação', () => {
   it('confirmação: GET não autentica, mostra intersticial com POST', async () => {
     const { GET } = await import('../app/auth/confirm/route');
     const res = await GET(
-      new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=signup&next=/painel`),
+      new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email&flow=signup&next=/painel`),
     );
     expect(res.status).toBe(200);
     const html = await res.text();
@@ -141,31 +141,47 @@ describe('rotas de autenticação', () => {
 
   it('confirmação: POST grava sessão e redireciona só para caminho interno', async () => {
     const { POST } = await import('../app/auth/confirm/route');
-    const ok = await POST(confirmPost({ token_hash: 'h', type: 'signup', next: '/painel' }));
+    const ok = await POST(
+      confirmPost({ token_hash: 'h', type: 'email', flow: 'signup', next: '/painel' }),
+    );
     expect(ok.status).toBe(303);
     expect(ok.headers.get('location')).toBe(`${ORIGIN}/painel`);
     expect(ok.headers.get('set-cookie')).toMatch(/HttpOnly/i);
-    const evil = await POST(confirmPost({ token_hash: 'h', type: 'signup', next: '//evil.test' }));
+    const evil = await POST(
+      confirmPost({ token_hash: 'h', type: 'email', flow: 'signup', next: '//evil.test' }),
+    );
     expect(evil.headers.get('location')).toBe(`${ORIGIN}/`);
     // Sem Origin: 403, token não é consumido.
-    const noOrigin = await POST(confirmPost({ token_hash: 'h', type: 'signup' }, null));
+    const noOrigin = await POST(
+      confirmPost({ token_hash: 'h', type: 'email', flow: 'signup' }, null),
+    );
     expect(noOrigin.status).toBe(403);
   });
 
   it('confirmação: tipo fora dos fluxos existentes → 400 sem consumir token', async () => {
     const { GET, POST } = await import('../app/auth/confirm/route');
-    for (const type of ['email', 'recovery', 'invite']) {
+    for (const type of ['signup', 'magiclink', 'recovery', 'invite', 'email_change']) {
       expect(
-        (await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=${type}`))).status,
+        (await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=${type}&flow=signup`)))
+          .status,
       ).toBe(400);
-      expect((await POST(confirmPost({ token_hash: 'h', type }))).status).toBe(400);
+      expect((await POST(confirmPost({ token_hash: 'h', type, flow: 'signup' }))).status).toBe(400);
     }
+    // type=email sem flow válido também é recusado.
+    expect(
+      (await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email`))).status,
+    ).toBe(400);
+    expect(
+      (await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'recovery' }))).status,
+    ).toBe(400);
     expect(auth.verifyOtp).not.toHaveBeenCalled();
     auth.verifyOtp.mockResolvedValueOnce({
       data: { user: null as never },
       error: new Error('expired'),
     });
-    expect((await POST(confirmPost({ token_hash: 'h', type: 'signup' }))).status).toBe(400);
+    expect(
+      (await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'signup' }))).status,
+    ).toBe(400);
   });
 
   it('pré-sequestro: magic link que confirma o e-mail invalida a senha anterior', async () => {
@@ -174,7 +190,7 @@ describe('rotas de autenticação', () => {
       data: { user: { email_confirmed_at: new Date().toISOString() } },
       error: null,
     });
-    const res = await POST(confirmPost({ token_hash: 'h', type: 'magiclink' }));
+    const res = await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'magiclink' }));
     expect(res.status).toBe(303);
     expect(auth.updateUser).toHaveBeenCalledWith(
       expect.objectContaining({ password: expect.any(String) }),
@@ -186,7 +202,7 @@ describe('rotas de autenticação', () => {
 
   it('magic link de conta já confirmada não mexe na senha', async () => {
     const { POST } = await import('../app/auth/confirm/route');
-    const res = await POST(confirmPost({ token_hash: 'h', type: 'magiclink' }));
+    const res = await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'magiclink' }));
     expect(res.status).toBe(303);
     expect(auth.updateUser).not.toHaveBeenCalled();
   });
