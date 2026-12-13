@@ -1,7 +1,9 @@
 @import 'tailwindcss';
 
 /*
- * Design tokens CactivIA — sistema de dois temas (claro/escuro), fatia F1.
+ * Design tokens CactivIA — mistura v2 aprovada por Marlon em 2026-12-13
+ * (base Essencial + cores de categoria Vibrante + tema escuro Central),
+ * fatia 1: tokens + componentes base + tela Início.
  *
  * Claro ou escuro é escolha do CLIENTE, com seletor no produto e
  * preferência persistida (localStorage 'cactivia-tema'). Os dois temas
@@ -9,43 +11,90 @@
  *
  * Mecanismo (Tailwind v4, CSS-first):
  * - O @theme declara os valores CLAROS (padrão) com os nomes já usados
- *   pelo app (bg-papel, text-tinta, border-linha, bg-petroleo...).
+ *   pelo app (bg-papel, text-tinta, border-linha, bg-petroleo...), para
+ *   nenhuma tela precisar mudar de nome nesta fatia.
  * - Os valores ESCUROS sobrescrevem as mesmas variáveis sob
  *   :root[data-theme='dark'], em CSS comum (sem camada), que vence a
  *   camada do Tailwind. Como os utilitários leem var(--color-*), a troca
  *   de tema vira superfícies, textos e bordas de uma vez.
  * - A variante dark: aponta para [data-theme='dark'] (não para
  *   prefers-color-scheme), para o seletor do cliente mandar. Use-a só
- *   onde um token não cobre o ajuste (ex.: texto sobre superfície de
- *   destaque).
+ *   onde um token não cobre o ajuste (ex.: número-herói sobre o fundo
+ *   de marca).
  *
- * Papel "destaque/primário": --color-petroleo. No claro, verde profundo
- * #0f7b5f (o menta não tem contraste sobre branco); no escuro, o menta
- * oficial #3ecf9f. --color-sobre-acento é o texto legível SOBRE o
- * destaque: branco no claro, verde bem escuro sobre o menta no escuro.
- * Âmbar só para sinais de atenção/retorno, nunca no logotipo.
+ * Papéis v2 sobre os nomes existentes:
+ * - --color-petroleo = marca/destaque: verde profundo #0f7b5f no claro
+ *   (o menta não tem contraste sobre branco), menta oficial #3ecf9f no
+ *   escuro. Texto e links de destaque.
+ * - --color-petroleo-escuro = fundo de marca (hero): #0b543f no claro,
+ *   #12302a no escuro. --color-sobre-marca é o texto sobre ele.
+ * - --color-petroleo-claro = superfície pastel da categoria "pronto"
+ *   (item ativo da navegação, avisos de sucesso).
+ * - --color-acao = botão principal, menta #3ecf9f nos DOIS temas, com
+ *   --color-sobre-acao (verde bem escuro) por cima.
+ * - Categorias (status e ações): sempre cor + ícone + texto, nunca só
+ *   cor. Cada uma tem superfície pastel (--color-cat-*-fundo) e texto
+ *   (--color-cat-*-texto) com contraste >= 4.5:1 nos dois temas —
+ *   travado por teste (apps/web/test/design-tokens.test.ts).
+ * - Âmbar e erro seguem como sinais de atenção/erro, nunca no logotipo;
+ *   os valores v2 são os da categoria aguardando/erro.
  */
 @theme {
   --font-sans: 'Schibsted Grotesk Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
 
+  /* Escala tipográfica v2 (mesma família; mudam tamanhos e pesos). */
+  --text-heroi: clamp(3.5rem, 18vw, 4.6875rem);
+  --text-heroi--line-height: 1;
+  --text-heroi--letter-spacing: -0.035em;
+  --text-titulo: clamp(1.75rem, 8vw, 1.9375rem);
+  --text-titulo--line-height: 1.12;
+  --text-titulo--letter-spacing: -0.025em;
+  --text-cartao: 1.1875rem;
+  --text-cartao--line-height: 1.25;
+  --text-rotulo: 0.84375rem;
+  --text-rotulo--line-height: 1.3;
+  --text-eyebrow: 0.71875rem;
+  --text-eyebrow--line-height: 1.3;
+  --text-eyebrow--letter-spacing: 0.16em;
+
   --color-papel: #f4f7f5;
   --color-superficie: #ffffff;
-  --color-tinta: #10201c;
-  --color-tinta-suave: #556862;
-  --color-linha: #dce5e1;
+  --color-tinta: #0b1f17;
+  --color-tinta-suave: #5a6d64;
+  --color-linha: #d6e4dc;
   --color-petroleo: #0f7b5f;
-  --color-petroleo-escuro: #0a433e;
-  --color-petroleo-claro: #e1f3ec;
-  --color-ambar: #e2a03a;
-  --color-ambar-claro: #fbf1df;
+  --color-petroleo-escuro: #0b543f;
+  --color-petroleo-claro: #d9f4e5;
+  --color-acao: #3ecf9f;
+  --color-sobre-acao: #052e21;
+  --color-sobre-marca: #ffffff;
+  --color-ambar: #9a6200;
+  --color-ambar-claro: #fff0d6;
   --color-erro: #b3372f;
   --color-erro-claro: #f8e6e4;
   --color-sobre-acento: #ffffff;
 
-  /* Raios maiores (F1): sensação de app de conversa, não sistema antigo. */
-  --radius-campo: 12px;
-  --radius-painel: 16px;
+  /* Categorias v2: superfície + texto (contraste >= 4.5:1). */
+  --color-cat-alta-fundo: #ffe3d3;
+  --color-cat-alta-texto: #a8430f;
+  --color-cat-pronto-fundo: #d9f4e5;
+  --color-cat-pronto-texto: #0b6b50;
+  --color-cat-recente-fundo: #e6defc;
+  --color-cat-recente-texto: #5b3ea0;
+  --color-cat-aguardando-fundo: #fff0d6;
+  --color-cat-aguardando-texto: #9a6200;
+  --color-cat-erro-fundo: #f8e6e4;
+  --color-cat-erro-texto: #b3372f;
+
+  /* Forma v2: cantos bem arredondados, botão e chip em pílula. */
+  --radius-campo: 20px;
+  --radius-painel: 26px;
+  --radius-tile: 22px;
+  --radius-pilula: 999px;
+
+  /* Sombra suave e esverdeada no claro; no escuro, borda de 1px. */
+  --shadow-cartao: 0 4px 18px rgba(8, 59, 44, 0.06);
 }
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
@@ -56,21 +105,37 @@
 }
 
 :root[data-theme='dark'] {
-  --color-papel: #0b100e;
-  --color-superficie: #141c19;
+  --color-papel: #08130f;
+  --color-superficie: #14261f;
   --color-tinta: #e8f1ee;
-  --color-tinta-suave: #93a8a1;
+  --color-tinta-suave: #9db8ad;
   --color-linha: #25322d;
   --color-petroleo: #3ecf9f;
-  --color-petroleo-escuro: #123a2e;
-  --color-petroleo-claro: #123a2e;
+  --color-petroleo-escuro: #12302a;
+  --color-petroleo-claro: #14302a;
+  --color-acao: #3ecf9f;
+  --color-sobre-acao: #052e21;
+  --color-sobre-marca: #e8f1ee;
   /* Derivados do escuro: âmbar e erro mais claros para manter contraste
-     sobre #141c19; superfícies de aviso/erro escurecidas. */
+     sobre #14261f; superfícies de aviso/erro escurecidas. */
   --color-ambar: #e8b34b;
   --color-ambar-claro: #2a2113;
   --color-erro: #e07870;
   --color-erro-claro: #3a1d1a;
-  --color-sobre-acento: #06241b;
+  --color-sobre-acento: #052e21;
+
+  --color-cat-alta-fundo: #3a2418;
+  --color-cat-alta-texto: #ffb38a;
+  --color-cat-pronto-fundo: #14302a;
+  --color-cat-pronto-texto: #3ecf9f;
+  --color-cat-recente-fundo: #262040;
+  --color-cat-recente-texto: #c4b5fd;
+  --color-cat-aguardando-fundo: #2a2113;
+  --color-cat-aguardando-texto: #e8b34b;
+  --color-cat-erro-fundo: #3a1d1a;
+  --color-cat-erro-texto: #e07870;
+
+  --shadow-cartao: none;
   color-scheme: dark;
 }
 
@@ -82,11 +147,12 @@
     background: var(--color-papel);
     color: var(--color-tinta);
     font-family: var(--font-sans);
+    font-size: 1rem;
     font-feature-settings: 'ss01';
     -webkit-font-smoothing: antialiased;
     transition:
-      background-color 0.2s ease,
-      color 0.2s ease;
+      background-color 0.24s ease,
+      color 0.24s ease;
   }
   /*
    * Anti-zoom do iOS: campo de texto abaixo de 16px faz o Safari ampliar

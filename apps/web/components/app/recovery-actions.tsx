@@ -117,11 +117,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
   }
 
   if (!open) {
-    return (
-      <Button className="min-h-11" onClick={() => setOpen(true)}>
-        Nova lista
-      </Button>
-    );
+    return <Button onClick={() => setOpen(true)}>Nova lista</Button>;
   }
 
   const chip = (active: boolean) =>
@@ -211,7 +207,6 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
       ) : null}
       <div className="flex flex-wrap gap-3">
         <Button
-          className="min-h-11"
           busy={busy}
           disabled={name.trim().length === 0 || channels.length === 0}
           onClick={submit}
@@ -224,7 +219,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
         </Button>
         <Button
           variant="secundario"
-          className="min-h-11"
+
           disabled={busy}
           onClick={() => setOpen(false)}
         >
@@ -268,7 +263,7 @@ export function RecalculateButton({ orgId, listId }: { orgId: string; listId: st
 
   return (
     <div className="grid gap-2">
-      <Button className="min-h-11" busy={busy || refreshing} onClick={recalculate}>
+      <Button busy={busy || refreshing} onClick={recalculate}>
         {busy || refreshing ? 'Recalculando…' : 'Recalcular'}
       </Button>
       {error ? <Alert tone="erro">{error}</Alert> : null}

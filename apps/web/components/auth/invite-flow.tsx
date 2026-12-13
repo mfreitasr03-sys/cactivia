@@ -170,7 +170,7 @@ export function InviteFlow() {
             role="tab"
             aria-selected={tab === t}
             onClick={() => setTab(t)}
-            className={`min-h-11 rounded-[4px] text-sm font-semibold ${tab === t ? 'bg-petroleo text-sobre-acento' : 'text-tinta-suave hover:text-tinta'}`}
+            className={`min-h-12 rounded-[4px] text-sm font-semibold ${tab === t ? 'bg-petroleo text-sobre-acento' : 'text-tinta-suave hover:text-tinta'}`}
           >
             {t === 'entrar' ? 'Já tenho conta' : 'Criar conta'}
           </button>
@@ -186,7 +186,7 @@ export function InviteFlow() {
       )}
       <button
         onClick={cancel}
-        className="inline-flex min-h-11 items-center text-sm text-tinta-suave underline-offset-4 hover:underline"
+        className="inline-flex min-h-12 items-center text-sm text-tinta-suave underline-offset-4 hover:underline"
       >
         Descartar convite
       </button>
