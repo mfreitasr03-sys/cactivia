@@ -128,6 +128,7 @@ RETURNS TABLE (organization_id uuid, import_job_id uuid, queued_since timestampt
 LANGUAGE sql STABLE
 SECURITY DEFINER
 SET search_path = app, pg_catalog
+SET row_security = off
 AS $$
   SELECT j.organization_id, j.id, j.created_at
     FROM app.import_jobs j
@@ -151,6 +152,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = app, pg_catalog
+SET row_security = off
 AS $$
 DECLARE
   v_scrubbed int := 0;
