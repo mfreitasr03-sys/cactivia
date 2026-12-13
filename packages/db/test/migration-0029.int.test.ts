@@ -195,8 +195,9 @@ describe('Pacote B — segunda barreira (0029)', () => {
     await expect(
       worker.query(`insert into pgboss.version (version) values (0)`),
     ).rejects.toMatchObject({ code: '42501' });
-    // Funções DDL do pg-boss só do migrador: worker/app sem EXECUTE em
-    // create_queue/delete_queue/job_table_run* (nem via PUBLIC).
+    // Funções DDL do pg-boss restritas: create_queue só do worker
+    // (timekeeper no start), delete_queue/job_table_run* só do migrador,
+    // nada via PUBLIC.
     const { rows: fnRows } = await migrator.query<{
       proname: string;
       worker: boolean;
@@ -212,6 +213,9 @@ describe('Pacote B — segunda barreira (0029)', () => {
       if (fn.proname === 'job_now' || fn.proname === 'job_table_format') {
         expect(fn.worker, fn.proname).toBe(true);
         expect(fn.app, fn.proname).toBe(true);
+      } else if (fn.proname === 'create_queue') {
+        expect(fn.worker, fn.proname).toBe(true);
+        expect(fn.app, fn.proname).toBe(false);
       } else {
         expect(fn.worker, fn.proname).toBe(false);
         expect(fn.app, fn.proname).toBe(false);

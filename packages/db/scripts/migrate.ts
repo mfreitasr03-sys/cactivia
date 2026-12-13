@@ -134,10 +134,12 @@ export async function runMigrations(connectionString: string): Promise<void> {
         where n.nspname = $1`,
       [PGBOSS_SCHEMA],
     );
-    // Funções restritas (médio PR #52): runtime só chama job_now e
-    // job_table_format. create_queue/delete_queue/job_table_run* são DDL
-    // do migrador — worker/app sem EXECUTE (inclusive via PUBLIC, que é o
-    // default do Postgres para função nova).
+    // Funções restritas (médio PR #52): runtime chama job_now e
+    // job_table_format (worker+app) e create_queue só no start do
+    // timekeeper do worker (fila interna __pgboss__send-it, idempotente —
+    // CI provou: sem EXECUTE o worker não sobe). delete_queue e
+    // job_table_run* são DDL só do migrador, sem EXECUTE para worker/app
+    // nem via PUBLIC (default do Postgres para função nova).
     const runtimeFunctions = new Set(['job_now', 'job_table_format']);
     for (const fn of functions.rows) {
       const f = `${s}."${fn.proname.replaceAll('"', '""')}"(${fn.args})`;
@@ -145,7 +147,10 @@ export async function runMigrations(connectionString: string): Promise<void> {
         runtimeFunctions.has(fn.proname)
           ? `revoke execute on function ${f} from public;
              grant execute on function ${f} to ${worker}, ${app};`
-          : `revoke execute on function ${f} from public, ${worker}, ${app};`,
+          : fn.proname === 'create_queue'
+            ? `revoke execute on function ${f} from public, ${app};
+               grant execute on function ${f} to ${worker};`
+            : `revoke execute on function ${f} from public, ${worker}, ${app};`,
       );
     }
 
