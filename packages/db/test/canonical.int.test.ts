@@ -230,7 +230,13 @@ describe('somente inserção em timeline_events e field_observations', () => {
     );
     for (const t of APPEND_ONLY) {
       const policies = r.filter((p) => p.tablename === t);
-      expect(policies.map((p) => p.cmd)).toEqual(['DELETE', 'INSERT', 'SELECT']);
+      // timeline_events ganha SELECT/UPDATE estreitos de retenção do
+      // migrador (0032, só sob GUC sentinela da função controlada).
+      expect(policies.map((p) => p.cmd)).toEqual(
+        t === 'timeline_events'
+          ? ['DELETE', 'INSERT', 'SELECT', 'SELECT', 'UPDATE']
+          : ['DELETE', 'INSERT', 'SELECT'],
+      );
       // A única policy de DELETE é a da fase records da exclusão
       // assíncrona: TO retorna_migrator (dono das funções controladas).
       // Web/worker seguem sem DELETE (grant e policy).

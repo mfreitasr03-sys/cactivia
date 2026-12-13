@@ -117,29 +117,35 @@ DROP POLICY import_declarations_migrator_scrub ON app.import_declarations;
 -- `raw` (nunca gravar outro valor) e apagar inbound antigo.
 CREATE POLICY contacts_retention_select ON app.contacts FOR SELECT
   TO retorna_migrator
-  USING (raw <> '{}'::jsonb);
+  USING (raw <> '{}'::jsonb
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 CREATE POLICY timeline_events_retention_select ON app.timeline_events FOR SELECT
   TO retorna_migrator
-  USING (raw <> '{}'::jsonb);
+  USING (raw <> '{}'::jsonb
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 CREATE POLICY whatsapp_inbound_retention_select ON app.whatsapp_inbound_events FOR SELECT
   TO retorna_migrator
-  USING (created_at < now() - interval '1 day');
+  USING (created_at < now() - interval '1 day'
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 CREATE POLICY contacts_retention_update ON app.contacts FOR UPDATE
   TO retorna_migrator
-  USING (raw <> '{}'::jsonb)
+  USING (raw <> '{}'::jsonb
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000')
   WITH CHECK (raw = '{}'::jsonb);
 --> statement-breakpoint
 CREATE POLICY timeline_events_retention_update ON app.timeline_events FOR UPDATE
   TO retorna_migrator
-  USING (raw <> '{}'::jsonb)
+  USING (raw <> '{}'::jsonb
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000')
   WITH CHECK (raw = '{}'::jsonb);
 --> statement-breakpoint
 CREATE POLICY whatsapp_inbound_retention_delete ON app.whatsapp_inbound_events FOR DELETE
   TO retorna_migrator
-  USING (created_at < now() - interval '1 day');
+  USING (created_at < now() - interval '1 day'
+    AND current_setting('app.organization_id', true) = '00000000-0000-0000-0000-000000000000');
 --> statement-breakpoint
 -- Expurgo do `raw` canônico além do prazo explícito: o registro
 -- canônico permanece; só o original bruto sai.
