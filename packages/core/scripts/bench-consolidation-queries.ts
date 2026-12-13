@@ -14,8 +14,10 @@
  * update), canais = 1 insert/canal, travas = 1 query/chave, estado final
  * da linha = 1 update/linha.
  * Depois: applyFields = 3 queries/chamada (leitura agregada, insert
- * multi-row, update único), canais = 1 insert, travas = 1 query no job
- * inteiro, estado final = 1 update a cada 500 linhas.
+ * multi-row, update único), canais = 1 insert, travas = 1 query a cada
+ * 500 chaves (lotes consecutivos da ordem global ordenada — uma query com
+ * todas as chaves estouraria o limite de parâmetros do Postgres), estado
+ * final = 1 update a cada 500 linhas.
  *
  * Uso: pnpm --filter @retorna/core bench:consolidation-queries
  */
@@ -25,13 +27,18 @@ const APPLY_CALLS_PER_ROW = 3; // empresa, contato (incl. company_id), negócio
 const CHANNELS_PER_ROW = 2;
 const LOCK_KEYS_PER_ROW = 2;
 const ROW_OUTCOME_BATCH = 500;
+const LOCK_BATCH = 500; // chaves por query de travas
 
 function before(rows: number): number {
   return rows * (FIELDS_PER_ROW * 4 + CHANNELS_PER_ROW + LOCK_KEYS_PER_ROW + 1);
 }
 
 function after(rows: number): number {
-  return rows * (APPLY_CALLS_PER_ROW * 3 + 1) + 1 + Math.ceil(rows / ROW_OUTCOME_BATCH);
+  return (
+    rows * (APPLY_CALLS_PER_ROW * 3 + 1) +
+    Math.ceil((rows * LOCK_KEYS_PER_ROW) / LOCK_BATCH) +
+    Math.ceil(rows / ROW_OUTCOME_BATCH)
+  );
 }
 
 for (const rows of [24, 1_000, 10_000, 100_000]) {

@@ -197,6 +197,24 @@ type StageOutcome =
 
 export const STAGE_BATCH_SIZE = 500;
 
+/**
+ * Travas consultivas adquiridas em lotes de até 500 chaves por query: uma
+ * query com todas as chaves estouraria o limite de parâmetros do Postgres
+ * (65.535) numa importação grande (2 chaves/linha × 100 mil linhas). Os
+ * lotes são fatias consecutivas da lista já ordenada globalmente e são
+ * executados em sequência, então a ordem de aquisição continua sendo a
+ * ordem fixa global que evita deadlock entre importações concorrentes.
+ */
+export const LOCK_BATCH_SIZE = 500;
+
+export function lockKeyBatches(sortedKeys: readonly string[]): string[][] {
+  const batches: string[][] = [];
+  for (let i = 0; i < sortedKeys.length; i += LOCK_BATCH_SIZE) {
+    batches.push(sortedKeys.slice(i, i + LOCK_BATCH_SIZE));
+  }
+  return batches;
+}
+
 const STAGED_STATUS: Record<CanonicalCandidate['status'], string> = {
   valid: 'pending',
   invalid: 'invalid',
@@ -1039,14 +1057,16 @@ export async function processImport(
         for (const p of keys.phones) lockKeys.add(`phone:${p}`);
       }
       const sortedLockKeys = [...lockKeys].sort();
-      if (sortedLockKeys.length > 0) {
-        // Uma query para todas as travas, adquiridas na mesma ordem fixa
-        // (ordinality) que o laço anterior usava — ordem é o que evita
-        // deadlock entre importações concorrentes, não o nº de queries.
+      // Lotes consecutivos da ordem global ordenada, executados em
+      // sequência (await por lote): dentro do lote, ordinality mantém a
+      // ordem; entre lotes, a fatia seguinte só começa após a anterior.
+      // A aquisição segue a mesma ordem fixa global de antes — é ela que
+      // evita deadlock entre importações concorrentes.
+      for (const batch of lockKeyBatches(sortedLockKeys)) {
         await tx.execute(sql`
           select pg_advisory_xact_lock(hashtext('import:' || k))
           from unnest(array[${sql.join(
-            sortedLockKeys.map((k) => sql`${k}`),
+            batch.map((k) => sql`${k}`),
             sql`, `,
           )}]::text[]) with ordinality as t(k, ord)
           order by ord`);
