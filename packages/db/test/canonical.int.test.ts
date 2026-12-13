@@ -19,6 +19,11 @@ const app = createDatabase(urls.app, 'test-canonical-app');
 const worker = createDatabase(urls.worker, 'test-canonical-worker');
 const migrator = new pg.Client({ connectionString: urls.migrator });
 
+// Teto de 64 partes por arquivo (Pacote B): part_number sequencial válido,
+// não mais inteiro aleatório gigante.
+let partSeq = 10; // seed já usa a parte 1
+const nextPart = () => ++partSeq;
+
 const TABLES = [
   'data_sources',
   'mapping_profiles',
@@ -97,7 +102,7 @@ const base: Record<string, (s: CanonicalSeed) => Record<string, string | number 
     import_jobs: (s) => ({ data_source_id: s.dataSource, kind: 'contacts', created_by: s.user }),
     import_files: (s) => ({
       import_job_id: s.job,
-      part_number: nextInt(),
+      part_number: nextPart(),
       content: Buffer.from('x'),
       byte_size: 1,
     }),
@@ -443,7 +448,7 @@ describe('CHECKs', () => {
         insert('import_files', {
           organization_id: A.org,
           import_job_id: A.job,
-          part_number: nextInt(),
+          part_number: nextPart(),
           content,
           byte_size: size,
         }),

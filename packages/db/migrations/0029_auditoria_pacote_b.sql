@@ -125,19 +125,30 @@ CREATE TRIGGER audit_log_metadata_guard
 -- sempre: o tique do worker republica via ensureImportEnqueued idempotente.
 CREATE OR REPLACE FUNCTION app.list_queued_imports(p_limit int)
 RETURNS TABLE (organization_id uuid, import_job_id uuid, queued_since timestamptz)
-LANGUAGE sql STABLE
+LANGUAGE plpgsql STABLE
 SECURITY DEFINER
 SET search_path = app, pg_catalog
 AS $$
-  SELECT j.organization_id, j.id, j.created_at
-    FROM app.import_jobs j
-   WHERE j.status = 'queued'
-     AND j.created_at < now() - interval '5 minutes'
-   ORDER BY j.created_at, j.id
-   LIMIT least(greatest(coalesce(p_limit, 20), 1), 100);
+DECLARE
+  v_prev text := current_setting('app.organization_id', true);
+BEGIN
+  -- Sem row_security=off (com FORCE RLS ele ERRA: "query would be affected
+  -- by row-level security policy" — CI PR #52). A visibilidade vem da
+  -- policy estreita do migrador (só status='queued', abaixo); o GUC
+  -- sentinela evita que a policy por organização lance
+  -- RETORNA_TENANT_CONTEXT_MISSING na descoberta cross-org do worker.
+  PERFORM set_config('app.organization_id', '00000000-0000-0000-0000-000000000000', true);
+  RETURN QUERY
+    SELECT j.organization_id, j.id, j.created_at
+      FROM app.import_jobs j
+     WHERE j.status = 'queued'
+       AND j.created_at < now() - interval '5 minutes'
+     ORDER BY j.created_at, j.id
+     LIMIT least(greatest(coalesce(p_limit, 20), 1), 100);
+  PERFORM set_config('app.organization_id', coalesce(v_prev, ''), true);
+  RETURN;
+END;
 $$;
---> statement-breakpoint
-ALTER FUNCTION app.list_queued_imports(int) SET row_security = off;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION app.list_queued_imports(int) FROM PUBLIC;
 --> statement-breakpoint
@@ -157,11 +168,16 @@ AS $$
 DECLARE
   v_scrubbed int := 0;
   v_deleted int := 0;
+  v_prev text := current_setting('app.organization_id', true);
 BEGIN
   IF p_retention_days IS NULL OR p_retention_days < 1 THEN
     RAISE EXCEPTION 'purge_erasure_requests: prazo explicito obrigatorio (PD-13)'
       USING ERRCODE = '22023';
   END IF;
+  -- Idem list_queued_imports: sem row_security=off (erra com FORCE RLS);
+  -- policies estreitas do migrador (só terminais, abaixo) + GUC sentinela
+  -- para a policy por organização não lançar sem contexto (CI PR #52).
+  PERFORM set_config('app.organization_id', '00000000-0000-0000-0000-000000000000', true);
   UPDATE app.erasure_requests
      SET identities = '{}'::jsonb, purge_jobs = '[]'::jsonb, request_ref = NULL,
          updated_at = now()
@@ -173,12 +189,11 @@ BEGIN
    WHERE status IN ('completed', 'failed')
      AND coalesce(completed_at, updated_at) < now() - make_interval(days => p_retention_days);
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  PERFORM set_config('app.organization_id', coalesce(v_prev, ''), true);
   RETURN jsonb_build_object('scrubbed', v_scrubbed, 'deleted', v_deleted,
                             'retentionDays', p_retention_days);
 END;
 $$;
---> statement-breakpoint
-ALTER FUNCTION app.purge_erasure_requests(int) SET row_security = off;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION app.purge_erasure_requests(int) FROM PUBLIC;
 --> statement-breakpoint
@@ -239,15 +254,21 @@ BEGIN
   -- Pacote B (segunda barreira): chamada pela web (session_user =
   -- retorna_app) exige membership owner/admin ativa do usuário do contexto;
   -- o worker (sistema, sem usuário) segue o canal das intenções. Antes,
-  -- qualquer sessão com o GUC da org disparava o expurgo.
-  IF session_user = 'retorna_app' AND NOT EXISTS (
-    SELECT 1 FROM app.memberships m
-     WHERE m.organization_id = v_org
-       AND m.user_id = app.current_user_id()
-       AND m.status = 'active'
-       AND m.role IN ('owner', 'admin')
-  ) THEN
-    RETURN jsonb_build_object('outcome', 'refused_forbidden', 'sqlstate', '42501');
+  -- qualquer sessão com o GUC da org disparava o expurgo. IF aninhado de
+  -- propósito: o Postgres não garante curto-circuito do AND e avaliava o
+  -- EXISTS (com app.current_user_id(), que lança sem GUC de usuário) também
+  -- para o worker — todo expurgo do varredor falhava com
+  -- RETORNA_USER_CONTEXT_MISSING (CI PR #52).
+  IF session_user = 'retorna_app' THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM app.memberships m
+       WHERE m.organization_id = v_org
+         AND m.user_id = app.current_user_id()
+         AND m.status = 'active'
+         AND m.role IN ('owner', 'admin')
+    ) THEN
+      RETURN jsonb_build_object('outcome', 'refused_forbidden', 'sqlstate', '42501');
+    END IF;
   END IF;
 
   -- Passo 2: revalidação — estado terminal com marcador confiável
@@ -324,6 +345,11 @@ DROP POLICY IF EXISTS import_jobs_reconciler_select ON app.import_jobs;
 --> statement-breakpoint
 CREATE POLICY import_jobs_reconciler_select ON app.import_jobs FOR SELECT
   TO retorna_migrator USING (status = 'queued');
+--> statement-breakpoint
+DROP POLICY IF EXISTS erasure_requests_retention_select ON app.erasure_requests;
+--> statement-breakpoint
+CREATE POLICY erasure_requests_retention_select ON app.erasure_requests FOR SELECT
+  TO retorna_migrator USING (status IN ('completed', 'failed'));
 --> statement-breakpoint
 DROP POLICY IF EXISTS erasure_requests_retention_update ON app.erasure_requests;
 --> statement-breakpoint

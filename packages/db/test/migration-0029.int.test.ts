@@ -47,18 +47,24 @@ beforeAll(async () => {
     `insert into app.contacts (id, organization_id, universe) values ($1, $2, 'lead')`,
     [contactId, orgId],
   );
-  const ds = await migrator.query<{ id: string }>(
-    `insert into app.data_sources (organization_id, type, name, created_by)
-     values ($1, 'csv', 'fonte', $2) returning id`,
-    [orgId, ownerId],
-  );
-  const job = await migrator.query<{ id: string }>(
-    `insert into app.import_jobs
-       (organization_id, data_source_id, kind, created_by, status, file_sha256, created_at)
-     values ($1, $2, 'contacts', $3, 'queued', $4, now() - interval '30 minutes')
-     returning id`,
-    [orgId, ds.rows[0]!.id, ownerId, 'a'.repeat(64)],
-  );
+  // data_sources_insert exige current_user = retorna_app (0007): semear
+  // pelo papel app como owner, não pelo migrador.
+  const ds = (await asApp(ownerId, () =>
+    app.query<{ id: string }>(
+      `insert into app.data_sources (organization_id, type, name, created_by)
+       values ($1, 'csv', 'fonte', $2) returning id`,
+      [orgId, ownerId],
+    ),
+  )) as { rows: { id: string }[] };
+  const job = (await asApp(ownerId, () =>
+    app.query<{ id: string }>(
+      `insert into app.import_jobs
+         (organization_id, data_source_id, kind, created_by, status, file_sha256, created_at)
+       values ($1, $2, 'contacts', $3, 'queued', $4, now() - interval '30 minutes')
+       returning id`,
+      [orgId, ds.rows[0]!.id, ownerId, 'a'.repeat(64)],
+    ),
+  )) as { rows: { id: string }[] };
   jobId = job.rows[0]!.id;
   const req = await migrator.query<{ id: string }>(
     `insert into app.erasure_requests
@@ -196,6 +202,68 @@ describe('Pacote B — segunda barreira (0029)', () => {
     await expect(app.query(`update pgboss.version set cron_on = cron_on`)).rejects.toMatchObject({
       code: '42501',
     });
+  });
+
+  it('worker sem GUC de usuário expurga job terminal (F1 não avalia membership)', async () => {
+    // Regressão CI PR #52: o AND sem curto-circuito avaliava
+    // app.current_user_id() também para o worker (sem app.user_id) e todo
+    // expurgo do varredor falhava com RETORNA_USER_CONTEXT_MISSING.
+    const ds = (await asApp(ownerId, () =>
+      app.query<{ id: string }>(
+        `insert into app.data_sources (organization_id, type, name, created_by)
+         values ($1, 'csv', 'fonte-expurgo', $2) returning id`,
+        [orgId, ownerId],
+      ),
+    )) as { rows: { id: string }[] };
+    const job = (await asApp(ownerId, () =>
+      app.query<{ id: string }>(
+        `insert into app.import_jobs
+           (organization_id, data_source_id, kind, created_by, status, completed_at, file_sha256)
+         values ($1, $2, 'contacts', $3, 'completed', now(), $4) returning id`,
+        [orgId, ds.rows[0]!.id, ownerId, 'b'.repeat(64)],
+      ),
+    )) as { rows: { id: string }[] };
+    const purgeJobId = job.rows[0]!.id;
+    await asApp(ownerId, () =>
+      app.query(
+        `insert into app.file_purge_intents
+           (organization_id, import_job_id, erased_contact_id, request_ref, source,
+            staging_rows_matched, files_present, inconclusive)
+         values ($1, $2, $3, 'req-0029', 'erasure', 0, 0, false)`,
+        [orgId, purgeJobId, contactId],
+      ),
+    );
+    await worker.query(`select set_config('app.organization_id', $1, false)`, [orgId]);
+    await worker.query(`select set_config('app.user_id', '', false)`);
+    const { rows } = await worker.query<{ r: { outcome: string } }>(
+      `select app.purge_import_job_files($1) as r`,
+      [purgeJobId],
+    );
+    expect(rows[0]!.r.outcome).toBe('purged');
+    // E a web sem membership owner/admin segue recusada.
+    const job2 = (await asApp(ownerId, () =>
+      app.query<{ id: string }>(
+        `insert into app.import_jobs
+           (organization_id, data_source_id, kind, created_by, status, completed_at, file_sha256)
+         values ($1, $2, 'contacts', $3, 'completed', now(), $4) returning id`,
+        [orgId, ds.rows[0]!.id, ownerId, 'c'.repeat(64)],
+      ),
+    )) as { rows: { id: string }[] };
+    await asApp(ownerId, () =>
+      app.query(
+        `insert into app.file_purge_intents
+           (organization_id, import_job_id, erased_contact_id, request_ref, source,
+            staging_rows_matched, files_present, inconclusive)
+         values ($1, $2, $3, 'req-0029b', 'erasure', 0, 0, false)`,
+        [orgId, job2.rows[0]!.id, contactId],
+      ),
+    );
+    const refused = (await asApp(viewerId, () =>
+      app.query<{ r: { outcome: string } }>(`select app.purge_import_job_files($1) as r`, [
+        job2.rows[0]!.id,
+      ]),
+    )) as { rows: { r: { outcome: string } }[] };
+    expect(refused.rows[0]!.r.outcome).toBe('refused_forbidden');
   });
 
   it('retenção parametrizada: só worker, prazo explícito, terminal velho removido', async () => {

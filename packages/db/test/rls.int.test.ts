@@ -36,7 +36,11 @@ beforeAll(async () => {
     alter table app.rls_probe force row level security;
     create policy tenant_isolation on app.rls_probe
       using (organization_id = app.current_organization_id())
-      with check (organization_id = app.current_organization_id());`);
+      with check (organization_id = app.current_organization_id());
+    -- Default privileges amplos revogados (Pacote B): tabela nova nasce sem
+    -- acesso; o probe concede explicitamente, como cada migration faz.
+    grant select, insert, update, delete on app.rls_probe to retorna_app, retorna_worker;
+    grant usage, select on sequence app.rls_probe_id_seq to retorna_app, retorna_worker;`);
 });
 afterAll(async () => {
   await migrator.query('drop table if exists app.rls_probe, app.no_rls_probe');
