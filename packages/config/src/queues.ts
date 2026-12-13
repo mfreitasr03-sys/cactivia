@@ -62,6 +62,17 @@ export const QUEUES = {
     name: 'retorna-erasure-async',
     options: { expireInSeconds: 600, retryLimit: 1, retryDelay: 60, retryBackoff: true },
   },
+  /**
+   * Resposta do lead no WhatsApp (fase WhatsApp): o webhook autenticado
+   * só enfileira; o worker grava a conversa, classifica o sinal e aplica
+   * opt-out (revogação + supressão) em contexto de sistema. Payload:
+   * { organizationId, phone, body, provider, providerMessageId } — a
+   * organização vem da instância configurada no ambiente, nunca do corpo.
+   */
+  whatsappInbound: {
+    name: 'retorna-whatsapp-inbound',
+    options: { expireInSeconds: 600, retryLimit: 3, retryDelay: 30, retryBackoff: true },
+  },
 } as const satisfies Record<string, QueueDefinition>;
 
 export const PGBOSS_SCHEMA = 'pgboss';
