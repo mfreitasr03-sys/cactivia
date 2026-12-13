@@ -1,5 +1,6 @@
 import type { MemberRole } from '@retorna/db';
 import { formatDateTime } from '../../lib/dates-ui';
+import { homeGuidance } from '../../lib/home-ui';
 import { statusLabel } from '../../lib/imports-ui';
 import { ROLE_HINT, ROLE_LABEL } from '../../lib/ui/roles';
 import { buttonClasses } from '../ui/button';
@@ -126,9 +127,11 @@ export function OrgHomeView({
           <h2 className="text-lg font-bold">Seu papel: {ROLE_LABEL[role]}</h2>
           <p className="mt-1 text-tinta-suave">{ROLE_HINT[role]}</p>
           <p className="mt-6 text-tinta-suave">
-            Importe a base, confira o diagnóstico e monte a lista de reativação: quem pode ser
-            abordado aparece primeiro, com o motivo — e quem não pode, também com o motivo. Nada é
-            enviado a partir das listas.
+            {homeGuidance({
+              contactTotal,
+              listCount,
+              hasCalculatedList: latestList !== null,
+            })}
           </p>
         </section>
       </div>

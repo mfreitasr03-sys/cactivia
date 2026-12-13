@@ -78,6 +78,17 @@ describe('buildContextPackage (função pura)', () => {
     expect(pkg.inferences).toEqual([]);
   });
 
+  it('fato de etapa traduz a situação e rotula situação × etapa (resíduo demo)', () => {
+    const pkg = buildContextPackage(baseProjection(), AS_OF);
+    const fact = pkg.facts.find((f) => f.kind === 'stage');
+    expect(fact?.statement).toBe('Oportunidade mais recente: situação aberta, etapa negotiation');
+    expect(fact?.statement).not.toContain('open');
+    const lost = baseProjection();
+    lost.deals[0] = { ...lost.deals[0]!, status: 'lost', stage: null };
+    const lostFact = buildContextPackage(lost, AS_OF).facts.find((f) => f.kind === 'stage');
+    expect(lostFact?.statement).toBe('Oportunidade mais recente: situação perdida');
+  });
+
   it('determinismo: mesma entrada → JSON idêntico; ordem embaralhada → mesmo pacote', () => {
     const a = buildContextPackage(baseProjection(), AS_OF);
     const shuffled = baseProjection();

@@ -449,7 +449,7 @@ describe('Context Engine v1 (2.8)', () => {
       asOf: AS_OF,
     });
     expect(rebuilt.reused).toBe(false);
-    expect(rebuilt.package.engineVersion).toBe('context@1.1.0');
+    expect(rebuilt.package.engineVersion).toBe('context@1.1.1');
     const latest = await getLatestContextSnapshotForMember(webDb, ctx, { contactId });
     expect(latest?.snapshotId).toBe(rebuilt.snapshotId);
     const rows = await withOrgSql(ctx.organizationId, async (c) => {

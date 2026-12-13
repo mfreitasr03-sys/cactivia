@@ -6,7 +6,9 @@ import {
   limitationMessages,
   permissionsExplanation,
   isJobNotFoundError,
+  distinctIssueCodes,
   issueInfo,
+  issueShortLabel,
   showsFinalDiagnostic,
 } from '../lib/diagnostics-ui';
 
@@ -104,5 +106,21 @@ describe('diagnostics-ui: leitura pós-teste da demo', () => {
     expect(permissionsExplanation(42)).toContain('42');
     expect(permissionsExplanation(42)).toContain('por canal e finalidade');
     expect(issueInfo('invalid_phone').guidance).toContain('WhatsApp');
+  });
+});
+
+describe('diagnostics-ui: linhas enxutas (resíduo demo)', () => {
+  it('rótulo curto é a primeira cláusula, sem a explicação completa', () => {
+    expect(issueShortLabel('invalid_phone')).toBe('telefone em formato inválido neste campo');
+    expect(issueShortLabel('invalid_phone')).not.toContain('descartado');
+  });
+
+  it('códigos distintos uma vez só, na ordem de aparição', () => {
+    const rows = Array.from({ length: 24 }, () => ({
+      issues: [{ code: 'invalid_phone' }],
+    }));
+    rows.push({ issues: [{ code: 'invalid_email' }, { code: 'invalid_phone' }] });
+    expect(distinctIssueCodes(rows)).toEqual(['invalid_phone', 'invalid_email']);
+    expect(distinctIssueCodes([])).toEqual([]);
   });
 });
