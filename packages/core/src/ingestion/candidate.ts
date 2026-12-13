@@ -127,10 +127,16 @@ function restrictedValues(rec: SourceRecord, m: ResolvedMapping) {
   return out;
 }
 
-/** Minimização: só colunas mapeadas ou marcadas como restritas, com o valor original. */
+/**
+ * Minimização (D13): só colunas mapeadas para campo canônico, com o valor
+ * original. Colunas `restricted`/`sensitive` NUNCA entram no `raw` — ele é
+ * persistido no registro canônico (`contacts.raw`, `timeline_events.raw`),
+ * onde valor restrito não pode permanecer. O valor restrito vive só em
+ * `restricted` (staging da importação, expurgável) + marca no contato.
+ */
 function rawValues(rec: SourceRecord, m: ResolvedMapping) {
   const out: Record<string, string> = {};
-  for (const column of [...m.fieldColumn.values(), ...m.restricted]) {
+  for (const column of m.fieldColumn.values()) {
     const v = rec.fields[column];
     if (v !== null && v !== undefined) out[column] = v;
   }

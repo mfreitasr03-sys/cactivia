@@ -4,6 +4,7 @@ import type { SuppressionKeyring } from '@retorna/core/config';
 import { sql } from 'drizzle-orm';
 import { createDatabase } from '@retorna/db';
 import type { ImportPublisher, ImportPublisherJob } from '@retorna/core/imports';
+import type { RetentionConfig } from '@retorna/core/policy';
 import { exampleHandler } from './jobs/example';
 import { erasureAsyncHandler } from './jobs/erasure-async';
 import { filePurgeSweepHandler } from './jobs/file-purge-sweep';
@@ -43,6 +44,11 @@ export interface WorkerOptions {
   sweepHoldBetweenJobsMs?: number;
   /** Somente testes: expressão cron do executor assíncrono. */
   erasureCronOverride?: string;
+  /**
+   * Retenção parametrizada (2.7c-4): prazos em dias definidos por env.
+   * Ausente/vazio = nenhum expurgo executa (fail-closed, PD-13 aberto).
+   */
+  retention?: RetentionConfig;
 }
 
 /**
@@ -167,7 +173,7 @@ export function createWorker(opts: WorkerOptions) {
       await boss.work(
         QUEUES.erasureAsync.name,
         { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
-        erasureAsyncHandler(db, { keyring: opts.suppressionKeyring }),
+        erasureAsyncHandler(db, { keyring: opts.suppressionKeyring, retention: opts.retention }),
       );
     }
   }

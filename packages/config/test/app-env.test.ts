@@ -128,6 +128,7 @@ describe('appEnvSchema — TLS/https/chave (auditoria M6)', () => {
     const env = loadEnv(appEnvSchema, {
       ...valid,
       APP_ENV: 'production',
+      AUTH_EMAIL_CONFIRMATION_REQUIRED: 'true',
       APP_BASE_URL: 'https://app.exemplo.com',
       SUPABASE_URL: 'https://prod.supabase.co',
       SUPABASE_PUBLISHABLE_KEY: 'eyJhbGciOiAiSFMyNTYifQ.eyJyb2xlIjogImFub24ifQ.assinatura',
@@ -215,5 +216,85 @@ describe('appEnvSchema — WhatsApp desligado por padrão', () => {
         WHATSAPP_WEBHOOK_SECRET: 'segredo-longo-de-teste-com-32-caracteres',
       }),
     ).toThrow(EnvValidationError);
+  });
+});
+
+describe('gate autoconfirm (2.7c-4)', () => {
+  const production = {
+    ...valid,
+    APP_ENV: 'production',
+    APP_BASE_URL: 'https://app.exemplo.com',
+    SUPABASE_URL: 'https://prod.supabase.co',
+    DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=verify-full',
+  };
+  it('produção sem declaração de confirmação de e-mail recusa o boot', () => {
+    expect(() => loadEnv(appEnvSchema, production)).toThrow(EnvValidationError);
+    expect(() =>
+      loadEnv(appEnvSchema, { ...production, AUTH_EMAIL_CONFIRMATION_REQUIRED: 'false' }),
+    ).toThrow(EnvValidationError);
+  });
+  it('produção com declaração explícita sobe', () => {
+    expect(
+      loadEnv(appEnvSchema, { ...production, AUTH_EMAIL_CONFIRMATION_REQUIRED: 'true' })
+        .AUTH_EMAIL_CONFIRMATION_REQUIRED,
+    ).toBe(true);
+  });
+  it('staging de demonstração declarado false segue funcionando', () => {
+    const env = loadEnv(appEnvSchema, {
+      ...valid,
+      APP_ENV: 'staging',
+      APP_BASE_URL: 'https://demo.exemplo.com',
+      SUPABASE_URL: 'https://demo.supabase.co',
+      DATABASE_URL_APP: 'postgres://u:p@host:6543/db?sslmode=no-verify',
+      AUTH_EMAIL_CONFIRMATION_REQUIRED: 'false',
+    });
+    expect(env.AUTH_EMAIL_CONFIRMATION_REQUIRED).toBe(false);
+  });
+});
+
+describe('retenção parametrizada no worker (2.7c-4, PD-13)', () => {
+  const worker = {
+    APP_ENV: 'staging',
+    DATABASE_URL_WORKER: 'postgres://u:p@host:5432/db?sslmode=no-verify',
+    SUPPRESSION_HMAC_KEYS: 'v1:chave',
+    SUPPRESSION_HMAC_CURRENT_VERSION: 'v1',
+  };
+  it('sem env de retenção, nenhum prazo nasce definido (fail-closed)', () => {
+    const env = loadEnv(workerEnvSchema, worker);
+    expect(env.RETENTION_ERASURE_REQUESTS_DAYS).toBeUndefined();
+    expect(env.RETENTION_RAW_DAYS).toBeUndefined();
+    expect(env.RETENTION_INBOUND_DAYS).toBeUndefined();
+  });
+  it('env vazia desliga o expurgo (como ausente)', () => {
+    const env = loadEnv(workerEnvSchema, {
+      ...worker,
+      RETENTION_ERASURE_REQUESTS_DAYS: '',
+      RETENTION_RAW_DAYS: '  ',
+      RETENTION_INBOUND_DAYS: '',
+    });
+    expect(env.RETENTION_ERASURE_REQUESTS_DAYS).toBeUndefined();
+    expect(env.RETENTION_RAW_DAYS).toBeUndefined();
+    expect(env.RETENTION_INBOUND_DAYS).toBeUndefined();
+  });
+  it('prazo explícito válido é aceito; inválido ou abaixo do piso recusa o boot', () => {
+    expect(
+      loadEnv(workerEnvSchema, { ...worker, RETENTION_RAW_DAYS: '90' }).RETENTION_RAW_DAYS,
+    ).toBe(90);
+    for (const bad of ['0', '-1', '1.5', 'abc', '29']) {
+      expect(() => loadEnv(workerEnvSchema, { ...worker, RETENTION_RAW_DAYS: bad })).toThrow(
+        EnvValidationError,
+      );
+    }
+    // Pisos de segurança por expurgo.
+    expect(() =>
+      loadEnv(workerEnvSchema, { ...worker, RETENTION_ERASURE_REQUESTS_DAYS: '364' }),
+    ).toThrow(EnvValidationError);
+    expect(() => loadEnv(workerEnvSchema, { ...worker, RETENTION_INBOUND_DAYS: '6' })).toThrow(
+      EnvValidationError,
+    );
+    expect(
+      loadEnv(workerEnvSchema, { ...worker, RETENTION_ERASURE_REQUESTS_DAYS: '365' })
+        .RETENTION_ERASURE_REQUESTS_DAYS,
+    ).toBe(365);
   });
 });

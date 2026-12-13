@@ -79,8 +79,11 @@ describe('contatos', () => {
     expect(Object.keys(c.raw)).not.toContain('Obs interna'); // minimização
     expect(JSON.stringify(c)).not.toContain('nota interna'); // `ignored` não alimenta o candidato
     expect(c.raw['Nome']).toBe('  Ana  Souza '); // original preservado
-    // D13: restrito separado, fora dos dados do contato.
+    // D13: restrito separado, fora dos dados do contato — e fora do `raw`
+    // (2.7c-4: `raw` persiste no canônico, valor restrito não pode ir junto).
     expect(c.restricted).toEqual({ Reclamações: 'Reclamou no Procon' });
+    expect(Object.keys(c.raw)).not.toContain('Reclamações');
+    expect(JSON.stringify(c.raw)).not.toContain('Procon');
     expect(c.hasRestrictedData).toBe(true);
     expect(JSON.stringify(c.contact)).not.toContain('Procon');
   });

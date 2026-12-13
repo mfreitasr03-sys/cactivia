@@ -1,9 +1,12 @@
 import type { Job } from 'pg-boss';
 import type { SuppressionKeyring } from '@retorna/core/config';
 import {
+  hasAnyRetention,
   listPendingErasureOrgs,
   runErasureAsyncTick,
+  runRetentionSweep,
   type ErasureAsyncLimits,
+  type RetentionConfig,
 } from '@retorna/core/policy';
 import type { Database } from '@retorna/db';
 
@@ -20,6 +23,8 @@ import type { Database } from '@retorna/db';
 export interface ErasureAsyncHandlerOptions {
   keyring: SuppressionKeyring;
   limits?: ErasureAsyncLimits;
+  /** Retenção parametrizada (2.7c-4): sem prazo configurado, nada executa. */
+  retention?: RetentionConfig;
 }
 
 function pgCode(e: unknown): string | undefined {
@@ -57,6 +62,30 @@ export function erasureAsyncHandler(db: Database, opts: ErasureAsyncHandlerOptio
             after.length === 0 ? 0 : Date.now() - new Date(after[0]!.oldestPendingAt).getTime();
         } catch {
           oldestPendingAgeMs = null;
+        }
+        // Retenção parametrizada (2.7c-4) no mesmo tique: só executa os
+        // prazos definidos por env (PD-13); sem env, nem chama o banco.
+        // Falha do expurgo não invalida o tique de exclusão — loga o
+        // código e o próximo tique tenta de novo (expurgos idempotentes).
+        if (hasAnyRetention(opts.retention)) {
+          try {
+            const retention = await runRetentionSweep(db, opts.retention!);
+            console.info(
+              JSON.stringify({
+                event: 'retention_sweep_completed',
+                tickJobId: job.id,
+                ...retention,
+              }),
+            );
+          } catch (e) {
+            console.error(
+              JSON.stringify({
+                event: 'retention_sweep_failed',
+                tickJobId: job.id,
+                code: pgCode(e),
+              }),
+            );
+          }
         }
         console.info(
           JSON.stringify({

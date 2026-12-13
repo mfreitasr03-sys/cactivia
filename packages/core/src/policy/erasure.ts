@@ -192,6 +192,28 @@ async function assertErasureRole(tx: Tx, userId: string): Promise<void> {
 }
 
 /** Tuplas assinadas: identificador + HMAC atual + HMACs de todas as versões. */
+/**
+ * Já existe exclusão concluída deste contato nesta organização? (2.7c-4:
+ * idempotência da porta do titular — repetir a solicitação após a
+ * exclusão responde `already_erased`, sem novo efeito.) Exige o mesmo
+ * papel da exclusão (owner/admin); outra organização não enxerga o
+ * evento (RLS) e recebe `false`, sem vazar existência.
+ */
+export async function hasErasureRecord(
+  db: Database,
+  ctx: MemberCtx,
+  contactId: string,
+): Promise<boolean> {
+  return withMember(db, ctx, async (tx) => {
+    await assertErasureRole(tx, ctx.userId);
+    const { rows } = await tx.execute<{ n: number }>(sql`
+      select count(*)::int as n from app.audit_log
+       where action = 'contact.erased' and entity_type = 'contact'
+         and entity_id = ${contactId}`);
+    return (rows[0]?.n ?? 0) > 0;
+  });
+}
+
 export function tuplesOf(
   orgId: string,
   ring: SuppressionKeyring,

@@ -44,6 +44,13 @@ const emailList = z.string().transform((v, ctx) => {
   return items;
 });
 
+/** Prazo de retenção em dias: vazio = desligado; piso de segurança por expurgo. */
+const retentionDays = (min: number) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.coerce.number().int().min(min).max(36_500).optional(),
+  );
+
 /** Booleano explícito: só "true" ou "false" (sem padrão). */
 const explicitBoolean = z.enum(['true', 'false']).transform((v) => v === 'true');
 
@@ -162,6 +169,16 @@ export const appEnvSchema = base
      * operacional no painel do Supabase Auth (declarado no doc).
      */
     AUTH_REQUIRE_MFA_FOR_ADMINS: explicitBoolean,
+    /**
+     * Declaração de que o provedor de Auth exige confirmação de e-mail no
+     * cadastro (autoconfirm DESLIGADO no painel hospedado — configuração
+     * que o código não consegue verificar). Produção recusa o boot sem
+     * `true` explícito (2.7c-4): subir produção com autoconfirm ligado
+     * criaria conta confirmada sem prova de posse do e-mail. Staging de
+     * demonstração pode declarar `false` explicitamente e segue
+     * funcionando; local/test não exigem declaração.
+     */
+    AUTH_EMAIL_CONFIRMATION_REQUIRED: explicitBoolean.optional(),
     /** Chaves HMAC de supressão (PR 2.7a): opcionais no esquema; sem elas o
      * serviço de supressão falha fechado. Validadas por parseSuppressionKeyring. */
     SUPPRESSION_HMAC_KEYS: z.string().min(1).optional(),
@@ -189,6 +206,14 @@ export const appEnvSchema = base
   })
   .superRefine((env, ctx) => {
     checkHostedRuntime(env, ctx);
+    if (env.APP_ENV === 'production' && env.AUTH_EMAIL_CONFIRMATION_REQUIRED !== true) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AUTH_EMAIL_CONFIRMATION_REQUIRED'],
+        message:
+          'produção exige AUTH_EMAIL_CONFIRMATION_REQUIRED=true (confirmação de e-mail declarada; autoconfirm desligado no provedor)',
+      });
+    }
     // Base pública fora de localhost com APP_ENV local/test também é
     // deploy público com travas desligadas, mesmo sem sinal de hospedagem.
     if (env.APP_ENV === 'local' || env.APP_ENV === 'test') {
@@ -249,6 +274,17 @@ export const workerEnvSchema = base
      * Render web service). Opcional: sem PORT o worker não abre porta
      * nenhuma — comportamento anterior preservado em dev/CI/background. */
     PORT: z.coerce.number().int().min(1).max(65535).optional(),
+    /**
+     * Retenção parametrizada (2.7c-4, PD-13 aberto): cada prazo, em dias,
+     * só executa quando definido explicitamente aqui. Ausente ou vazio =
+     * expurgo desligado (fail-closed); valor inválido recusa o boot.
+     * Os pisos abaixo são trava de segurança contra prazo curto demais
+     * por engano (ex.: apagar histórico de exclusões com 1 dia), NÃO o
+     * prazo jurídico — PD-13 pode definir prazo maior, nunca menor.
+     */
+    RETENTION_ERASURE_REQUESTS_DAYS: retentionDays(365),
+    RETENTION_RAW_DAYS: retentionDays(30),
+    RETENTION_INBOUND_DAYS: retentionDays(7),
   })
   .superRefine((env, ctx) => {
     checkHostedRuntime(env, ctx);

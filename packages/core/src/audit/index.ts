@@ -60,6 +60,7 @@ export const AUDIT_METADATA_ALLOWLIST: Readonly<Record<string, readonly string[]
   'permission.revoked': ['purpose', 'revocationSource'],
   'recovery_list.created': ['universe', 'purpose', 'channels'],
   'recovery_list.calculated': ['counts', 'calculationVersion'],
+  'contact.exported': ['channelCount', 'permissionCount'],
   'contact.erased': [
     'reasonCode',
     'counts',

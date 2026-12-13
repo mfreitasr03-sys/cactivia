@@ -72,6 +72,7 @@ const IMPORT_STATUS: Record<ImportErrorCode, number> = {
 
 const RECORDS_STATUS: Record<RecordsErrorCode, number> = {
   contact_not_found: 404,
+  forbidden: 403,
 };
 
 const WHATSAPP_STATUS: Record<WhatsAppErrorCode, number> = {

@@ -1,4 +1,4 @@
-export type RecordsErrorCode = 'contact_not_found';
+export type RecordsErrorCode = 'contact_not_found' | 'forbidden';
 
 /** Erro de domínio da consulta de registros (PR 2.6c). Sem dados pessoais. */
 export class RecordsError extends Error {

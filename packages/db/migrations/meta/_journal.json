@@ -225,6 +225,13 @@
       "when": 1797177827000,
       "tag": "0031_auditoria_pacote_c",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797264227000,
+      "tag": "0032_etapa2_titular_retencao",
+      "breakpoints": true
     }
   ]
 }
