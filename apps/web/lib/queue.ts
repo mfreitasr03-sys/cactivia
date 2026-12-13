@@ -78,21 +78,18 @@ export async function stopImportPublisher(): Promise<void> {
 export { QUEUES };
 
 /**
- * Publicador da resposta do lead (fase WhatsApp): o webhook autenticado só
- * enfileira; o worker grava conversa, sinal e opt-out em contexto de
- * sistema. `singletonKey` por id do provedor evita duplicar a fila em
- * reentrega do webhook (a gravação também é idempotente no núcleo).
+ * Publicador da resposta do lead (Pacote C): telefone/corpo ficam em
+ * `app.whatsapp_inbound_events` sob RLS; a fila pg-boss (sem RLS) carrega
+ * só ids. `singletonKey` por evento evita duplicar a fila em reentrega
+ * do webhook (o processamento também é idempotente no núcleo).
  */
 export function publishWhatsAppInbound(payload: {
   organizationId: string;
-  phone: string;
-  body: string;
-  provider: string;
-  providerMessageId: string;
+  inboundEventId: string;
 }): Promise<string | null> {
   return getBoss().then((boss) =>
     boss.send(QUEUES.whatsappInbound.name, payload, {
-      singletonKey: `${payload.organizationId}:${payload.provider}:${payload.providerMessageId}`,
+      singletonKey: `${payload.organizationId}:${payload.inboundEventId}`,
     }),
   );
 }

@@ -38,16 +38,6 @@ describe('appEnvSchema', () => {
     ['hospedado Vercel com APP_ENV local', { VERCEL_ENV: 'production' }],
     ['hospedado Render com APP_ENV test', { APP_ENV: 'test', RENDER: 'true' }],
     ['base pública com APP_ENV local', { APP_BASE_URL: 'https://app.exemplo.com' }],
-    [
-      'MFA exigido em staging sem enrollment',
-      {
-        APP_ENV: 'staging',
-        APP_BASE_URL: 'https://demo.exemplo.com',
-        SUPABASE_URL: 'https://demo.supabase.co',
-        DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=no-verify',
-        AUTH_REQUIRE_MFA_FOR_ADMINS: 'true',
-      },
-    ],
     ['lista ausente', { ORG_CREATION_ALLOWED_EMAILS: undefined }],
     ['e-mail inválido na lista', { ORG_CREATION_ALLOWED_EMAILS: 'a@x.com,nao-email' }],
     ['chave de serviço no lugar da publicável', { SUPABASE_PUBLISHABLE_KEY: 'sb_secret_xyz' }],
@@ -196,9 +186,34 @@ describe('appEnvSchema — WhatsApp desligado por padrão', () => {
     expect(env.WHATSAPP_SENDING_ENABLED).toBe(true);
   });
 
+  it('MFA exigido em staging passa (enrollment existe, Pacote C)', () => {
+    const env = loadEnv(appEnvSchema, {
+      ...valid,
+      APP_ENV: 'staging',
+      APP_BASE_URL: 'https://demo.exemplo.com',
+      SUPABASE_URL: 'https://demo.supabase.co',
+      DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=no-verify',
+      AUTH_REQUIRE_MFA_FOR_ADMINS: 'true',
+    });
+    expect(env.AUTH_REQUIRE_MFA_FOR_ADMINS).toBe(true);
+  });
+
+  it('segredo do webhook com menos de 32 caracteres é recusado', () => {
+    expect(() =>
+      loadEnv(appEnvSchema, {
+        ...valid,
+        WHATSAPP_WEBHOOK_SECRET: 'curto-demais-1234567',
+        WHATSAPP_WEBHOOK_ORGANIZATION_ID: '00000000-0000-4000-8000-000000000001',
+      }),
+    ).toThrow(EnvValidationError);
+  });
+
   it('webhook exige segredo e organização juntos', () => {
     expect(() =>
-      loadEnv(appEnvSchema, { ...valid, WHATSAPP_WEBHOOK_SECRET: 'segredo-longo-123456' }),
+      loadEnv(appEnvSchema, {
+        ...valid,
+        WHATSAPP_WEBHOOK_SECRET: 'segredo-longo-de-teste-com-32-caracteres',
+      }),
     ).toThrow(EnvValidationError);
   });
 });

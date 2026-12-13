@@ -1,4 +1,5 @@
 import { LogoutButton } from '../auth/logout-button';
+import { MfaSettings } from './mfa-settings';
 
 export function AccountView({ email }: { email: string }) {
   return (
@@ -8,11 +9,8 @@ export function AccountView({ email }: { email: string }) {
           <dt className="text-tinta-suave">E-mail</dt>
           <dd className="font-semibold">{email}</dd>
         </div>
-        <div className="flex flex-col gap-1 px-5 py-4 sm:flex-row sm:justify-between">
-          <dt className="text-tinta-suave">Verificação em duas etapas</dt>
-          <dd>Disponível em uma próxima etapa</dd>
-        </div>
       </dl>
+      <MfaSettings />
       <div>
         <h2 className="text-lg font-bold">Sessão</h2>
         <p className="mt-1 mb-4 text-tinta-suave">Sair encerra o acesso neste navegador.</p>

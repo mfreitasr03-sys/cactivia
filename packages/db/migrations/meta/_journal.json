@@ -218,6 +218,13 @@
       "when": 1797171154273,
       "tag": "0030_whatsapp_abordagem",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797177827000,
+      "tag": "0031_auditoria_pacote_c",
+      "breakpoints": true
     }
   ]
 }

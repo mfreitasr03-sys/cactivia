@@ -84,11 +84,11 @@ export const QUEUES = {
     options: { expireInSeconds: 600, retryLimit: 1, retryDelay: 60, retryBackoff: true },
   },
   /**
-   * Resposta do lead no WhatsApp (fase WhatsApp): o webhook autenticado
-   * só enfileira; o worker grava a conversa, classifica o sinal e aplica
-   * opt-out (revogação + supressão) em contexto de sistema. Payload:
-   * { organizationId, phone, body, provider, providerMessageId } — a
-   * organização vem da instância configurada no ambiente, nunca do corpo.
+   * Resposta do lead no WhatsApp (Pacote C): o webhook autenticado grava
+   * telefone/corpo em `app.whatsapp_inbound_events` (RLS) e enfileira só
+   * { organizationId, inboundEventId } — PII fora da fila, que não tem
+   * RLS. O worker processa, classifica o sinal, aplica opt-out e apaga
+   * o evento. A organização vem da instância no ambiente, nunca do corpo.
    */
   whatsappInbound: {
     name: 'retorna-whatsapp-inbound',
