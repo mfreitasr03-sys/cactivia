@@ -28,12 +28,24 @@ Migration `0029_auditoria_pacote_b` (journal crescente, snapshot gerado).
 
 - **Grants mínimos enumerados** no migrate: a web só lê `version`/`queue`
   e lê/insere `job` e partições; o worker tem DML só nas tabelas
-  operacionais do pg-boss, sem apagar fila nem gravar `version`. Tabela nova
-  de upgrade nasce sem acesso da web até entrar na lista.
+  operacionais enumeradas e nas partições de job, sem apagar fila nem
+  gravar `version` — sem grant amplo em `all tables` (médio da auditoria
+  desta PR: o grant amplo anulava a enumeração). Default privileges de DML
+  do worker seguem só para partição de job nova nascer utilizável. Funções
+  do schema restritas ao runtime (`job_now`, `job_table_format`);
+  `create_queue`/`delete_queue`/`job_table_run*` são DDL só do migrador,
+  sem EXECUTE para worker/app nem via PUBLIC. Tabela nova de upgrade nasce
+  sem acesso da web até entrar na lista.
 - **Heartbeat do lease da importação:** fila espera batimento a cada 120 s
   (`heartbeatSeconds`), worker renova a cada 30 s; o lease de 900 s segue.
   Importação longa não é dada como morta nem reentregue em paralelo, e
   worker morto é detectado em ~2 min, não em 15.
+  **Ordem de deploy obrigatória:** (1) worker novo primeiro (renova o
+  batimento; sem `heartbeatSeconds` na fila ainda, é inofensivo);
+  (2) migrate depois (aplica `heartbeatSeconds: 120` na fila e os grants);
+  (3) web por último. Inverter 1 e 2 faz o monitor expirar importação em
+  andamento em 120 s, porque o worker antigo não renova. Na dúvida, pausar
+  importações na janela e conferir a fila antes de liberar.
 - **Reconciliador de `queued`:** a cada tique do varredor (15 min), o
   worker descobre importações presas em `queued` há mais de 5 min
   (`list_queued_imports`, só ids) e republica pela publicação idempotente

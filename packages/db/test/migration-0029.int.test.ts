@@ -186,6 +186,38 @@ describe('Pacote B — segunda barreira (0029)', () => {
     await expect(
       app.query(`insert into pgboss.queue (name) values ('fila-forjada')`),
     ).rejects.toMatchObject({ code: '42501' });
+    // Sem grant amplo em all tables (médio PR #52): worker não insere nem
+    // apaga em version, e nenhuma tabela do schema fora da enumeração
+    // (version/queue) aceita DELETE do worker além das operacionais.
+    await expect(worker.query(`delete from pgboss.version where false`)).rejects.toMatchObject({
+      code: '42501',
+    });
+    await expect(
+      worker.query(`insert into pgboss.version (version) values (0)`),
+    ).rejects.toMatchObject({ code: '42501' });
+    // Funções DDL do pg-boss só do migrador: worker/app sem EXECUTE em
+    // create_queue/delete_queue/job_table_run* (nem via PUBLIC).
+    const { rows: fnRows } = await migrator.query<{
+      proname: string;
+      worker: boolean;
+      app: boolean;
+    }>(
+      `select p.proname,
+              has_function_privilege('retorna_worker', p.oid, 'EXECUTE') as worker,
+              has_function_privilege('retorna_app', p.oid, 'EXECUTE') as app
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'pgboss'`,
+    );
+    for (const fn of fnRows) {
+      if (fn.proname === 'job_now' || fn.proname === 'job_table_format') {
+        expect(fn.worker, fn.proname).toBe(true);
+        expect(fn.app, fn.proname).toBe(true);
+      } else {
+        expect(fn.worker, fn.proname).toBe(false);
+        expect(fn.app, fn.proname).toBe(false);
+      }
+    }
+    expect(fnRows.map((r) => r.proname)).toContain('create_queue');
   });
 
   it('worker faz o claim do timekeeper em version.cron_on, sem tocar a coluna version', async () => {

@@ -89,7 +89,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
       alter default privileges in schema ${s}
         revoke usage, select on sequences from ${worker}, ${app};
       alter default privileges in schema ${s}
-        revoke execute on functions from ${worker}, ${app};
+        revoke execute on functions from public, ${worker}, ${app};
       grant usage on schema ${s} to ${worker}, ${app};
       grant create on schema ${s} to ${worker};
       grant select on ${s}.version, ${s}.queue to ${app}, ${worker};
@@ -101,7 +101,10 @@ export async function runMigrations(connectionString: string): Promise<void> {
         to ${worker};
       grant insert, update on ${s}.queue to ${worker};
       grant usage, select on all sequences in schema ${s} to ${worker};
-      grant select, insert, update, delete on all tables in schema ${s} to ${worker};
+      -- SEM grant amplo em all tables (médio da auditoria da PR #52): ele
+      -- anulava a enumeração acima e dava DML até em tabela futura do
+      -- schema. Worker fica só com o enumerado + partições de job abaixo
+      -- + default privileges (partição nova nasce com DML do worker).
       revoke insert, update, delete on ${s}.version from ${worker};
       grant update (cron_on, bam_on, flow_on, reindex_on, monitor_backoff_on)
         on ${s}.version to ${worker};
@@ -131,9 +134,19 @@ export async function runMigrations(connectionString: string): Promise<void> {
         where n.nspname = $1`,
       [PGBOSS_SCHEMA],
     );
+    // Funções restritas (médio PR #52): runtime só chama job_now e
+    // job_table_format. create_queue/delete_queue/job_table_run* são DDL
+    // do migrador — worker/app sem EXECUTE (inclusive via PUBLIC, que é o
+    // default do Postgres para função nova).
+    const runtimeFunctions = new Set(['job_now', 'job_table_format']);
     for (const fn of functions.rows) {
       const f = `${s}."${fn.proname.replaceAll('"', '""')}"(${fn.args})`;
-      await db.$client.query(`grant execute on function ${f} to ${worker}, ${app}`);
+      await db.$client.query(
+        runtimeFunctions.has(fn.proname)
+          ? `revoke execute on function ${f} from public;
+             grant execute on function ${f} to ${worker}, ${app};`
+          : `revoke execute on function ${f} from public, ${worker}, ${app};`,
+      );
     }
 
     // G-21/G-22 (migration 0024): grants do papel de monitor sobre o schema
