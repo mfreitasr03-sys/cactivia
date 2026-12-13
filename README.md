@@ -10,7 +10,9 @@ A CactivIA analisa históricos de CRM, identifica clientes e leads inativos, rec
 
 ## Status
 
-🟡 **Etapa 2 em conclusão — em fase final de preparação para staging e validação operacional.** Fundação técnica concluída (monorepo, banco com papéis separados e RLS, worker com fila e CI); importação de base, permissões, monitoramento e exclusão de contatos em grande volume em revisão final. Ver [roadmap](docs/development/roadmap.md).
+🟢 **Etapa 2 (Núcleo Operacional) completa e demonstrável em staging de demonstração** — [cactivia-demo.vercel.app](https://cactivia-demo.vercel.app), custo US$ 0 (planos gratuitos; limites em [ambientes](docs/development/environments.md)). O fluxo sem envio funciona de ponta a ponta: importação CSV → modelo canônico → permissões com evidência → Context Engine determinístico → elegibilidade → lista de reativação priorizada, com telas de contatos, importações e lista. A demonstração usa dados sintéticos e a declaração `demo-v1`, válida só em staging; produção segue sem declaração aprovada (fail-closed) e **não está provisionada**.
+
+**Ainda falta:** abordagem pelo WhatsApp e conversa/handoff (Etapas 3–7), integração com CRMs (hoje a entrada é CSV), e-mail (Etapa 9), extração por LLM (PR 2.10, depende de PD-08/PD-15) e o provisionamento de produção (PD-07/PD-09). Nenhuma mensagem é enviada a partir das listas atuais. Ver [roadmap](docs/development/roadmap.md) e [decisões pendentes](docs/open-decisions.md).
 
 ## Como funciona (visão curta)
 
@@ -26,13 +28,13 @@ A CactivIA analisa históricos de CRM, identifica clientes e leads inativos, rec
 | Camada | Escolha | Situação |
 |---|---|---|
 | Runtime | Node.js 24.23.0 (LTS), pnpm 10, TypeScript 6.0 estrito | Em uso |
-| Web/API | Next.js (App Router) | Em uso: rota de saúde |
-| Processamento assíncrono | Worker Node dedicado + pg-boss (fila em Postgres) | Em uso: job técnico |
+| Web/API | Next.js (App Router) | Em uso: telas do produto e API |
+| Processamento assíncrono | Worker Node dedicado + pg-boss (fila em Postgres) | Em uso: importação, exclusão assíncrona, expurgo |
 | Banco | PostgreSQL 17 (Supabase) + Drizzle | Em uso: papéis, migrações, RLS |
 | Autenticação | Supabase Auth (só no servidor, cookies httpOnly) | Em uso |
-| UI | Tailwind CSS + shadcn/ui | A partir das telas de produto |
-| IA | Camada própria agnóstica de fornecedor | Etapa 2 (porta e `FakeLlm`); provedor real no PR 2.10 |
-| Hospedagem | Vercel (web) + container (worker) + Supabase | Pendente (PD-07, PD-09) |
+| UI | Tailwind CSS, componentes próprios | Em uso: casca, contatos, importações, lista priorizada (temas claro/escuro) |
+| IA | Camada própria agnóstica de fornecedor | Porta e `FakeLlm`; Context Engine v1 determinístico em uso; provedor real no PR 2.10 (PD-08/PD-15) |
+| Hospedagem | Vercel (web) + Render (worker) + Supabase `sa-east-1` | Staging de demonstração no ar (US$ 0); produção pendente (PD-07, PD-09) |
 
 Justificativas em [`docs/architecture/architecture-decisions.md`](docs/architecture/architecture-decisions.md).
 

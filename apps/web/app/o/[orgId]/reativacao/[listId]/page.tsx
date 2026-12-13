@@ -213,7 +213,7 @@ export default async function ReativacaoListaPage({
               defaultValue={query ?? ''}
               placeholder="Buscar por nome ou empresa"
               aria-label="Buscar por nome ou empresa"
-              className="min-h-11 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-sm"
+              className="min-h-11 min-w-0 flex-1 rounded-full border border-linha bg-superficie px-4 text-base"
             />
           </SearchForm>
         </div>

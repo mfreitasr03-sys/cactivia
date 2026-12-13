@@ -1,6 +1,6 @@
 # Ambientes
 
-> Etapa 0. Valores de credenciais nunca vão para o repositório; só os nomes das variáveis (`.env.example`).
+> Valores de credenciais nunca vão para o repositório; só os nomes das variáveis (`.env.example`).
 
 ## Versões fixadas
 
@@ -20,6 +20,7 @@
 | `retorna_migrator` | `pnpm db:migrate` / `db:reset` | Criar schemas e tabelas (é o dono) | Superusuário, `BYPASSRLS`, criar papéis ou bancos |
 | `retorna_app` | Web (Next.js) | DML em `app` (sob RLS), enfileirar jobs | DDL, `BYPASSRLS`, acessar `ops`, assumir outro papel |
 | `retorna_worker` | Worker | DML em `app` (sob RLS), `ops`, fila | DDL, `BYPASSRLS`, criar filas, assumir outro papel |
+| `retorna_monitor` | Executor de monitoramento (G-21/G-22) | Leitura de estado operacional e registro dos checks (`ops.monitor_check_runs`) | DML de produto, DDL, `BYPASSRLS` |
 
 Regras invariáveis, cobertas por testes de integração:
 - Toda tabela do schema `app` tem RLS **habilitado e forçado** (teste-guarda).
@@ -71,19 +72,40 @@ As senhas no workflow são de um banco descartável do CI, não segredos.
 
 Variáveis dos testes de ponta a ponta (definidas no workflow): `E2E_BASE_URL` (web em `next start`), `E2E_MAIL_URL` (Mailpit do Supabase local, exportado por `tools/supabase-status-env.mjs`), `E2E_OWNER_EMAIL` (testes HTTP) e `E2E_UI_OWNER_EMAIL` (telas); os dois e-mails de dono entram em `ORG_CREATION_ALLOWED_EMAILS`. Nenhum teste usa chave de serviço.
 
-## Staging e produção
+## Staging de demonstração (no ar)
 
-Ainda não provisionados (dependem de PD-07 e PD-09). Quando forem:
+Ambiente de demonstração da Etapa 2, custo **US$ 0** (planos gratuitos), com dados sintéticos. Não é produção e não deve receber dados reais de clientes.
+
+| Item | Como está |
+|---|---|
+| Web | Vercel (plano gratuito) em [cactivia-demo.vercel.app](https://cactivia-demo.vercel.app), `APP_ENV=staging` |
+| Worker | Render (plano gratuito), com health HTTP mínimo atrás de `PORT` (`apps/worker/src/health.ts`) |
+| Banco | Supabase, região `sa-east-1` (São Paulo), migrações de `packages/db/migrations` aplicadas |
+| Declaração de importação | `demo-v1`, válida **só** em staging (`packages/config/src/declarations.ts`); em produção nenhuma versão está aprovada e a importação fica bloqueada (fail-closed) |
+| Segredos | Somente nos gerenciadores de cada plataforma; nunca em `.env` versionado |
+
+Limites conhecidos dos planos gratuitos (aceitos para demonstração, não para operação):
+
+- O worker gratuito **dorme após ~15 min sem uso**; a primeira importação depois disso espera ele acordar.
+- O worker roda longe do banco (outra região), então importações são lentas (minutos mesmo em bases pequenas de demonstração).
+- Sem garantia de disponibilidade, backup ou suporte dos planos gratuitos; limites de uso das plataformas podem pausar o ambiente.
+- **Exceção de TLS só neste staging:** as conexões com o banco usam `sslmode=no-verify` (criptografa sem verificar o certificado). É exceção do ambiente de demonstração e **não** pode ser copiada para produção, onde a verificação de certificado é obrigatória.
+
+## Produção
+
+Ainda não provisionada (depende de PD-07 e PD-09; o staging de demonstração não decide essas pendências). Quando for:
 
 | Item | Decisão |
 |---|---|
-| Banco | Projeto Supabase por ambiente, região proposta `sa-east-1` (PD-09) |
+| Banco | Projeto Supabase próprio, região proposta `sa-east-1` (PD-09) |
 | Papéis | `pnpm db:bootstrap` executado uma vez pelo admin do projeto; senhas geradas e guardadas no gerenciador de segredos |
 | Migrações | Etapa do pipeline de deploy com `DATABASE_URL_MIGRATOR`, antes do código novo (*expand/contract*) |
-| Web | Vercel, com `APP_ENV` e `DATABASE_URL_APP` como variáveis do projeto |
-| Worker | Container (PD-07) com `APP_ENV` e `DATABASE_URL_WORKER` |
-| Monitor | Render Cron (G-21/G-22, a cada 5 min) com `APP_ENV` e `DATABASE_URL_MONITOR` |
+| Web | Vercel, com `APP_ENV=production` e `DATABASE_URL_APP` como variáveis do projeto |
+| Worker | Container (PD-07) com `APP_ENV=production` e `DATABASE_URL_WORKER` |
+| Monitor | Cron a cada 5 min (G-21/G-22) com `APP_ENV` e `DATABASE_URL_MONITOR`; canal de alerta ainda aberto (G-22) |
 | Conexão do worker | Conexão direta ou *session pooler* (pg-boss mantém sessões longas); não usar *transaction pooler* |
+| TLS do banco | Verificação de certificado obrigatória; `sslmode=no-verify` é exceção exclusiva do staging de demonstração |
 | API de dados do Supabase | Não expor os schemas `app`, `ops` e `pgboss` (manter só os padrões) |
 | Segredos | Somente nos gerenciadores de cada plataforma; nunca em `.env` versionado |
 | `db:reset` | Bloqueado por código fora de `local`/`test` |
+| Declaração de importação | Nenhuma versão aprovada para produção até decisão de produto/jurídico; sem ela, importação bloqueada (fail-closed) |

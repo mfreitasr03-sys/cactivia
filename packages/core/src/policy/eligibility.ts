@@ -32,12 +32,14 @@ import {
  * refs, rulesVersion, evaluatedAt) no evento da própria operação.
  */
 
-export const ELIGIBILITY_RULES_VERSION = 'eligibility-v1';
+export const ELIGIBILITY_RULES_VERSION = 'eligibility-v2';
 
 export type EligibilityResult = 'eligible' | 'ineligible' | 'blocked' | 'unknown';
 export type EligibilityReason =
   | 'permission_granted'
   | 'no_channel'
+  | 'channel_invalid'
+  | 'permission_not_yet_valid'
   | 'no_evidence'
   | 'permission_expired'
   | 'permission_revoked'
@@ -91,6 +93,8 @@ export async function getPermissionTail(
 
 export interface DecideInput {
   channelFound: boolean;
+  /** is_valid do destino; canal inválido nunca é elegível (auditoria M13). */
+  channelValid: boolean;
   keyringOk: boolean;
   /** Existe block vigente, de versão fora do keyring, que PODERIA cobrir este escopo. */
   unverifiableBlockPossible: boolean;
@@ -118,11 +122,16 @@ export function decideEligibility(input: DecideInput): DecideOutput {
     };
   }
   if (!input.channelFound) return { result: 'ineligible', reason: 'no_channel' };
+  if (!input.channelValid) return { result: 'ineligible', reason: 'channel_invalid' };
   if (input.tails.length > 1) return { result: 'unknown', reason: 'inconsistent_data' };
   const tail = input.tails[0];
   if (!tail) return { result: 'ineligible', reason: 'no_evidence' };
   if (tail.status === 'revoked') {
     return { result: 'blocked', reason: 'permission_revoked', permissionRef: tail.id };
+  }
+  if (tail.capturedAt && new Date(tail.capturedAt) > input.at) {
+    // Evidência capturada no futuro não autoriza no presente (M13).
+    return { result: 'ineligible', reason: 'permission_not_yet_valid', permissionRef: tail.id };
   }
   if (tail.expiresAt && new Date(tail.expiresAt) <= input.at) {
     return { result: 'ineligible', reason: 'permission_expired', permissionRef: tail.id };
@@ -295,8 +304,10 @@ async function evaluateInTx(
     contactId: string;
     channel: string;
     valueNormalized: string;
+    isValid: boolean;
   }>(sql`
-    select contact_id as "contactId", channel, value_normalized as "valueNormalized"
+    select contact_id as "contactId", channel, value_normalized as "valueNormalized",
+           is_valid as "isValid"
       from app.contact_channels where id = ${input.contactChannelId}`);
   const channel = channelRows[0];
   if (!channel) {
@@ -342,6 +353,7 @@ async function evaluateInTx(
 
   const decided = decideEligibility({
     channelFound: true,
+    channelValid: channel.isValid,
     keyringOk: true,
     unverifiableBlockPossible: state.unverifiable,
     coveringSuppressionId: state.coveringId,
@@ -431,6 +443,7 @@ export interface EligibilityBatchDestination {
   contactId: string;
   channel: string;
   valueNormalized: string;
+  isValid: boolean;
 }
 
 function uuidList(ids: string[]) {
@@ -640,6 +653,7 @@ export async function evaluateEligibilityBatchInTx(
     const kind = valueKindForChannel(d.channel);
     const decided = decideEligibility({
       channelFound: true,
+      channelValid: d.isValid,
       keyringOk: true,
       unverifiableBlockPossible: state.unverifiableByCombo.get(`${kind}:${d.channel}`) ?? false,
       coveringSuppressionId: state.coveringByDestination.get(d.contactChannelId) ?? null,

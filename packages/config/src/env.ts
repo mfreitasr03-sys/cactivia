@@ -42,6 +42,63 @@ const emailList = z.string().transform((v, ctx) => {
 /** Booleano explícito: só "true" ou "false" (sem padrão). */
 const explicitBoolean = z.enum(['true', 'false']).transform((v) => v === 'true');
 
+/** Chave publicável: sb_publishable_ ou JWT legado com claim role=anon. */
+function isPublishableKey(v: string): boolean {
+  if (v.startsWith('sb_publishable_')) return v.length > 'sb_publishable_'.length;
+  const parts = v.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8')) as {
+      role?: unknown;
+    };
+    return payload.role === 'anon';
+  } catch {
+    return false;
+  }
+}
+
+type AppEnvName = z.infer<typeof appEnvName>;
+
+/**
+ * TLS do banco por ambiente (auditoria M6): produção exige verify-full
+ * (bundle CA do provedor); staging aceita no-verify como exceção
+ * documentada da demo (criptografa sem verificar identidade) mas nunca
+ * disable/prefer/allow, que podem cair para texto claro.
+ */
+function checkDatabaseTls(appEnv: AppEnvName, field: string, value: string, ctx: z.RefinementCtx) {
+  if (appEnv === 'local' || appEnv === 'test') return;
+  let sslmode: string | null;
+  try {
+    sslmode = new URL(value).searchParams.get('sslmode');
+  } catch {
+    return; // formato já recusado pelo schema da URL
+  }
+  if (appEnv === 'production' && sslmode !== 'verify-full') {
+    ctx.addIssue({
+      code: 'custom',
+      path: [field],
+      message: 'produção exige sslmode=verify-full',
+    });
+  }
+  if (
+    appEnv === 'staging' &&
+    !['verify-full', 'verify-ca', 'require', 'no-verify'].includes(sslmode ?? '')
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [field],
+      message: 'staging exige sslmode com TLS (no-verify é a exceção documentada da demo)',
+    });
+  }
+}
+
+function checkHttps(appEnv: AppEnvName, field: string, value: string, ctx: z.RefinementCtx) {
+  if (appEnv !== 'staging' && appEnv !== 'production') return;
+  if (new URL(value).protocol !== 'https:') {
+    ctx.addIssue({ code: 'custom', path: [field], message: 'staging/produção exigem https' });
+  }
+}
+
 export const appEnvSchema = base
   .extend({
     DATABASE_URL_APP: postgresUrl,
@@ -53,7 +110,10 @@ export const appEnvSchema = base
     SUPABASE_PUBLISHABLE_KEY: z
       .string()
       .min(1)
-      .refine((v) => !/service_role|sb_secret_/i.test(v), 'não use a chave de serviço'),
+      .refine(
+        isPublishableKey,
+        'use a chave publicável (sb_publishable_ ou JWT role=anon); nunca a de serviço',
+      ),
     ORG_CREATION_ALLOWED_EMAILS: emailList,
     /** Exigir MFA (aal2) de owner/admin. Só "true" após existir cadastro e recuperação de MFA. */
     AUTH_REQUIRE_MFA_FOR_ADMINS: explicitBoolean,
@@ -65,27 +125,41 @@ export const appEnvSchema = base
     ERASURE_SIGNING_PRIVATE_KEY: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
-    if (env.APP_ENV === 'production' && new URL(env.APP_BASE_URL).protocol !== 'https:') {
-      ctx.addIssue({ code: 'custom', path: ['APP_BASE_URL'], message: 'produção exige https' });
-    }
+    checkHttps(env.APP_ENV, 'APP_BASE_URL', env.APP_BASE_URL, ctx);
+    checkHttps(env.APP_ENV, 'SUPABASE_URL', env.SUPABASE_URL, ctx);
+    checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_APP', env.DATABASE_URL_APP, ctx);
   });
-export const workerEnvSchema = base.extend({
-  DATABASE_URL_WORKER: postgresUrl,
-  /** Chaves HMAC de supressão (Etapa 2.7c-2): OBRIGATÓRIAS no worker — sem
-   * elas o processo nem inicia (fail-fast); o gate falha fechado sem keyring. */
-  SUPPRESSION_HMAC_KEYS: z.string().min(1),
-  SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1),
-  /** Porta do health HTTP mínimo (hospedagem free que exige porta, ex.:
-   * Render web service). Opcional: sem PORT o worker não abre porta
-   * nenhuma — comportamento anterior preservado em dev/CI/background. */
-  PORT: z.coerce.number().int().min(1).max(65535).optional(),
-});
-export const migratorEnvSchema = base.extend({ DATABASE_URL_MIGRATOR: postgresUrl });
-export const monitorEnvSchema = base.extend({
-  DATABASE_URL_MONITOR: postgresUrl,
-  /** URL do heartbeat do UptimeRobot; sem ela, o executor não pinga. */
-  UPTIMEROBOT_HEARTBEAT_URL: httpUrl.optional(),
-});
+export const workerEnvSchema = base
+  .extend({
+    DATABASE_URL_WORKER: postgresUrl,
+    /** Chaves HMAC de supressão (Etapa 2.7c-2): OBRIGATÓRIAS no worker — sem
+     * elas o processo nem inicia (fail-fast); o gate falha fechado sem keyring. */
+    SUPPRESSION_HMAC_KEYS: z.string().min(1),
+    SUPPRESSION_HMAC_CURRENT_VERSION: z.string().min(1),
+    /** Porta do health HTTP mínimo (hospedagem free que exige porta, ex.:
+     * Render web service). Opcional: sem PORT o worker não abre porta
+     * nenhuma — comportamento anterior preservado em dev/CI/background. */
+    PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  })
+  .superRefine((env, ctx) => {
+    checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_WORKER', env.DATABASE_URL_WORKER, ctx);
+  });
+export const migratorEnvSchema = base
+  .extend({ DATABASE_URL_MIGRATOR: postgresUrl })
+  .superRefine((env, ctx) => {
+    checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_MIGRATOR', env.DATABASE_URL_MIGRATOR, ctx);
+  });
+export const monitorEnvSchema = base
+  .extend({
+    DATABASE_URL_MONITOR: postgresUrl,
+    /** URL do heartbeat do UptimeRobot; sem ela, o executor não pinga. */
+    UPTIMEROBOT_HEARTBEAT_URL: httpUrl.optional(),
+  })
+  .superRefine((env, ctx) => {
+    checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_MONITOR', env.DATABASE_URL_MONITOR, ctx);
+    if (env.UPTIMEROBOT_HEARTBEAT_URL)
+      checkHttps(env.APP_ENV, 'UPTIMEROBOT_HEARTBEAT_URL', env.UPTIMEROBOT_HEARTBEAT_URL, ctx);
+  });
 
 export type AppEnv = z.infer<typeof appEnvSchema>;
 export type WorkerEnv = z.infer<typeof workerEnvSchema>;

@@ -150,6 +150,8 @@ export function labelOrRaw(labels: Record<string, string>, code: string): string
 export const ELIGIBILITY_REASON_LABELS: Record<string, string> = {
   permission_granted: 'permissão vigente e nenhuma supressão aplicável',
   no_channel: 'destino não encontrado nesta organização',
+  channel_invalid: 'o canal registrado é inválido para abordagem',
+  permission_not_yet_valid: 'a evidência de autorização tem data futura',
   no_evidence: 'sem evidência de autorização para esta finalidade',
   permission_expired: 'a permissão registrada está expirada',
   permission_revoked: 'a permissão foi revogada',

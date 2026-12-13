@@ -850,13 +850,14 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     expect(await sweepJobCountSince(since)).toBe(0);
   }, 300_000);
 
-  it('L18: clock skew — NÃO testável localmente sem alterar o relógio do servidor (documentado)', () => {
-    // O pg-boss emite warning `clock_skew` quando o relógio do banco difere
-    // do relógio do processo em > 60 s. Não há como induzir isso sem acesso
-    // ao relógio do servidor; o agendamento continua (o warning é só
-    // observável). Registrado como limitação conhecida, não como PASS.
-    expect(true).toBe(true);
-  });
+  // it.todo, não it com asserção vazia: verde sem verificar nada inflava a
+  // contagem de testes aprovados. O pg-boss emite warning `clock_skew`
+  // quando o relógio do banco difere do relógio do processo em > 60 s. Não
+  // há como induzir isso sem acesso ao relógio do servidor; o agendamento
+  // continua (o warning é só observável). Limitação conhecida, não PASS.
+  it.todo(
+    'L18: clock skew — NÃO testável localmente sem alterar o relógio do servidor (documentado)',
+  );
   it('2.7c-5: fila e schedule do executor assíncrono existem; tique emite completed', async () => {
     const { rows: queues } = await migratorDb.execute<{ name: string }>(
       sql`select name from pgboss.queue where name = ${QUEUES.erasureAsync.name}`,

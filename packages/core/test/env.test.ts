@@ -41,7 +41,7 @@ describe('loadEnv', () => {
   it('PORT opcional do health HTTP: aceita válida, recusa fora da faixa', () => {
     const base = {
       APP_ENV: 'staging',
-      DATABASE_URL_WORKER: 'postgres://u@h:5432/db',
+      DATABASE_URL_WORKER: 'postgres://u@h:5432/db?sslmode=no-verify',
       SUPPRESSION_HMAC_KEYS: `v1:${Buffer.alloc(32, 1).toString('base64')}`,
       SUPPRESSION_HMAC_CURRENT_VERSION: 'v1',
     };

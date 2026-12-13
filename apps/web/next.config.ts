@@ -12,6 +12,12 @@ const config: NextConfig = {
           // O token de convite fica no fragmento (#); ainda assim, nunca enviar caminho completo a terceiros.
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'X-Frame-Options', value: 'DENY' },
+          {
+            key: 'Permissions-Policy',
+            value:
+              'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
+          },
+          // CSP completa com nonce vai no proxy.ts; aqui só o piso estático.
           { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
         ],

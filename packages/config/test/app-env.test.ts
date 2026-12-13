@@ -33,7 +33,74 @@ describe('appEnvSchema', () => {
     ['chave de serviço no lugar da publicável', { SUPABASE_PUBLISHABLE_KEY: 'sb_secret_xyz' }],
     ['produção sem https', { APP_ENV: 'production', APP_BASE_URL: 'http://app.retorna.com' }],
     ['URL inválida', { SUPABASE_URL: 'ftp://x' }],
+    [
+      'chave JWT service_role legada',
+      {
+        SUPABASE_PUBLISHABLE_KEY:
+          'eyJhbGciOiAiSFMyNTYifQ.eyJyb2xlIjogInNlcnZpY2Vfcm9sZSJ9.assinatura',
+      },
+    ],
+    ['chave qualquer fora da allowlist', { SUPABASE_PUBLISHABLE_KEY: 'qualquer-coisa' }],
+    [
+      'staging com SUPABASE_URL http',
+      {
+        APP_ENV: 'staging',
+        APP_BASE_URL: 'https://demo.exemplo.com',
+        SUPABASE_URL: 'http://demo.supabase.co',
+        DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=no-verify',
+      },
+    ],
+    [
+      'staging sem sslmode',
+      {
+        APP_ENV: 'staging',
+        APP_BASE_URL: 'https://demo.exemplo.com',
+        SUPABASE_URL: 'https://demo.supabase.co',
+      },
+    ],
+    [
+      'staging com sslmode=disable',
+      {
+        APP_ENV: 'staging',
+        APP_BASE_URL: 'https://demo.exemplo.com',
+        SUPABASE_URL: 'https://demo.supabase.co',
+        DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=disable',
+      },
+    ],
+    [
+      'produção com sslmode=no-verify',
+      {
+        APP_ENV: 'production',
+        APP_BASE_URL: 'https://app.exemplo.com',
+        SUPABASE_URL: 'https://prod.supabase.co',
+        DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=no-verify',
+      },
+    ],
   ])('recusa: %s', (_, override) => {
     expect(() => loadEnv(appEnvSchema, { ...valid, ...override })).toThrow(EnvValidationError);
+  });
+});
+
+describe('appEnvSchema — TLS/https/chave (auditoria M6)', () => {
+  it('staging aceita a exceção documentada sslmode=no-verify com https', () => {
+    const env = loadEnv(appEnvSchema, {
+      ...valid,
+      APP_ENV: 'staging',
+      APP_BASE_URL: 'https://demo.exemplo.com',
+      SUPABASE_URL: 'https://demo.supabase.co',
+      DATABASE_URL_APP: 'postgres://u:p@host:6543/db?sslmode=no-verify',
+    });
+    expect(env.APP_ENV).toBe('staging');
+  });
+  it('produção aceita verify-full e JWT legado role=anon', () => {
+    const env = loadEnv(appEnvSchema, {
+      ...valid,
+      APP_ENV: 'production',
+      APP_BASE_URL: 'https://app.exemplo.com',
+      SUPABASE_URL: 'https://prod.supabase.co',
+      SUPABASE_PUBLISHABLE_KEY: 'eyJhbGciOiAiSFMyNTYifQ.eyJyb2xlIjogImFub24ifQ.assinatura',
+      DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=verify-full',
+    });
+    expect(env.APP_ENV).toBe('production');
   });
 });
