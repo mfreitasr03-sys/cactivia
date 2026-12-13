@@ -58,9 +58,10 @@ export async function runMigrations(connectionString: string): Promise<void> {
     // Grants mínimos do pg-boss (auditoria Pacote B): antes, app tinha
     // SELECT/INSERT em TODAS as tabelas e worker DML completo, com default
     // privileges para tabelas futuras. Agora: revoga tudo e concede só o
-    // enumerado abaixo — tabela nova de upgrade do pg-boss nasce sem acesso
-    // (fail-closed) até entrar nesta lista. Partições de job (`job_*`) são
-    // criadas aqui no migrate (createQueue), então a enumeração as cobre.
+    // enumerado abaixo. Exceção: default privileges do worker nas tabelas do
+    // schema — partições de job e a fila interna do timekeeper nascem fora
+    // do migrate (no start do worker) e ele precisa de DML nelas; a web não
+    // tem default nenhum (fail-closed).
     // - app (web, só publica): SELECT em version/queue (start/send) e
     //   SELECT/INSERT em job/partições (send + leitura por PK).
     // - worker (consome/supervisiona/agenda): DML nas tabelas operacionais
@@ -70,7 +71,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
       revoke all on all sequences in schema ${s} from ${worker}, ${app};
       revoke all on all functions in schema ${s} from ${worker}, ${app};
       alter default privileges in schema ${s}
-        revoke select, insert, update, delete on tables from ${worker};
+        grant select, insert, update, delete on tables to ${worker};
       alter default privileges in schema ${s}
         revoke select, insert on tables from ${app};
       alter default privileges in schema ${s}

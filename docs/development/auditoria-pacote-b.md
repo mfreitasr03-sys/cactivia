@@ -5,9 +5,11 @@ Migration `0029_auditoria_pacote_b` (journal crescente, snapshot gerado).
 
 ## Banco — segunda barreira
 
-- **Default privileges revogados** (schema `app` e `pgboss`): tabela ou
-  sequência futura nasce sem acesso a `retorna_app`/`retorna_worker`
-  (fail-closed); cada migration concede o mínimo explicitamente.
+- **Default privileges revogados** no schema `app` (e para a web no
+  `pgboss`): tabela ou sequência futura nasce sem acesso
+  (fail-closed); cada migration concede o mínimo explicitamente. O worker
+  mantém default de DML só nas tabelas do `pgboss`, porque partições de job
+  e a fila interna do timekeeper nascem no start dele, fora do migrate.
 - **Intenção de expurgo não forjável:** policy de INSERT em
   `file_purge_intents` exige membership ativa owner/admin do usuário do
   contexto (funções controladas seguem o canal próprio). A função
@@ -27,7 +29,7 @@ Migration `0029_auditoria_pacote_b` (journal crescente, snapshot gerado).
 - **Grants mínimos enumerados** no migrate: a web só lê `version`/`queue`
   e lê/insere `job` e partições; o worker tem DML só nas tabelas
   operacionais do pg-boss, sem apagar fila nem gravar `version`. Tabela nova
-  de upgrade nasce sem acesso até entrar na lista.
+  de upgrade nasce sem acesso da web até entrar na lista.
 - **Heartbeat do lease da importação:** fila espera batimento a cada 120 s
   (`heartbeatSeconds`), worker renova a cada 30 s; o lease de 900 s segue.
   Importação longa não é dada como morta nem reentregue em paralelo, e
