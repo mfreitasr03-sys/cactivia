@@ -315,9 +315,17 @@ beforeAll(async () => {
     { userId: userB },
   );
   // Etapa 2.7c-5: uma solicitação de B para o controle da matriz.
-  await withTenant(app, orgB, async (tx) => tx.execute(rowFor['erasure_requests']!(orgB, userB)), {
-    userId: userB,
-  });
+  // Pacote B: a policy exige contato existente na org — semeia com o contato
+  // canônico de B (a tentativa cruzada A→B segue recusada pela policy).
+  await withTenant(
+    app,
+    orgB,
+    async (tx) =>
+      tx.execute(sql`insert into app.erasure_requests
+          (organization_id, contact_id, requested_by, reason_code, counts)
+        values (${orgB}, ${seedB.contact}, ${userB}, 'titular_request', '{}'::jsonb)`),
+    { userId: userB },
+  );
   // Etapa 2.8: um snapshot de B para o controle da matriz. Quem semeia é o
   // worker (contato só ele insere); a tentativa a partir de A, como web,
   // é recusada por privilégio/RLS.

@@ -30,7 +30,8 @@ export class SuppressionError extends Error {
       | 'invalid_input'
       | 'forbidden'
       | 'entry_not_found'
-      | 'invalid_state',
+      | 'invalid_state'
+      | 'reauth_required',
   ) {
     super(`suppression: ${code}`);
     this.name = 'SuppressionError';

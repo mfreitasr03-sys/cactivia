@@ -31,7 +31,7 @@ com flag explícita + provedor + credenciais completas no ambiente.
   no ambiente; sem isso responde 404. Ignora mensagens próprias e de
   grupo; idempotente pelo id do provedor. Opt-out revoga a permissão e
   cria supressão no mesmo ato.
-- **Persistência** (migration 0029): `app.whatsapp_approaches` e
+- **Persistência** (migration 0030): `app.whatsapp_approaches` e
   `app.whatsapp_messages`, RLS forçada, FKs compostas por organização,
   grants só de `retorna_app`, sem DELETE (exclusão do titular apaga por
   cascata do contato).

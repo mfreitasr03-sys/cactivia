@@ -294,6 +294,12 @@ export const TIMELINE_EVENT_TYPES = [
 ] as const;
 /** Tamanho máximo de cada parte do arquivo (não é o limite do arquivo inteiro). */
 export const IMPORT_FILE_PART_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * Teto de partes por arquivo (auditoria Pacote B): sem ele, partes de 1 byte
+ * transformam o limite de 20 MiB em milhões de linhas (DoS autenticado). O
+ * cliente envia partes de 4 MiB (≤6); 64 dá folga ampla sem abrir a torneira.
+ */
+export const IMPORT_FILE_MAX_PARTS = 64;
 
 const list = (values: readonly string[]) => sql.raw(values.map((v) => `'${v}'`).join(', '));
 
@@ -402,7 +408,10 @@ export const importFiles = appSchema.table(
       columns: [t.organizationId, t.importJobId],
       foreignColumns: [importJobs.organizationId, importJobs.id],
     }).onDelete('cascade'),
-    check('import_files_part_number', sql`${t.partNumber} >= 1`),
+    check(
+      'import_files_part_number',
+      sql`${t.partNumber} between 1 and ${sql.raw(String(IMPORT_FILE_MAX_PARTS))}`,
+    ),
     check(
       'import_files_part_size',
       sql`${t.byteSize} between 1 and ${sql.raw(String(IMPORT_FILE_PART_MAX_BYTES))}`,

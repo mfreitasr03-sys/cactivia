@@ -1,7 +1,9 @@
 import { PgBoss, type ConstructorOptions } from 'pg-boss';
 import { PGBOSS_SCHEMA, QUEUES } from '@retorna/core/jobs';
 import type { SuppressionKeyring } from '@retorna/core/config';
+import { sql } from 'drizzle-orm';
 import { createDatabase } from '@retorna/db';
+import type { ImportPublisher, ImportPublisherJob } from '@retorna/core/imports';
 import { exampleHandler } from './jobs/example';
 import { erasureAsyncHandler } from './jobs/erasure-async';
 import { filePurgeSweepHandler } from './jobs/file-purge-sweep';
@@ -63,6 +65,19 @@ export function createWorker(opts: WorkerOptions) {
     ...opts.bossOverrides,
   });
 
+  // Publicador para o reconciliador de `queued` (Pacote B): mesmo protocolo
+  // da web (send com id = jobId; leitura direta por PK em pgboss.job).
+  const importPublisher: ImportPublisher = {
+    async send(queueName, data, options) {
+      return boss.send(queueName, data, options);
+    },
+    async getJobById(id) {
+      const { rows } = await db.execute<ImportPublisherJob>(sql`
+        select id, name, state, data from pgboss.job where id = ${id}`);
+      return rows[0];
+    },
+  };
+
   async function start() {
     boss.on('error', (e) => console.error('pg-boss:', e.message));
     await boss.start();
@@ -114,7 +129,14 @@ export function createWorker(opts: WorkerOptions) {
     if (!opts.testQueueName) {
       await boss.work(
         QUEUES.import.name,
-        { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
+        {
+          batchSize: 1,
+          pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2,
+          // Heartbeat do lease (Pacote B): renova a cada 30 s; a fila espera
+          // batimento a cada 120 s e expira em 900 s — importação longa não
+          // é dada como morta nem reentregue em paralelo.
+          heartbeatRefreshSeconds: 30,
+        },
         importHandler(db, {
           holdTransactionMs: opts.importHoldTransactionMs,
           keyring: opts.suppressionKeyring,
@@ -123,7 +145,10 @@ export function createWorker(opts: WorkerOptions) {
       await boss.work(
         QUEUES.sweep.name,
         { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
-        filePurgeSweepHandler(db, { holdBetweenJobsMs: opts.sweepHoldBetweenJobsMs }),
+        filePurgeSweepHandler(db, {
+          holdBetweenJobsMs: opts.sweepHoldBetweenJobsMs,
+          importPublisher,
+        }),
       );
       await boss.work(
         QUEUES.whatsappInbound.name,

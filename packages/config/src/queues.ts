@@ -8,6 +8,8 @@ export interface QueueDefinition {
     retryLimit: number;
     retryDelay: number;
     retryBackoff: boolean;
+    /** Batimento esperado do worker (s); sem ele o monitor falha/reentrega. */
+    heartbeatSeconds?: number;
   };
 }
 
@@ -25,7 +27,16 @@ export const QUEUES = {
    */
   import: {
     name: 'retorna-import',
-    options: { expireInSeconds: 900, retryLimit: 3, retryDelay: 10, retryBackoff: true },
+    options: {
+      expireInSeconds: 900,
+      retryLimit: 3,
+      retryDelay: 10,
+      retryBackoff: true,
+      // Heartbeat do lease (auditoria Pacote B): importação longa renova o
+      // batimento a cada 30 s (worker); 120 s sem batimento = worker morto,
+      // sem esperar os 900 s do lease nem reentregar em paralelo.
+      heartbeatSeconds: 120,
+    },
   },
   /**
    * Varredor de intenções de expurgo (Etapa 2.7c-3, B1/X1 — D-B1-1).
