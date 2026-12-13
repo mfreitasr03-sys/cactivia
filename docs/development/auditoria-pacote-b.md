@@ -28,7 +28,7 @@ Migration `0029_auditoria_pacote_b` (journal crescente, snapshot gerado).
 
 - **Grants mínimos enumerados** no migrate: a web só lê `version`/`queue`
   e lê/insere `job` e partições; o worker tem DML só nas tabelas
-  operacionais do pg-boss, sem apagar fila nem gravar `version`. Tabela nova
+  operacionais do pg-boss, sem apagar fila. A web não grava em `version`/`queue`/`schedule`. Tabela nova
   de upgrade nasce sem acesso da web até entrar na lista.
 - **Heartbeat do lease da importação:** fila espera batimento a cada 120 s
   (`heartbeatSeconds`), worker renova a cada 30 s; o lease de 900 s segue.

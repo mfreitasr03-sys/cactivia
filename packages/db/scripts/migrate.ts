@@ -98,7 +98,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
       grant insert, update on ${s}.queue to ${worker};
       grant usage, select on all sequences in schema ${s} to ${worker};
       grant select, insert, update, delete on all tables in schema ${s} to ${worker};
-      revoke insert, update, delete on ${s}.version from ${worker};
+      grant insert, update, delete on ${s}.version to ${worker};
       revoke delete on ${s}.queue from ${worker};
     `);
     // Partições de job existentes (uma por fila) + funções auxiliares do
