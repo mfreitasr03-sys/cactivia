@@ -167,15 +167,18 @@ describe('Pacote B — segunda barreira (0029)', () => {
     expect(acl).not.toContain('retorna_worker=');
   });
 
-  it('grants pg-boss mínimos: app não apaga job nem grava schedule; worker não cria fila', async () => {
+  it('grants pg-boss mínimos: app não apaga job nem grava schedule; worker não apaga fila', async () => {
     await expect(app.query(`delete from pgboss.job where false`)).rejects.toMatchObject({
       code: '42501',
     });
     await expect(
       app.query(`insert into pgboss.schedule (name, cron) values ('x', '* * * * *')`),
     ).rejects.toMatchObject({ code: '42501' });
+    await expect(worker.query(`delete from pgboss.queue where false`)).rejects.toMatchObject({
+      code: '42501',
+    });
     await expect(
-      worker.query(`insert into pgboss.queue (name) values ('fila-forjada')`),
+      app.query(`insert into pgboss.queue (name) values ('fila-forjada')`),
     ).rejects.toMatchObject({ code: '42501' });
   });
 

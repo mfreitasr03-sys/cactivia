@@ -64,7 +64,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
     // - app (web, só publica): SELECT em version/queue (start/send) e
     //   SELECT/INSERT em job/partições (send + leitura por PK).
     // - worker (consome/supervisiona/agenda): DML nas tabelas operacionais
-    //   que o pg-boss usa; sem INSERT/DELETE em queue/version.
+    //   que o pg-boss usa (o timekeeper cria a fila interna no start); sem DELETE em queue nem INSERT em version.
     await db.$client.query(`
       revoke all on all tables in schema ${s} from ${worker}, ${app};
       revoke all on all sequences in schema ${s} from ${worker}, ${app};
@@ -85,7 +85,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
         ${s}.schedule, ${s}.instance, ${s}.warning, ${s}.subscription,
         ${s}.job_dependency, ${s}.queue_stats, ${s}.bam
         to ${worker};
-      grant update on ${s}.queue to ${worker};
+      grant insert, update on ${s}.queue to ${worker};
     `);
     // Partições de job existentes (uma por fila) + funções auxiliares do
     // pg-boss (job_now etc.), enumeradas do catálogo neste migrate.
