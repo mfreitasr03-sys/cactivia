@@ -217,7 +217,10 @@ export function OrgHomeView({
             aria-valuenow={progress}
             className="mt-4 block h-2 overflow-hidden rounded-full bg-linha"
           >
-            <span className="block h-full rounded-full bg-acao" style={{ width: `${progress}%` }} />
+            <span
+              className="block h-full rounded-full bg-petroleo"
+              style={{ width: `${progress}%` }}
+            />
           </span>
         ) : null}
       </PendingLink>

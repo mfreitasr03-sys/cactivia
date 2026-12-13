@@ -1,3 +1,4 @@
+import { PendingLink } from '../../components/app/pending-link';
 import { AuthShell } from '../../components/auth/auth-shell';
 import { LoginForm } from '../../components/auth/login-form';
 import { safeNextPath } from '../../lib/http';
@@ -17,9 +18,9 @@ export default async function EntrarPage({
       footer={
         <>
           Ainda não tem conta?{' '}
-          <a href="/cadastro" className="font-semibold text-petroleo hover:underline">
+          <PendingLink href="/cadastro" className="font-semibold text-petroleo hover:underline">
             Criar conta
-          </a>
+          </PendingLink>
         </>
       }
     >

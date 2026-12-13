@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useTransition } from 'react';
-import Link from 'next/link';
+import { PendingLink } from './pending-link';
 import { useRouter } from 'next/navigation';
 import { Alert } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -121,7 +121,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
   }
 
   const chip = (active: boolean) =>
-    `inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold ${
+    `inline-flex min-h-12 items-center rounded-full px-4 text-sm font-semibold ${
       active
         ? 'bg-petroleo text-sobre-acento'
         : 'border border-linha bg-superficie text-tinta-suave hover:text-tinta'
@@ -148,7 +148,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
           onChange={(e) => setName(e.target.value)}
           placeholder="Ex.: Leads parados de novembro"
           maxLength={120}
-          className="min-h-11 rounded-[var(--radius-campo)] border border-linha bg-papel px-3 text-base font-normal"
+          className="min-h-12 rounded-[var(--radius-campo)] border border-linha bg-papel px-3 text-base font-normal"
         />
       </label>
       <fieldset className="grid gap-2">
@@ -197,12 +197,12 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
       </fieldset>
       {createdListId ? (
         <p className="text-sm">
-          <Link
+          <PendingLink
             href={`/o/${orgId}/reativacao/${createdListId}`}
             className="font-semibold text-petroleo underline"
           >
             Abrir a lista criada
-          </Link>
+          </PendingLink>
         </p>
       ) : null}
       <div className="flex flex-wrap gap-3">

@@ -4,19 +4,39 @@ import Link, { useLinkStatus } from 'next/link';
 import type { ReactNode } from 'react';
 
 /**
- * Link com feedback imediato de navegação: ao clicar, o item mostra um
- * indicador de carregamento (e `aria-busy`) enquanto a próxima tela não
- * chega — sem apagar a lista nem a navegação. Sem isso, abrir um detalhe
- * lento parecia clique perdido (teste da demo, 3 rodadas).
+ * Link de navegação interna do produto: navegação SPA com feedback
+ * imediato de clique (indicador + texto "Carregando…" para leitor de
+ * tela e para quem usa movimento reduzido, em que o giro é lento).
+ * Toda navegação interna usa este componente — `<a href>` recarrega a
+ * página inteira (HTML + JS + tema + sessão) a cada toque, e `Link`
+ * comum não sinaliza o clique em tela lenta, virando toque repetido.
+ *
+ * Prefetch no padrão automático do Next (sem `prefetch`): em rota
+ * dinâmica ele baixa só o esqueleto de carregamento e o layout
+ * compartilhado, não o RSC completo. Forçar prefetch completo baixaria
+ * a página inteira de cada link visível — todas as rotas da casca,
+ * cada linha de lista e cada organização — gastando rede e servidor
+ * com destinos que talvez nunca sejam abertos. Só passar `prefetch`
+ * explicitamente onde houver motivo medido.
+ *
+ * Exceção deliberada: links de recuperação para `/` (erro de segmento,
+ * convite inválido, 404) usam `<a href="/">` com recarga total, para
+ * sair de qualquer estado quebrado do cliente em vez de navegar por
+ * cima dele.
  */
 function PendingIndicator() {
   const { pending } = useLinkStatus();
   if (!pending) return null;
   return (
-    <span
-      aria-hidden="true"
-      className="ml-2 inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent align-[-2px] opacity-70"
-    />
+    <>
+      <span
+        aria-hidden="true"
+        className="indicador-carregando ml-2 inline-block h-4 w-4 shrink-0 rounded-full border-2 border-current border-t-transparent align-[-2px] opacity-70"
+      />
+      <span className="sr-only" role="status">
+        Carregando…
+      </span>
+    </>
   );
 }
 
@@ -38,6 +58,7 @@ export function PendingLink({
   ariaLabel,
   ariaCurrent,
   title,
+  prefetch,
   children,
 }: {
   href: string;
@@ -45,11 +66,14 @@ export function PendingLink({
   ariaLabel?: string;
   ariaCurrent?: 'page';
   title?: string;
+  /** Sem valor = padrão automático do Next (só esqueleto/layout). */
+  prefetch?: boolean | null;
   children: ReactNode;
 }) {
   return (
     <Link
       href={href}
+      prefetch={prefetch}
       className={className}
       aria-label={ariaLabel}
       aria-current={ariaCurrent}

@@ -9,6 +9,7 @@ export default function NotFound() {
       <p className="text-tinta-suave">
         O endereço não existe ou você não tem acesso a esta organização.
       </p>
+      {/* Recarga total de propósito: recuperação sai de qualquer estado quebrado. */}
       <a href="/" className={buttonClasses('secundario')}>
         Ir para o início
       </a>
