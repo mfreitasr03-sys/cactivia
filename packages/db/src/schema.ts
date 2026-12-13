@@ -1604,12 +1604,9 @@ export const whatsappApproaches = appSchema.table(
   },
   (t) => [
     unique('whatsapp_approaches_org_id').on(t.organizationId, t.id),
-    unique('whatsapp_approaches_candidate').on(
-      t.organizationId,
-      t.listId,
-      t.contactId,
-      t.contactChannelId,
-    ),
+    // Cadência é por LEAD (contato + canal), não por lista: nova lista não
+    // reinicia as 3 mensagens do mesmo contato (Pacote C).
+    unique('whatsapp_approaches_lead').on(t.organizationId, t.contactId, t.contactChannelId),
     index('whatsapp_approaches_org_status_idx').on(t.organizationId, t.status, t.updatedAt.desc()),
     foreignKey({
       name: 'whatsapp_approaches_list_fk',
@@ -1708,6 +1705,43 @@ export const whatsappMessages = appSchema.table(
       'whatsapp_messages_direction_shape',
       sql`(${t.direction} = 'outbound') = (${t.cadenceStep} is not null)
         AND (${t.direction} = 'inbound') = (${t.receivedAt} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * Evento inbound do WhatsApp aguardando processamento (Pacote C): o webhook
+ * autenticado grava telefone/corpo AQUI, sob RLS da organização, e a fila
+ * pg-boss carrega só { organizationId, inboundEventId } — PII fora da fila
+ * (sem RLS). O worker processa e apaga a linha (DELETE só do worker):
+ * retenção mínima, replay protegido pela idempotência de whatsapp_messages.
+ */
+export const whatsappInboundEvents = appSchema.table(
+  'whatsapp_inbound_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    provider: text('provider').notNull(),
+    providerMessageId: text('provider_message_id').notNull(),
+    phone: text('phone').notNull(),
+    body: text('body').notNull(),
+    ...timestamps,
+  },
+  (t) => [
+    unique('whatsapp_inbound_events_org_id').on(t.organizationId, t.id),
+    unique('whatsapp_inbound_events_provider_id').on(
+      t.organizationId,
+      t.provider,
+      t.providerMessageId,
+    ),
+    check(
+      'whatsapp_inbound_events_body_len',
+      sql`char_length(btrim(${t.body})) between 1 and 4096`,
+    ),
+    check('whatsapp_inbound_events_phone_len', sql`char_length(${t.phone}) between 8 and 32`),
+    check(
+      'whatsapp_inbound_events_provider_len',
+      sql`char_length(${t.provider}) between 1 and 32 and char_length(${t.providerMessageId}) between 1 and 200`,
     ),
   ],
 );

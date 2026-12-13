@@ -28,8 +28,22 @@ async function pageAuthClient() {
  * Sessão obrigatória na própria página (não só no layout). Sem sessão válida,
  * redireciona para /entrar com retorno para o caminho atual.
  */
-export async function requireSessionPage(currentPath: string): Promise<SessionUser> {
-  const user = await optionalSessionPage();
+export async function requireSessionPage(
+  currentPath: string,
+  opts: { allowMfaStepUp?: boolean } = {},
+): Promise<SessionUser> {
+  let user: SessionUser | null;
+  try {
+    user = await requireUser(await pageAuthClient(), {
+      revalidate: true,
+      allowMfaStepUp: opts.allowMfaStepUp,
+    });
+  } catch (e) {
+    if (!(e instanceof AuthError)) throw e;
+    // aal1 com fator verificado: só a Conta (verificar a sessão) abre.
+    if (e.code === 'mfa_required') redirect('/conta');
+    user = null;
+  }
   if (!user) redirect(`/entrar?next=${encodeURIComponent(safeNextPath(currentPath))}`);
   return user;
 }
@@ -38,7 +52,8 @@ export async function requireSessionPage(currentPath: string): Promise<SessionUs
 export async function optionalSessionPage(): Promise<SessionUser | null> {
   try {
     // Páginas exibem PII: revalidar no Auth (sessão revogada não lê até o JWT expirar).
-    return await requireUser(await pageAuthClient(), { revalidate: true });
+    // Raiz decide o destino: step-up pendente vai para a Conta, não some.
+    return await requireUser(await pageAuthClient(), { revalidate: true, allowMfaStepUp: true });
   } catch (e) {
     if (!(e instanceof AuthError)) throw e;
     return null;

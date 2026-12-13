@@ -23,6 +23,13 @@ const auth = {
     };
   }),
   updateUser: vi.fn(async () => ({ data: {}, error: null as null | Error })),
+  mfa: {
+    getAuthenticatorAssuranceLevel: vi.fn(async () => ({
+      data: { currentLevel: 'aal1', nextLevel: 'aal1' },
+      error: null as null | Error,
+    })),
+    listFactors: vi.fn(async () => ({ data: { totp: [] }, error: null as null | Error })),
+  },
   signOut: vi.fn(async () => {
     setAll([{ name: 'sb-t-auth-token', value: '', options: { maxAge: 0 } }], {});
     return { error: null };
@@ -65,6 +72,18 @@ describe('rotas de autenticação', () => {
     expect(c).toMatch(/HttpOnly/i);
     expect(c).toMatch(/SameSite=lax/i);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
+  });
+
+  it('login sem conseguir confirmar MFA falha fechado: 503 e sessão encerrada', async () => {
+    auth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValueOnce({
+      data: null as never,
+      error: new Error('mfa down'),
+    });
+    const { POST } = await import('../app/auth/login/route');
+    const res = await POST(post('/auth/login', creds));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'mfa_unavailable' });
+    expect(auth.signOut).toHaveBeenCalled();
   });
 
   it('login com falha: erro genérico, sem cookie', async () => {

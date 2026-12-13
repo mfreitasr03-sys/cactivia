@@ -238,6 +238,12 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
           (organization_id, approach_id, direction, cadence_step, body, status,
            idempotency_key, created_by)
         select ${org}, id, 'outbound', 1, 'x', 'blocked', ${randomUUID()}, ${actor} from ap`,
+  // Pacote C. Evento inbound staged: a web insere sob RLS da org;
+  // worker lê/apaga, monitor sem acesso.
+  whatsapp_inbound_events: (org) =>
+    sql`insert into app.whatsapp_inbound_events
+          (organization_id, provider, provider_message_id, phone, body)
+        values (${org}, 'fake', ${randomUUID()}, '+5511999990000', 'oi')`,
   // Etapa 2.8. Snapshot de contexto: web e worker gravam (INSERT sob RLS da
   // org); a cadeia contato → snapshot nasce na mesma instrução, então a
   // recusa vem da RLS. Sem UPDATE/DELETE para papéis de execução.
@@ -364,6 +370,15 @@ beforeAll(async () => {
                 ${randomUUID()}, ${userB})`);
     },
     { userId: userB },
+  );
+  // Pacote C: um evento inbound de B para o controle da matriz.
+  await withTenant(
+    app,
+    orgB,
+    async (tx) => tx.execute(rowFor['whatsapp_inbound_events']!(orgB, userB)),
+    {
+      userId: userB,
+    },
   );
   // Etapa 2.9: uma lista e um candidato de B para o controle da matriz.
   // Quem semeia é a web (dona das tabelas), sobre o contato canônico de B.

@@ -124,15 +124,19 @@ const APPROACH_COLUMNS = sql`
   contact_channel_id as "contactChannelId", status, qualification,
   cadence_step as "cadenceStep", handed_off_at::text as "handedOffAt"`;
 
-async function readApproachByCandidate(
+/**
+ * Abordagem do LEAD (contato + canal), não da lista: cadência de 3 é do
+ * contato — nova lista não reinicia (Pacote C, unique no banco).
+ */
+async function readApproachByLead(
   tx: Tx,
-  listId: string,
   contactId: string,
+  contactChannelId: string,
 ): Promise<ApproachRow | null> {
   const { rows } = await tx.execute<ApproachRow>(sql`
     select ${APPROACH_COLUMNS} from app.whatsapp_approaches
-     where list_id = ${listId} and contact_id = ${contactId}
-     order by created_at desc limit 1`);
+     where contact_id = ${contactId} and contact_channel_id = ${contactChannelId}
+     limit 1`);
   return rows[0] ?? null;
 }
 
@@ -249,7 +253,7 @@ export async function getWhatsAppConversation(
       }
       throw e;
     }
-    const approach = await readApproachByCandidate(tx, listId, contactId);
+    const approach = await readApproachByLead(tx, contactId, candidate.contactChannelId);
     return {
       approach: approach ? await toApproachView(tx, approach) : null,
       hasWhatsAppChannel: true,
@@ -270,16 +274,16 @@ export async function startWhatsAppApproach(
   return withMember(db, ctx, async (tx, member) => {
     assertWriteRole(member.role);
     const candidate = await readCandidateWhatsApp(tx, listId, contactId);
-    const existing = await readApproachByCandidate(tx, listId, contactId);
+    const existing = await readApproachByLead(tx, contactId, candidate.contactChannelId);
     if (existing) return toApproachView(tx, existing);
     const { rows } = await tx.execute<ApproachRow>(sql`
       insert into app.whatsapp_approaches
         (organization_id, list_id, contact_id, contact_channel_id, channel, created_by)
       values (${ctx.organizationId}, ${listId}, ${contactId},
               ${candidate.contactChannelId}, 'whatsapp', ${ctx.userId})
-      on conflict (organization_id, list_id, contact_id, contact_channel_id) do nothing
+      on conflict (organization_id, contact_id, contact_channel_id) do nothing
       returning ${APPROACH_COLUMNS}`);
-    const row = rows[0] ?? (await readApproachByCandidate(tx, listId, contactId))!;
+    const row = rows[0] ?? (await readApproachByLead(tx, contactId, candidate.contactChannelId))!;
     if (rows[0]) {
       await recordAudit(tx, {
         organizationId: ctx.organizationId,
@@ -339,7 +343,7 @@ async function recordBlockedAttemptInTx(
       eligibilityReason: input.eligibility?.reason ?? null,
     },
   });
-  const fresh = await readApproachByCandidate(tx, approach.listId, approach.contactId);
+  const fresh = await readApproachByLead(tx, approach.contactId, approach.contactChannelId);
   return toApproachView(tx, fresh ?? approach);
 }
 
@@ -387,20 +391,21 @@ export async function sendNextWhatsAppMessage(
   const reservation: Reservation = await withMember(db, ctx, async (tx, member) => {
     assertWriteRole(member.role);
     const candidate = await readCandidateWhatsApp(tx, input.listId, input.contactId);
-    let approach = await readApproachByCandidate(tx, input.listId, input.contactId);
+    let approach = await readApproachByLead(tx, input.contactId, candidate.contactChannelId);
     if (!approach) {
       const { rows } = await tx.execute<ApproachRow>(sql`
         insert into app.whatsapp_approaches
           (organization_id, list_id, contact_id, contact_channel_id, channel, created_by)
         values (${ctx.organizationId}, ${input.listId}, ${input.contactId},
                 ${candidate.contactChannelId}, 'whatsapp', ${ctx.userId})
-        on conflict (organization_id, list_id, contact_id, contact_channel_id) do nothing
+        on conflict (organization_id, contact_id, contact_channel_id) do nothing
         returning ${APPROACH_COLUMNS}`);
-      approach = rows[0] ?? (await readApproachByCandidate(tx, input.listId, input.contactId))!;
+      approach =
+        rows[0] ?? (await readApproachByLead(tx, input.contactId, candidate.contactChannelId))!;
     }
     await lockApproach(tx, approach.id);
     // Reverificação completa sob a trava — nada do estado anterior vale.
-    approach = (await readApproachByCandidate(tx, input.listId, input.contactId))!;
+    approach = (await readApproachByLead(tx, input.contactId, candidate.contactChannelId))!;
     const { rows: dup } = await tx.execute<{ id: string }>(sql`
       select id from app.whatsapp_messages
        where idempotency_key = ${input.idempotencyKey} limit 1`);
@@ -487,7 +492,7 @@ export async function sendNextWhatsAppMessage(
   // Reverificação imediatamente antes da rede: se uma resposta/opt-out
   // entrou entre a reserva e agora, nada sai e o passo é devolvido.
   const stillSending = await withMember(db, ctx, async (tx) => {
-    const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
+    const fresh = await readApproachByLead(tx, approach.contactId, approach.contactChannelId);
     return fresh?.status === 'sending' && fresh.cadenceStep === step;
   });
   if (!stillSending) {
@@ -509,7 +514,7 @@ export async function sendNextWhatsAppMessage(
         entityId: approach.id,
         metadata: { block: 'reply_received' },
       });
-      const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
+      const fresh = await readApproachByLead(tx, approach.contactId, approach.contactChannelId);
       return toApproachView(tx, fresh!);
     });
     return { outcome: 'blocked', approach: view, block: 'reply_received' };
@@ -542,7 +547,7 @@ export async function sendNextWhatsAppMessage(
         entityId: approach.id,
         metadata: { cadenceStep: step, provider: provider!.name },
       });
-      const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
+      const fresh = await readApproachByLead(tx, approach.contactId, approach.contactChannelId);
       return toApproachView(tx, fresh!);
     });
     return { outcome: 'sent', approach: view, messageId };
@@ -571,7 +576,7 @@ export async function sendNextWhatsAppMessage(
         entityId: approach.id,
         metadata: { cadenceStep: step, provider: provider!.name, failureReason },
       });
-      const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
+      const fresh = await readApproachByLead(tx, approach.contactId, approach.contactChannelId);
       return toApproachView(tx, fresh!);
     });
     return { outcome: 'failed', approach: view, failureReason };
@@ -587,7 +592,13 @@ export async function handOffWhatsAppApproach(
 ): Promise<WhatsAppApproachView> {
   return withMember(db, ctx, async (tx, member) => {
     assertWriteRole(member.role);
-    const approach = await readApproachByCandidate(tx, listId, contactId);
+    const candidate = await readCandidateWhatsApp(tx, listId, contactId).catch((e: unknown) => {
+      if (e instanceof WhatsAppError && e.code === 'no_whatsapp_channel') return null;
+      throw e;
+    });
+    const approach = candidate
+      ? await readApproachByLead(tx, contactId, candidate.contactChannelId)
+      : null;
     if (!approach) throw new WhatsAppError('approach_not_found', 'Abordagem não encontrada.');
     if (approach.status === 'handed_off') return toApproachView(tx, approach);
     if (approach.qualification !== 'interested' || approach.status !== 'handoff_ready') {
@@ -656,11 +667,12 @@ export async function recordInboundWhatsAppMessage(
     const { rows: approaches } = await tx.execute<ApproachRow>(sql`
       select ${APPROACH_COLUMNS} from app.whatsapp_approaches
        where contact_id = ${channel.contactId}
-       order by created_at desc limit 1`);
+         and contact_channel_id = ${channel.contactChannelId}
+       limit 1`);
     const found = approaches[0];
     if (!found) return { outcome: 'ignored_no_approach' as const, signal: null };
     await lockApproach(tx, found.id);
-    const approach = (await readApproachByCandidate(tx, found.listId, found.contactId))!;
+    const approach = (await readApproachByLead(tx, found.contactId, found.contactChannelId))!;
 
     const { rows: inserted } = await tx.execute<{ id: string }>(sql`
       insert into app.whatsapp_messages
@@ -720,4 +732,84 @@ export async function recordInboundWhatsAppMessage(
     });
     return { outcome: 'recorded' as const, signal };
   });
+}
+
+/**
+ * Staging do evento inbound (Pacote C): telefone/corpo ficam em
+ * `app.whatsapp_inbound_events`, sob RLS da organização — a fila pg-boss
+ * (sem RLS) carrega só { organizationId, inboundEventId }. Idempotente
+ * pelo id do provedor: reentrega do webhook devolve o mesmo evento.
+ */
+export async function stageWhatsAppInboundEvent(
+  db: Database,
+  organizationId: string,
+  input: { phone: string; body: string; provider: string; providerMessageId: string },
+): Promise<{ inboundEventId: string; duplicate: boolean }> {
+  const body = input.body?.trim() ?? '';
+  if (!body || body.length > 4096 || !input.providerMessageId?.trim()) {
+    throw new WhatsAppError('invalid_input', 'Mensagem recebida inválida.');
+  }
+  return withTenant(db, organizationId, async (tx) => {
+    const { rows } = await tx.execute<{ id: string }>(sql`
+      insert into app.whatsapp_inbound_events
+        (organization_id, provider, provider_message_id, phone, body)
+      values (${organizationId}, ${input.provider}, ${input.providerMessageId},
+              ${input.phone}, ${body})
+      on conflict (organization_id, provider, provider_message_id) do nothing
+      returning id`);
+    if (rows[0]) return { inboundEventId: rows[0].id, duplicate: false };
+    const { rows: existing } = await tx.execute<{ id: string }>(sql`
+      select id from app.whatsapp_inbound_events
+       where provider = ${input.provider}
+         and provider_message_id = ${input.providerMessageId}
+       limit 1`);
+    return { inboundEventId: existing[0]!.id, duplicate: true };
+  });
+}
+
+/**
+ * Processa o evento staged e apaga a linha (retenção mínima da PII).
+ * Falha no processamento mantém o evento para o retry da fila; replay
+ * após apagar é protegido pela idempotência de whatsapp_messages.
+ * Evento inexistente (já processado/apagado) é duplicate, sem erro.
+ */
+export async function processWhatsAppInboundEvent(
+  db: Database,
+  organizationId: string,
+  keyring: SuppressionKeyring | null,
+  inboundEventId: string,
+): Promise<InboundWhatsAppResult> {
+  const event = await withTenant(db, organizationId, async (tx) => {
+    const { rows } = await tx.execute<{
+      phone: string;
+      body: string;
+      provider: string;
+      providerMessageId: string;
+    }>(sql`
+      select phone, body, provider, provider_message_id as "providerMessageId"
+        from app.whatsapp_inbound_events
+       where id = ${inboundEventId}
+       limit 1`);
+    return rows[0] ?? null;
+  });
+  if (!event) return { outcome: 'duplicate', signal: null };
+  const result = await recordInboundWhatsAppMessage(db, organizationId, keyring, event);
+  await withTenant(db, organizationId, async (tx) => {
+    await tx.execute(sql`
+      delete from app.whatsapp_inbound_events where id = ${inboundEventId}`);
+  });
+  return result;
+}
+
+/**
+ * Expurgo de PII staged por idade (auditoria Pacote C): apaga eventos
+ * inbound com mais de 1 dia que nunca foram processados, pela função
+ * controlada do banco (policy estreita do migrador; só o worker
+ * executa). Chamado no tique do varredor, best-effort.
+ */
+export async function purgeStaleWhatsAppInboundEvents(db: Database): Promise<number> {
+  const { rows } = await db.execute<{ purged: number }>(
+    sql`select app.purge_stale_whatsapp_inbound_events() as purged`,
+  );
+  return rows[0]?.purged ?? 0;
 }

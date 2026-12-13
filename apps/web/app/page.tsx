@@ -26,6 +26,8 @@ export default async function Home() {
     const user = await optionalSessionPage();
     if (!user) {
       destination = '/entrar';
+    } else if (user.stepUpRequired) {
+      destination = '/conta';
     } else {
       const organizations = await listMyOrganizations(getDb(), user.id);
       const decision = resolveRootDestination(false, {

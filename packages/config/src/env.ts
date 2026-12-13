@@ -153,7 +153,14 @@ export const appEnvSchema = base
         'use a chave publicável (sb_publishable_ ou JWT role=anon); nunca a de serviço',
       ),
     ORG_CREATION_ALLOWED_EMAILS: emailList,
-    /** Exigir MFA (aal2) de owner/admin. Só "true" após existir cadastro e recuperação de MFA. */
+    /**
+     * Exigir MFA (aal2) de owner/admin nas ações sensíveis. O cadastro
+     * (enrollment TOTP) e a verificação moram na tela Conta / login
+     * (Pacote C); ligar exige que owner/admin cadastrem antes ou logo
+     * após — sem fator, a ação sensível responde mfa_required e a Conta
+     * continua acessível para cadastrar. Perda do aparelho é recuperação
+     * operacional no painel do Supabase Auth (declarado no doc).
+     */
     AUTH_REQUIRE_MFA_FOR_ADMINS: explicitBoolean,
     /** Chaves HMAC de supressão (PR 2.7a): opcionais no esquema; sem elas o
      * serviço de supressão falha fechado. Validadas por parseSuppressionKeyring. */
@@ -172,8 +179,12 @@ export const appEnvSchema = base
     ZAPI_INSTANCE_TOKEN: z.string().min(1).optional(),
     ZAPI_CLIENT_TOKEN: z.string().min(1).optional(),
     ZAPI_BASE_URL: httpUrl.optional(),
-    /** Webhook de recebimento: segredo compartilhado + organização da instância. */
-    WHATSAPP_WEBHOOK_SECRET: z.string().min(16).optional(),
+    /**
+     * Webhook de recebimento: segredo compartilhado (mínimo 32 caracteres,
+     * Pacote C — segredo curto é adivinhável por força bruta online sem
+     * rate limit na rota) + organização da instância.
+     */
+    WHATSAPP_WEBHOOK_SECRET: z.string().min(32).optional(),
     WHATSAPP_WEBHOOK_ORGANIZATION_ID: z.uuid().optional(),
   })
   .superRefine((env, ctx) => {
@@ -189,15 +200,6 @@ export const appEnvSchema = base
           message: 'APP_BASE_URL pública exige APP_ENV staging ou production',
         });
       }
-    }
-    // Sem cadastro/recuperação de MFA, exigir aal2 em staging/produção
-    // trancaria owner/admin sem saída. A trava abre junto do enrollment.
-    if (env.AUTH_REQUIRE_MFA_FOR_ADMINS && env.APP_ENV !== 'local' && env.APP_ENV !== 'test') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['AUTH_REQUIRE_MFA_FOR_ADMINS'],
-        message: 'MFA ainda não tem cadastro/recuperação; manter false fora de local/test',
-      });
     }
     if (env.WHATSAPP_SENDING_ENABLED) {
       if (!env.WHATSAPP_PROVIDER) {

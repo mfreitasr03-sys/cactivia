@@ -2,6 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getEnv } from '../../../../../lib/env';
 import { readJson } from '../../../../../lib/http';
+import { stageWhatsAppInboundEvent } from '@retorna/core/messaging';
+import { getDb } from '../../../../../lib/db';
 import { publishWhatsAppInbound } from '../../../../../lib/queue';
 
 /**
@@ -9,9 +11,10 @@ import { publishWhatsAppInbound } from '../../../../../lib/queue';
  * ambiente, responde 404 (fail-closed): nenhuma resposta de lead entra sem
  * autenticação do canal. O segredo vai no header x-webhook-secret,
  * configurado no provedor junto da URL; comparação em tempo constante.
- * Mensagens próprias (fromMe) e de grupo são ignoradas. A rota só
- * enfileira: quem grava conversa, sinal e opt-out é o worker, em
- * contexto de sistema (auditoria system e supressão são do papel worker).
+ * Mensagens próprias (fromMe) e de grupo são ignoradas. Telefone/corpo
+ * são gravados em `app.whatsapp_inbound_events` sob RLS (Pacote C) e a
+ * fila carrega só ids: quem grava conversa, sinal e opt-out é o worker,
+ * em contexto de sistema (auditoria system e supressão são do worker).
  */
 export async function POST(request: NextRequest) {
   const env = getEnv();
@@ -30,7 +33,9 @@ export async function POST(request: NextRequest) {
   try {
     body = await readJson(request);
   } catch {
-    return NextResponse.json({ error: 'invalid_json' }, { status: 400 });
+    // Payload inválido é ignorado com 200: erro faria o provedor repetir
+    // um evento que nunca vai ser aceito (retry infinito sem ganho).
+    return NextResponse.json({ outcome: 'ignored' });
   }
   if (body.fromMe === true || body.isGroup === true) {
     return NextResponse.json({ outcome: 'ignored' });
@@ -41,17 +46,26 @@ export async function POST(request: NextRequest) {
       : '';
   const phone = typeof body.phone === 'string' ? body.phone : '';
   const providerMessageId = typeof body.messageId === 'string' ? body.messageId : '';
-  if (!phone || typeof text !== 'string' || !text.trim() || !providerMessageId) {
+  if (
+    !phone ||
+    phone.length < 8 ||
+    phone.length > 32 ||
+    typeof text !== 'string' ||
+    !text.trim() ||
+    text.trim().length > 4096 ||
+    !providerMessageId ||
+    providerMessageId.length > 200
+  ) {
     return NextResponse.json({ outcome: 'ignored' });
   }
   try {
-    await publishWhatsAppInbound({
-      organizationId,
+    const { inboundEventId } = await stageWhatsAppInboundEvent(getDb(), organizationId, {
       phone,
       body: text,
       provider: 'zapi',
       providerMessageId,
     });
+    await publishWhatsAppInbound({ organizationId, inboundEventId });
     return NextResponse.json({ outcome: 'queued' });
   } catch (e) {
     console.error('Erro no webhook WhatsApp:', (e as Error)?.name ?? 'desconhecido');

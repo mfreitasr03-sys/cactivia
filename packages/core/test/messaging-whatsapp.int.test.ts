@@ -12,7 +12,10 @@ import {
   WhatsAppError,
   getWhatsAppConversation,
   handOffWhatsAppApproach,
+  processWhatsAppInboundEvent,
+  purgeStaleWhatsAppInboundEvents,
   recordInboundWhatsAppMessage,
+  stageWhatsAppInboundEvent,
   sendNextWhatsAppMessage,
   startWhatsAppApproach,
 } from '../src/messaging';
@@ -528,5 +531,157 @@ describe('abordagem WhatsApp', () => {
       purpose: P,
     });
     expect(decision.result).toBe('blocked');
+  });
+
+  it('cadência é por lead: nova lista não reinicia as 3 mensagens (Pacote C)', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedContact(ctx.organizationId, {
+      name: 'Cadência Lead',
+      phone: '+5511999991007',
+      permission: 'granted',
+    });
+    const list1 = await makeList(ctx);
+    const fake = new FakeWhatsAppProvider();
+    for (let step = 1; step <= 3; step++) {
+      const sent = await sendNextWhatsAppMessage(
+        webDb,
+        ctx,
+        ring,
+        fake,
+        { sendingEnabled: true },
+        { listId: list1.id, contactId, body: `Mensagem ${step}`, idempotencyKey: `lead-${step}` },
+      );
+      expect(sent.outcome).toBe('sent');
+    }
+    expect(fake.sent).toHaveLength(3);
+
+    // Nova lista, mesmo contato: mesma abordagem, cadência esgotada.
+    const list2 = await makeList(ctx);
+    const conversation = await getWhatsAppConversation(webDb, ctx, list2.id, contactId, {
+      sendingEnabled: true,
+      providerConfigured: true,
+    });
+    expect(conversation.approach?.cadenceStep).toBe(3);
+    expect(conversation.approach?.status).toBe('cadence_exhausted');
+    const fourth = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      { listId: list2.id, contactId, body: 'Quarta', idempotencyKey: 'lead-4' },
+    );
+    expect(fourth.outcome).toBe('blocked');
+    expect(fake.sent).toHaveLength(3);
+  });
+
+  it('evento inbound staged: processa, apaga a PII e replay é duplicate (Pacote C)', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedContact(ctx.organizationId, {
+      name: 'Evento Staged',
+      phone: '+5511999991008',
+      permission: 'granted',
+    });
+    const list = await makeList(ctx);
+    await startWhatsAppApproach(webDb, ctx, list.id, contactId);
+
+    const staged = await stageWhatsAppInboundEvent(webDb, ctx.organizationId, {
+      phone: '5511999991008',
+      body: 'Tenho interesse, pode mandar',
+      provider: 'fake',
+      providerMessageId: 'evt-1',
+    });
+    expect(staged.duplicate).toBe(false);
+    // Reentrega do webhook: mesmo evento, sem duplicar.
+    const again = await stageWhatsAppInboundEvent(webDb, ctx.organizationId, {
+      phone: '5511999991008',
+      body: 'Tenho interesse, pode mandar',
+      provider: 'fake',
+      providerMessageId: 'evt-1',
+    });
+    expect(again).toEqual({ inboundEventId: staged.inboundEventId, duplicate: true });
+
+    const processed = await processWhatsAppInboundEvent(
+      workerDb,
+      ctx.organizationId,
+      ring,
+      staged.inboundEventId,
+    );
+    expect(processed.outcome).toBe('recorded');
+    expect(processed.signal).toBe('interested');
+
+    // PII apagada após processar; replay do mesmo evento é duplicate.
+    const client = await migrator.connect();
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const { rows } = await client.query(
+        'select count(*)::int as n from app.whatsapp_inbound_events where id = $1',
+        [staged.inboundEventId],
+      );
+      expect(rows[0].n).toBe(0);
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+    const replay = await processWhatsAppInboundEvent(
+      workerDb,
+      ctx.organizationId,
+      ring,
+      staged.inboundEventId,
+    );
+    expect(replay.outcome).toBe('duplicate');
+
+    const conversation = await getWhatsAppConversation(webDb, ctx, list.id, contactId, {
+      sendingEnabled: true,
+      providerConfigured: true,
+    });
+    expect(conversation.approach?.status).toBe('handoff_ready');
+  });
+
+  it('expurgo staged por idade: evento > 1 dia sai, recente fica (Pacote C)', async () => {
+    const { ctx } = await makeOrg();
+    const recent = await stageWhatsAppInboundEvent(webDb, ctx.organizationId, {
+      phone: '5511999991009',
+      body: 'recente',
+      provider: 'fake',
+      providerMessageId: 'evt-recent',
+    });
+    const client = await migrator.connect();
+    let oldId: string;
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const { rows } = await client.query(
+        `insert into app.whatsapp_inbound_events
+           (organization_id, provider, provider_message_id, phone, body, created_at)
+         values ($1, 'fake', 'evt-old', '5511999991009', 'antigo', now() - interval '2 days')
+         returning id`,
+        [ctx.organizationId],
+      );
+      oldId = rows[0].id;
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+    const purged = await purgeStaleWhatsAppInboundEvents(workerDb);
+    expect(purged).toBeGreaterThanOrEqual(1);
+    const check = await migrator.connect();
+    try {
+      await check.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const { rows } = await check.query(
+        'select id from app.whatsapp_inbound_events where organization_id = $1',
+        [ctx.organizationId],
+      );
+      expect(rows.map((r: { id: string }) => r.id)).toEqual([recent.inboundEventId]);
+      expect(rows.map((r: { id: string }) => r.id)).not.toContain(oldId);
+    } finally {
+      await check.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      check.release();
+    }
   });
 });

@@ -68,7 +68,7 @@ leitura vêm por webhook e não são afirmadas na tela.
 - `ZAPI_INSTANCE_ID`, `ZAPI_INSTANCE_TOKEN`, `ZAPI_CLIENT_TOKEN` —
   credenciais da instância/conta, só no gerenciador da plataforma.
 - `ZAPI_BASE_URL` — opcional (padrão do provedor).
-- `WHATSAPP_WEBHOOK_SECRET` (≥16) e `WHATSAPP_WEBHOOK_ORGANIZATION_ID`
+- `WHATSAPP_WEBHOOK_SECRET` (≥32) e `WHATSAPP_WEBHOOK_ORGANIZATION_ID`
   — juntos ou nenhum; sem eles o webhook responde 404.
 
 Flag ligada sem provedor/credencial completa recusa o boot.

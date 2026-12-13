@@ -22,14 +22,36 @@ export function LoginForm({
   const [busy, setBusy] = useState<'senha' | 'link' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [linkSent, setLinkSent] = useState(false);
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
+  const [code, setCode] = useState('');
 
   async function signIn(e: FormEvent) {
     e.preventDefault();
     setBusy('senha');
     setError(null);
-    const r = await api('/auth/login', {
+    const r = await api<{ status: string; factorId?: string }>('/auth/login', {
       method: 'POST',
       body: { email, password },
+      redirectOn401: false,
+    });
+    setBusy(null);
+    if (!r.ok) return setError(errorMessage(r.error));
+    if (r.data.status === 'mfa_required' && r.data.factorId) {
+      setMfaFactorId(r.data.factorId);
+      return;
+    }
+    if (onSignedIn) onSignedIn();
+    else window.location.assign(next);
+  }
+
+  async function verifyCode(e: FormEvent) {
+    e.preventDefault();
+    if (!mfaFactorId) return;
+    setBusy('senha');
+    setError(null);
+    const r = await api('/api/me/mfa/verify', {
+      method: 'POST',
+      body: { factorId: mfaFactorId, code },
       redirectOn401: false,
     });
     setBusy(null);
@@ -59,6 +81,27 @@ export function LoginForm({
         Se houver uma conta para <strong>{email}</strong>, o link de acesso chegará em instantes.
         Abra-o neste navegador.
       </Alert>
+    );
+  }
+
+  if (mfaFactorId) {
+    return (
+      <form onSubmit={verifyCode} className="space-y-5" noValidate>
+        {error ? <Alert tone="erro">{error}</Alert> : null}
+        <p>Digite o código de 6 dígitos do aplicativo autenticador.</p>
+        <Field label="Código de verificação">
+          <Input
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            required
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+          />
+        </Field>
+        <Button type="submit" busy={busy === 'senha'} className="w-full">
+          {busy === 'senha' ? 'Verificando…' : 'Verificar e entrar'}
+        </Button>
+      </form>
     );
   }
 

@@ -28,6 +28,7 @@ export const AUTH_RATE_LIMITS: Record<string, RateLimitRule> = {
   signup: { limit: 5, windowMs: 60 * 60_000 },
   'magic-link': { limit: 5, windowMs: 60 * 60_000 },
   confirm: { limit: 20, windowMs: 15 * 60_000 },
+  mfa: { limit: 10, windowMs: 15 * 60_000 },
 };
 
 /**

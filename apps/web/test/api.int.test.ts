@@ -31,6 +31,15 @@ vi.mock('@supabase/ssr', () => ({
             ? { data: { claims: { sub: s.id, email: s.email, aal: s.aal } }, error: null }
             : { data: null, error: new Error('invalid JWT') };
         },
+        mfa: {
+          getAuthenticatorAssuranceLevel: async () => {
+            const s = current();
+            return {
+              data: { currentLevel: s?.aal ?? 'aal1', nextLevel: s?.aal ?? 'aal1' },
+              error: null,
+            };
+          },
+        },
         getUser: async () => {
           const s = current();
           if (!s || s.revoked)
