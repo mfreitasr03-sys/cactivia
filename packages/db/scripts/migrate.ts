@@ -97,6 +97,9 @@ export async function runMigrations(connectionString: string): Promise<void> {
         to ${worker};
       grant insert, update on ${s}.queue to ${worker};
       grant usage, select on all sequences in schema ${s} to ${worker};
+      grant select, insert, update, delete on all tables in schema ${s} to ${worker};
+      revoke insert, update, delete on ${s}.version from ${worker};
+      revoke delete on ${s}.queue from ${worker};
     `);
     // Partições de job existentes (uma por fila) + funções auxiliares do
     // pg-boss (job_now etc.), enumeradas do catálogo neste migrate.
@@ -108,10 +111,13 @@ export async function runMigrations(connectionString: string): Promise<void> {
     );
     for (const { relname } of partitions.rows) {
       const t = `${s}."${relname.replaceAll('"', '""')}"`;
-      await db.$client.query(`
-        grant select, insert on ${t} to ${app};
-        grant select, insert, update, delete on ${t} to ${worker};
-      `);
+      await db.$client.query(
+        relname.includes('__pgboss__')
+          ? `grant select, insert, update, delete on ${t} to ${worker};
+             revoke all on ${t} from ${app};`
+          : `grant select, insert on ${t} to ${app};
+             grant select, insert, update, delete on ${t} to ${worker};`,
+      );
     }
     const functions = await db.$client.query<{ proname: string; args: string }>(
       `select p.proname, pg_get_function_identity_arguments(p.oid) as args
