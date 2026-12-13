@@ -83,6 +83,18 @@ afterAll(async () => {
 
 describe('Pacote B — segunda barreira (0029)', () => {
   it('viewer não forja intenção de expurgo nem solicitação de exclusão', async () => {
+    const diag = await asApp(viewerId, () =>
+      app.query(
+        `select current_user as u, current_setting('app.user_id', true) as uid,
+                (select count(*)::int from app.memberships m
+                  where m.organization_id = $1 and m.user_id = $2
+                    and m.status = 'active' and m.role in ('owner', 'admin')) as owners`,
+        [orgId, viewerId],
+      ),
+    );
+    expect((diag as { rows: unknown[] }).rows).toEqual([
+      { u: 'retorna_app', uid: viewerId, owners: 0 },
+    ]);
     await expect(
       asApp(viewerId, () =>
         app.query(
