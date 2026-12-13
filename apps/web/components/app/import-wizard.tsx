@@ -408,14 +408,10 @@ export function ImportWizard({
             </p>
           ) : null}
           <div className="flex flex-wrap gap-3">
-            <Button
-              className="min-h-11"
-              disabled={!file || headers.length === 0}
-              onClick={() => setPhase('mapeamento')}
-            >
+            <Button disabled={!file || headers.length === 0} onClick={() => setPhase('mapeamento')}>
               Continuar
             </Button>
-            <Button className="min-h-11" variant="discreto" onClick={onCancel}>
+            <Button variant="discreto" onClick={onCancel}>
               Cancelar
             </Button>
           </div>
@@ -546,11 +542,10 @@ export function ImportWizard({
             </Alert>
           ) : null}
           <div className="flex flex-wrap gap-3">
-            <Button className="min-h-11" variant="secundario" onClick={() => setPhase('arquivo')}>
+            <Button variant="secundario" onClick={() => setPhase('arquivo')}>
               Voltar
             </Button>
             <Button
-              className="min-h-11"
               disabled={!hasStandard || duplicateField || classCounts.pendingStandard > 0}
               onClick={() => setPhase('declaracao')}
             >
@@ -617,21 +612,13 @@ export function ImportWizard({
             </>
           )}
           <div className="flex flex-wrap gap-3">
-            <Button
-              className="min-h-11"
-              variant="secundario"
-              onClick={() => setPhase('mapeamento')}
-            >
+            <Button variant="secundario" onClick={() => setPhase('mapeamento')}>
               Voltar
             </Button>
-            <Button
-              className="min-h-11"
-              disabled={declarationBlocked || !confirmed}
-              onClick={() => void runFlow()}
-            >
+            <Button disabled={declarationBlocked || !confirmed} onClick={() => void runFlow()}>
               Enviar e declarar
             </Button>
-            <Button className="min-h-11" variant="discreto" onClick={onCancel}>
+            <Button variant="discreto" onClick={onCancel}>
               Cancelar
             </Button>
           </div>
@@ -692,7 +679,6 @@ export function ImportWizard({
           <div className="flex flex-wrap gap-3">
             {failureKind === 'create-ambiguous' || failureKind === 'job-state' ? (
               <Button
-                className="min-h-11"
                 onClick={() => {
                   flowRef.current = null;
                   onDone();
@@ -702,15 +688,13 @@ export function ImportWizard({
               </Button>
             ) : (
               <>
-                <Button className="min-h-11" onClick={() => void runFlow()}>
-                  Retomar de onde parou
-                </Button>
+                <Button onClick={() => void runFlow()}>Retomar de onde parou</Button>
                 {flow?.jobId ? (
-                  <Button className="min-h-11" variant="perigo" onClick={() => void abandon()}>
+                  <Button variant="perigo" onClick={() => void abandon()}>
                     Cancelar esta importação e recomeçar
                   </Button>
                 ) : (
-                  <Button className="min-h-11" variant="discreto" onClick={onCancel}>
+                  <Button variant="discreto" onClick={onCancel}>
                     Desistir por agora
                   </Button>
                 )}
@@ -741,9 +725,7 @@ export function ImportWizard({
                 <Alert tone="aviso">Importação cancelada.</Alert>
               )}
               <div>
-                <Button className="min-h-11" onClick={onDone}>
-                  Ver na lista
-                </Button>
+                <Button onClick={onDone}>Ver na lista</Button>
               </div>
             </>
           ) : (

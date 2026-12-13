@@ -5,6 +5,7 @@ import {
   type ColumnMap,
   type ImportKind,
 } from '@retorna/core/ingestion';
+import type { Category } from './ui/category';
 
 /**
  * Tamanho de cada parte do upload: 4 MiB, o valor de
@@ -45,6 +46,20 @@ const STATUS_LABELS: Record<string, string> = {
 
 export function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
+}
+
+/** Categoria visual (cor + ícone) de cada status de importação, v2. */
+const STATUS_CATEGORIES: Record<string, Category> = {
+  uploading: 'aguardando',
+  queued: 'aguardando',
+  processing: 'recente',
+  completed: 'pronto',
+  failed: 'erro',
+  canceled: 'aguardando',
+};
+
+export function statusCategory(status: string): Category {
+  return STATUS_CATEGORIES[status] ?? 'aguardando';
 }
 
 /**

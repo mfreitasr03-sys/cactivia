@@ -121,7 +121,7 @@ function navItems(org?: ShellOrg): NavItem[] {
 }
 
 /**
- * Casca do app (fatia F1): experiência simples tipo app de conversa.
+ * Casca do app (F1 + mistura v2 fatia 1): simples, tipo app de conversa.
  *
  * - Celular: cabeçalho enxuto (marca + organização + seletor de tema
  *   compacto) e navegação inferior fixa com ícone + rótulo, alvos de
@@ -175,9 +175,9 @@ export function AppShell({
                 key={item.key}
                 href={item.href}
                 aria-current={ativo ? 'page' : undefined}
-                className={`flex min-h-12 items-center gap-3 rounded-[var(--radius-campo)] px-3 text-[0.98rem] font-semibold transition-colors ${
+                className={`flex min-h-12 items-center gap-3 rounded-full px-4 text-base font-semibold transition-colors ${
                   ativo
-                    ? 'bg-petroleo-claro text-petroleo-escuro dark:text-petroleo'
+                    ? 'bg-cat-pronto-fundo text-cat-pronto-texto'
                     : 'text-tinta-suave hover:bg-linha/40 hover:text-tinta'
                 }`}
               >
@@ -202,7 +202,7 @@ export function AppShell({
           <a
             href={org ? `/o/${org.id}` : '/organizacoes'}
             aria-label="CactivIA, início"
-            className="flex min-h-11 shrink-0 items-center text-petroleo"
+            className="flex min-h-12 shrink-0 items-center text-petroleo"
           >
             <BrandMark className="h-5 w-14" />
           </a>
@@ -211,7 +211,7 @@ export function AppShell({
               href="/organizacoes"
               aria-label={`Trocar de organização (atual: ${org.name})`}
               title={org.name}
-              className="flex min-h-11 min-w-0 flex-1 items-center gap-1 font-semibold"
+              className="flex min-h-12 min-w-0 flex-1 items-center gap-1 font-semibold"
             >
               <span className="min-w-0 truncate">{org.name}</span>
               <svg
@@ -252,12 +252,16 @@ export function AppShell({
                 key={item.key}
                 href={item.href}
                 aria-current={ativo ? 'page' : undefined}
-                className={`flex min-h-14 flex-col items-center justify-center gap-0.5 px-0 py-1.5 text-[0.625rem] leading-tight font-semibold tracking-[-0.02em] transition-colors [&>svg]:h-5 [&>svg]:w-5 ${
-                  ativo ? 'text-petroleo' : 'text-tinta-suave'
-                }`}
+                className="flex min-h-14 items-stretch justify-center py-1.5"
               >
-                {item.icon}
-                <span className="max-w-full whitespace-nowrap">{item.label}</span>
+                <span
+                  className={`flex w-full flex-col items-center justify-center gap-0.5 rounded-full text-[0.625rem] leading-tight font-semibold tracking-[-0.02em] transition-colors [&>svg]:h-5 [&>svg]:w-5 ${
+                    ativo ? 'bg-cat-pronto-fundo text-cat-pronto-texto' : 'text-tinta-suave'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="max-w-full whitespace-nowrap">{item.label}</span>
+                </span>
               </a>
             );
           })}
@@ -270,8 +274,8 @@ export function AppShell({
 export function PageTitle({ title, intro }: { title: string; intro?: ReactNode }) {
   return (
     <div className="mb-8 max-w-2xl">
-      <h1 className="text-[1.9rem] leading-tight font-bold">{title}</h1>
-      {intro ? <p className="mt-2 text-tinta-suave">{intro}</p> : null}
+      <h1 className="text-titulo font-extrabold">{title}</h1>
+      {intro ? <p className="mt-2 text-base text-tinta-suave">{intro}</p> : null}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import {
   isTerminalStatus,
   parseHeaders,
   planParts,
+  statusCategory,
   statusLabel,
   PART_BYTES,
 } from '../lib/imports-ui';
@@ -24,6 +25,12 @@ describe('imports-ui: estados', () => {
     for (const s of ['completed', 'failed', 'canceled']) expect(isTerminalStatus(s)).toBe(true);
     for (const s of ['uploading', 'queued', 'processing']) expect(isTerminalStatus(s)).toBe(false);
     expect(statusLabel('completed')).toBe('Concluída');
+    // Categoria visual v2 do chip (cor + ícone + texto).
+    expect(statusCategory('completed')).toBe('pronto');
+    expect(statusCategory('processing')).toBe('recente');
+    expect(statusCategory('queued')).toBe('aguardando');
+    expect(statusCategory('failed')).toBe('erro');
+    expect(statusCategory('desconhecido')).toBe('aguardando');
     expect(statusLabel('processing')).toBe('Processando');
   });
 });
