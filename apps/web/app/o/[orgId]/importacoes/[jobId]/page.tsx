@@ -14,7 +14,9 @@ import {
   diagnosticView,
   isJobNotFoundError,
   fieldLabel,
+  distinctIssueCodes,
   issueInfo,
+  issueShortLabel,
   limitationMessages,
   permissionsExplanation,
   ROW_STATUS_LABELS,
@@ -261,6 +263,17 @@ export default async function ImportDiagnosticsPage({
               <p className="mt-2 text-sm text-tinta-suave">Nenhuma linha com problema.</p>
             ) : (
               <>
+                {distinctIssueCodes(problems.rows).length > 0 ? (
+                  <div className="mt-3 grid gap-2 rounded-[var(--radius-painel)] border border-linha bg-papel p-4 text-sm">
+                    <p className="font-semibold">O que aconteceu nestas linhas</p>
+                    {distinctIssueCodes(problems.rows).map((code) => (
+                      <p key={code}>
+                        {issueInfo(code).message} <strong>Como corrigir:</strong>{' '}
+                        {issueInfo(code).guidance}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
                 <ul className="mt-3 grid gap-3">
                   {problems.rows.map((row) => (
                     <li
@@ -279,8 +292,8 @@ export default async function ImportDiagnosticsPage({
                         <ul className="mt-2 grid gap-1 text-sm">
                           {row.issues.map((i, idx) => (
                             <li key={idx}>
-                              {issueInfo(i.code).message}
-                              {i.field ? ` (campo: ${fieldLabel(i.field)})` : ''}
+                              {i.field ? `${fieldLabel(i.field)}: ` : ''}
+                              {issueShortLabel(i.code)}
                             </li>
                           ))}
                         </ul>

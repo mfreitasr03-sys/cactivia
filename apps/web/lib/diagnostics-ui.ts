@@ -131,6 +131,27 @@ const FALLBACK: IssueInfo = {
   guidance: 'Se o problema persistir, fale com o suporte informando o número da linha.',
 };
 
+/**
+ * Rótulo curto do problema para a linha enxuta do diagnóstico: primeira
+ * cláusula da mensagem, sem a explicação completa (que aparece uma vez só
+ * no topo do bloco de linhas).
+ */
+export function issueShortLabel(code: string): string {
+  const message = issueInfo(code).message;
+  const short = message.split(/[;.]/)[0]?.trim() ?? message;
+  return short.charAt(0).toLowerCase() + short.slice(1);
+}
+
+/** Códigos distintos presentes nas linhas exibidas, na ordem de aparição. */
+export function distinctIssueCodes(
+  rows: readonly { issues: readonly { code: string }[] }[],
+): string[] {
+  const seen: string[] = [];
+  for (const row of rows)
+    for (const issue of row.issues) if (!seen.includes(issue.code)) seen.push(issue.code);
+  return seen;
+}
+
 export function issueInfo(code: string): IssueInfo {
   return CATALOG[code] ?? FALLBACK;
 }

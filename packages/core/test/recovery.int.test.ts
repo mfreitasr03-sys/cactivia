@@ -222,7 +222,7 @@ describe('lista de reativação (2.9)', () => {
     // Detalhe do candidato: refs por destino + pacote do snapshot.
     const candidate = await getRecoveryCandidate(webDb, ctx, list.id, strong);
     expect(candidate.eligibilityRefs).toHaveLength(1);
-    expect(candidate.contextPackage?.engineVersion).toBe('context@1.1.0');
+    expect(candidate.contextPackage?.engineVersion).toBe('context@1.1.1');
     expect(candidate.contextPackage?.inferences).toEqual([]);
   });
 

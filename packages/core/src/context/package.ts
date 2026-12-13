@@ -83,6 +83,12 @@ export function filterProjectionAsOf(p: ContextProjection, asOf: Date): ContextP
   };
 }
 
+const DEAL_STATUS_LABELS: Record<string, string> = {
+  open: 'aberta',
+  won: 'ganha',
+  lost: 'perdida',
+};
+
 function dateOnly(iso: string): string {
   return iso.slice(0, 10);
 }
@@ -277,7 +283,12 @@ export function buildContextPackage(
     addFact({
       id: 'fact:stage',
       kind: 'stage',
-      statement: `Oportunidade mais recente: ${[deal.status, deal.stage].filter(Boolean).join(' / ')}`,
+      statement: `Oportunidade mais recente: ${[
+        deal.status ? `situação ${DEAL_STATUS_LABELS[deal.status] ?? deal.status}` : null,
+        deal.stage ? `etapa ${deal.stage}` : null,
+      ]
+        .filter(Boolean)
+        .join(', ')}`,
       value: { status: deal.status, stage: deal.stage },
       evidence: [{ type: 'deal', id: deal.id }],
     });
