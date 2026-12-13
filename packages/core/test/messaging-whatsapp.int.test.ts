@@ -1,0 +1,331 @@
+import { randomUUID } from 'node:crypto';
+import pg from 'pg';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createDatabase } from '@retorna/db';
+import { parseSuppressionKeyring } from '@retorna/config';
+import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
+import { evaluateContactEligibility } from '../src/policy';
+import { calculateRecoveryList, createRecoveryList } from '../src/recovery';
+import {
+  FakeWhatsAppProvider,
+  WhatsAppError,
+  getWhatsAppConversation,
+  handOffWhatsAppApproach,
+  recordInboundWhatsAppMessage,
+  sendNextWhatsAppMessage,
+  startWhatsAppApproach,
+} from '../src/messaging';
+import { urls } from './env';
+
+/**
+ * Fase WhatsApp ponta a ponta (provedor falso, nenhum envio real):
+ * portão desligado bloqueia e registra, envio com elegibilidade
+ * revalidada, idempotência, resposta com interesse libera handoff,
+ * opt-out revoga + suprime, sem evidência nunca envia.
+ */
+
+const webDb = createDatabase(urls.app, 'test-core-whatsapp-web');
+const migrator = new pg.Pool({ connectionString: urls.migrator });
+const ring = parseSuppressionKeyring(`v1:${Buffer.alloc(32, 43).toString('base64')}`, 'v1');
+const P = 'commercial_reactivation';
+
+let seq = 0;
+async function makeOrg() {
+  seq++;
+  const user: AuthenticatedUser = {
+    id: randomUUID(),
+    email: `whatsapp-${seq}-${randomUUID()}@x.test`,
+  };
+  const org = await createOrganization(
+    webDb,
+    user,
+    { name: `Org WhatsApp ${seq}`, timezone: 'America/Sao_Paulo' },
+    { allowedEmails: [user.email] },
+  );
+  return { user, ctx: { organizationId: org.organizationId, userId: user.id } };
+}
+
+async function seedContact(
+  orgId: string,
+  opts: { name: string; phone: string; permission?: 'granted' | 'revoked' },
+): Promise<string> {
+  const client = await migrator.connect();
+  try {
+    await client.query(`select set_config('app.organization_id', $1, false)`, [orgId]);
+    const { rows: ct } = await client.query<{ id: string }>(
+      `insert into app.contacts (organization_id, full_name, universe)
+       values ($1, $2, 'lead') returning id`,
+      [orgId, opts.name],
+    );
+    const contactId = ct[0]!.id;
+    const { rows: ch } = await client.query<{ id: string }>(
+      `insert into app.contact_channels (organization_id, contact_id, channel, value_normalized)
+       values ($1, $2, 'whatsapp', $3) returning id`,
+      [orgId, contactId, opts.phone],
+    );
+    if (opts.permission) {
+      await client.query(
+        `insert into app.communication_permissions
+           (organization_id, contact_channel_id, channel, purpose, legal_basis, status,
+            source, evidence, captured_at, revocation_source)
+         values ($1, $2, 'whatsapp', $3, 'consent', $4, 'csv_import',
+                 '{"kind":"csv_row"}'::jsonb, '2026-01-10T10:00:00Z', $5)`,
+        [
+          orgId,
+          ch[0]!.id,
+          P,
+          opts.permission,
+          opts.permission === 'revoked' ? 'subscriber_request' : null,
+        ],
+      );
+    }
+    return contactId;
+  } finally {
+    await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+    client.release();
+  }
+}
+
+async function makeList(ctx: { organizationId: string; userId: string }) {
+  const list = await createRecoveryList(webDb, ctx, {
+    name: 'Leads WhatsApp',
+    universe: 'lead',
+    channels: ['whatsapp'],
+  });
+  await calculateRecoveryList(webDb, ctx, ring, list.id);
+  return list;
+}
+
+afterAll(async () => {
+  await Promise.allSettled([webDb.$client.end(), migrator.end()]);
+});
+
+describe('abordagem WhatsApp', () => {
+  it('desligado bloqueia e registra; ligado envia com provedor falso; interesse libera handoff', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedContact(ctx.organizationId, {
+      name: 'Interessada',
+      phone: '+5511999991001',
+      permission: 'granted',
+    });
+    const list = await makeList(ctx);
+    const fake = new FakeWhatsAppProvider();
+
+    const started = await startWhatsAppApproach(webDb, ctx, list.id, contactId);
+    expect(started.status).toBe('ready');
+    expect(started.cadenceStep).toBe(0);
+    // Idempotente: iniciar de novo devolve a mesma abordagem.
+    expect((await startWhatsAppApproach(webDb, ctx, list.id, contactId)).id).toBe(started.id);
+
+    // Handoff antes do interesse é recusado.
+    await expect(handOffWhatsAppApproach(webDb, ctx, list.id, contactId)).rejects.toMatchObject({
+      code: 'handoff_not_allowed',
+    });
+
+    // Envio desligado: bloqueia, registra a tentativa, nada sai.
+    const blocked = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: false },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Olá!',
+        idempotencyKey: 'tentativa-desligada',
+      },
+    );
+    expect(blocked.outcome).toBe('blocked');
+    if (blocked.outcome === 'blocked') expect(blocked.block).toBe('sending_disabled');
+    expect(fake.sent).toHaveLength(0);
+    expect(blocked.approach.messages.at(-1)?.status).toBe('blocked');
+    expect(blocked.approach.cadenceStep).toBe(0);
+
+    // Ligado + provedor falso + elegibilidade revalidada: envia 1ª da cadência.
+    const sent = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Olá! Ainda faz sentido conversarmos?',
+        idempotencyKey: 'mensagem-1',
+      },
+    );
+    expect(sent.outcome).toBe('sent');
+    expect(fake.sent).toEqual([
+      {
+        to: '5511999991001',
+        message: 'Olá! Ainda faz sentido conversarmos?',
+        idempotencyKey: 'mensagem-1',
+      },
+    ]);
+    expect(sent.approach.cadenceStep).toBe(1);
+    expect(sent.approach.status).toBe('awaiting_reply');
+
+    // Mesma chave de idempotência nunca reenvia.
+    const duplicate = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      { listId: list.id, contactId, body: 'Olá!', idempotencyKey: 'mensagem-1' },
+    );
+    expect(duplicate.outcome).toBe('duplicate');
+    expect(fake.sent).toHaveLength(1);
+
+    // Resposta com interesse: sinal, portão de qualificação, handoff.
+    const inbound = await recordInboundWhatsAppMessage(webDb, ctx.organizationId, ring, {
+      phone: '5511999991001',
+      body: 'Sim, tenho interesse! Pode mandar detalhes?',
+      provider: 'fake',
+      providerMessageId: 'in-1',
+    });
+    expect(inbound).toEqual({ outcome: 'recorded', signal: 'interested' });
+    const conversation = await getWhatsAppConversation(webDb, ctx, list.id, contactId, {
+      sendingEnabled: true,
+      providerConfigured: true,
+    });
+    expect(conversation.approach?.status).toBe('handoff_ready');
+    expect(conversation.approach?.qualification).toBe('interested');
+
+    // Cadência pausa após resposta: nova mensagem é bloqueada.
+    const afterReply = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      { listId: list.id, contactId, body: 'E aí?', idempotencyKey: 'mensagem-2' },
+    );
+    expect(afterReply.outcome).toBe('blocked');
+    expect(fake.sent).toHaveLength(1);
+
+    const handedOff = await handOffWhatsAppApproach(webDb, ctx, list.id, contactId);
+    expect(handedOff.status).toBe('handed_off');
+    expect(handedOff.handedOffAt).not.toBeNull();
+  });
+
+  it('opt-out revoga, suprime e encerra; sem evidência nunca envia', async () => {
+    const { ctx } = await makeOrg();
+    const optOutId = await seedContact(ctx.organizationId, {
+      name: 'Opt Out',
+      phone: '+5511999991002',
+      permission: 'granted',
+    });
+    const noEvidenceId = await seedContact(ctx.organizationId, {
+      name: 'Sem Evidência',
+      phone: '+5511999991003',
+    });
+    const list = await makeList(ctx);
+    const fake = new FakeWhatsAppProvider();
+
+    await startWhatsAppApproach(webDb, ctx, list.id, optOutId);
+    const sent = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId: optOutId,
+        body: 'Olá!',
+        idempotencyKey: 'optout-1',
+      },
+    );
+    expect(sent.outcome).toBe('sent');
+
+    const inbound = await recordInboundWhatsAppMessage(webDb, ctx.organizationId, ring, {
+      phone: '5511999991002',
+      body: 'PARAR',
+      provider: 'fake',
+      providerMessageId: 'in-optout',
+    });
+    expect(inbound).toEqual({ outcome: 'recorded', signal: 'opted_out' });
+
+    // Elegibilidade revalidada depois do opt-out: bloqueada (supressão).
+    const conversation = await getWhatsAppConversation(webDb, ctx, list.id, optOutId, {
+      sendingEnabled: true,
+      providerConfigured: true,
+    });
+    expect(conversation.approach?.status).toBe('opted_out');
+    const decision = await evaluateContactEligibility(webDb, ctx, ring, {
+      contactChannelId: conversation.approach!.contactChannelId,
+      purpose: P,
+    });
+    expect(decision.result).toBe('blocked');
+
+    // Sem evidência de permissão: portão bloqueia mesmo ligado.
+    await startWhatsAppApproach(webDb, ctx, list.id, noEvidenceId);
+    const blocked = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId: noEvidenceId,
+        body: 'Olá!',
+        idempotencyKey: 'sem-evidencia-1',
+      },
+    );
+    expect(blocked.outcome).toBe('blocked');
+    if (blocked.outcome === 'blocked') expect(blocked.block).toBe('eligibility_not_granted');
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it('cadência para em 3 e isolamento entre organizações', async () => {
+    const { ctx } = await makeOrg();
+    const other = await makeOrg();
+    const contactId = await seedContact(ctx.organizationId, {
+      name: 'Cadência',
+      phone: '+5511999991004',
+      permission: 'granted',
+    });
+    const list = await makeList(ctx);
+    const fake = new FakeWhatsAppProvider();
+    await startWhatsAppApproach(webDb, ctx, list.id, contactId);
+    for (let step = 1; step <= 3; step++) {
+      const result = await sendNextWhatsAppMessage(
+        webDb,
+        ctx,
+        ring,
+        fake,
+        { sendingEnabled: true },
+        { listId: list.id, contactId, body: `Mensagem ${step}`, idempotencyKey: `cad-${step}` },
+      );
+      expect(result.outcome).toBe('sent');
+    }
+    const fourth = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Quarta',
+        idempotencyKey: 'cad-4',
+      },
+    );
+    expect(fourth.outcome).toBe('blocked');
+    if (fourth.outcome === 'blocked') expect(fourth.block).toBe('cadence_exhausted');
+    expect(fake.sent).toHaveLength(3);
+
+    // Outra organização não enxerga o candidato/abordagem.
+    await expect(
+      getWhatsAppConversation(webDb, other.ctx, list.id, contactId, {
+        sendingEnabled: false,
+        providerConfigured: false,
+      }),
+    ).rejects.toBeInstanceOf(WhatsAppError);
+  });
+});

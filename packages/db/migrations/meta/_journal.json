@@ -204,6 +204,13 @@
       "when": 1797087223936,
       "tag": "0028_etapa2_recovery_lists",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797166631600,
+      "tag": "0029_whatsapp_abordagem",
+      "breakpoints": true
     }
   ]
 }

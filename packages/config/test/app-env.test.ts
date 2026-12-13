@@ -164,3 +164,41 @@ describe('appEnvSchema — TLS/https/chave (auditoria M6)', () => {
     ).toThrow(EnvValidationError);
   });
 });
+
+describe('appEnvSchema — WhatsApp desligado por padrão', () => {
+  it('sem flag, envio nasce desligado', () => {
+    expect(loadEnv(appEnvSchema, valid).WHATSAPP_SENDING_ENABLED).toBe(false);
+  });
+
+  it('flag ligada sem provedor/credenciais recusa o boot', () => {
+    expect(() => loadEnv(appEnvSchema, { ...valid, WHATSAPP_SENDING_ENABLED: 'true' })).toThrow(
+      EnvValidationError,
+    );
+    expect(() =>
+      loadEnv(appEnvSchema, {
+        ...valid,
+        WHATSAPP_SENDING_ENABLED: 'true',
+        WHATSAPP_PROVIDER: 'zapi',
+        ZAPI_INSTANCE_ID: 'inst',
+      }),
+    ).toThrow(EnvValidationError);
+  });
+
+  it('flag ligada com credenciais completas passa', () => {
+    const env = loadEnv(appEnvSchema, {
+      ...valid,
+      WHATSAPP_SENDING_ENABLED: 'true',
+      WHATSAPP_PROVIDER: 'zapi',
+      ZAPI_INSTANCE_ID: 'inst',
+      ZAPI_INSTANCE_TOKEN: 'tok',
+      ZAPI_CLIENT_TOKEN: 'cli',
+    });
+    expect(env.WHATSAPP_SENDING_ENABLED).toBe(true);
+  });
+
+  it('webhook exige segredo e organização juntos', () => {
+    expect(() =>
+      loadEnv(appEnvSchema, { ...valid, WHATSAPP_WEBHOOK_SECRET: 'segredo-longo-123456' }),
+    ).toThrow(EnvValidationError);
+  });
+});

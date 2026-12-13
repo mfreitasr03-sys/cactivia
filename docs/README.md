@@ -40,6 +40,7 @@
 - [Auditoria completa — Pacote A](development/auditoria-pacote-a.md) — segurança barata, código pequeno, dispositivos e governança.
 - [Design mistura v2 — Fatia 1](development/design-mistura-v2-f1.md) — tokens, componentes base e Início.
 - [Auditoria de telas — segurança e governança](development/auditoria-telas-seguranca.md) — máscara na API, rate limit de auth, pré-sequestro, sessão revalidada, UUID na borda.
+- [Fase WhatsApp — abordagem, cadência e qualificação](development/whatsapp-abordagem.md) — tela de conversa, cadência de 3, sinais de interesse, handoff só com interesse, provedor Z-API substituível e envio desligado por padrão.
 
 ## Decisões abertas
 
