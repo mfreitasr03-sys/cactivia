@@ -128,7 +128,6 @@ RETURNS TABLE (organization_id uuid, import_job_id uuid, queued_since timestampt
 LANGUAGE sql STABLE
 SECURITY DEFINER
 SET search_path = app, pg_catalog
-SET row_security = off
 AS $$
   SELECT j.organization_id, j.id, j.created_at
     FROM app.import_jobs j
@@ -137,6 +136,8 @@ AS $$
    ORDER BY j.created_at, j.id
    LIMIT least(greatest(coalesce(p_limit, 20), 1), 100);
 $$;
+--> statement-breakpoint
+ALTER FUNCTION app.list_queued_imports(int) SET row_security = off;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION app.list_queued_imports(int) FROM PUBLIC;
 --> statement-breakpoint
@@ -152,7 +153,6 @@ RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = app, pg_catalog
-SET row_security = off
 AS $$
 DECLARE
   v_scrubbed int := 0;
@@ -177,6 +177,8 @@ BEGIN
                             'retentionDays', p_retention_days);
 END;
 $$;
+--> statement-breakpoint
+ALTER FUNCTION app.purge_erasure_requests(int) SET row_security = off;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION app.purge_erasure_requests(int) FROM PUBLIC;
 --> statement-breakpoint
