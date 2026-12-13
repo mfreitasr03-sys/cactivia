@@ -182,6 +182,22 @@ describe('Pacote B — segunda barreira (0029)', () => {
     ).rejects.toMatchObject({ code: '42501' });
   });
 
+  it('worker faz o claim do timekeeper em version.cron_on, sem tocar a coluna version', async () => {
+    // Regressão CI PR #52: revogar UPDATE em pgboss.version inteiro matava
+    // o claim do timekeeper (UPDATE version SET cron_on) e nenhum tique de
+    // schedule saía (timeouts B1). UPDATE só nas colunas de claim.
+    const claim = await worker.query(
+      `update pgboss.version set cron_on = cron_on returning cron_on`,
+    );
+    expect(claim.rowCount).toBe(1);
+    await expect(worker.query(`update pgboss.version set version = version`)).rejects.toMatchObject(
+      { code: '42501' },
+    );
+    await expect(app.query(`update pgboss.version set cron_on = cron_on`)).rejects.toMatchObject({
+      code: '42501',
+    });
+  });
+
   it('retenção parametrizada: só worker, prazo explícito, terminal velho removido', async () => {
     await expect(app.query(`select app.purge_erasure_requests(365)`)).rejects.toMatchObject({
       code: '42501',

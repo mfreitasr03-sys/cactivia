@@ -73,7 +73,11 @@ export async function runMigrations(connectionString: string): Promise<void> {
     // - app (web, só publica): SELECT em version/queue (start/send) e
     //   SELECT/INSERT em job/partições (send + leitura por PK).
     // - worker (consome/supervisiona/agenda): DML nas tabelas operacionais
-    //   que o pg-boss usa (o timekeeper cria a fila interna no start); sem DELETE em queue nem INSERT em version.
+    //   que o pg-boss usa (o timekeeper cria a fila interna no start); sem DELETE em queue nem INSERT/DELETE em version.
+    //   Em version, UPDATE só nas colunas de claim dos passes (cron_on é o
+    //   claim do timekeeper: sem ele nenhum tique de schedule sai — foi a
+    //   causa dos timeouts B1 no CI; bam/flow/reindex/monitor_backoff são
+    //   os claims irmãos). A coluna `version` segue só do migrador.
     await db.$client.query(`
       revoke all on all tables in schema ${s} from ${worker}, ${app};
       revoke all on all sequences in schema ${s} from ${worker}, ${app};
@@ -99,6 +103,8 @@ export async function runMigrations(connectionString: string): Promise<void> {
       grant usage, select on all sequences in schema ${s} to ${worker};
       grant select, insert, update, delete on all tables in schema ${s} to ${worker};
       revoke insert, update, delete on ${s}.version from ${worker};
+      grant update (cron_on, bam_on, flow_on, reindex_on, monitor_backoff_on)
+        on ${s}.version to ${worker};
       revoke delete on ${s}.queue from ${worker};
     `);
     // Partições de job existentes (uma por fila) + funções auxiliares do
