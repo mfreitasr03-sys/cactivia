@@ -344,36 +344,58 @@ describe('abordagem WhatsApp', () => {
     const fake = new FakeWhatsAppProvider();
     await startWhatsAppApproach(webDb, ctx, list.id, contactId);
 
-    const [a, b] = await Promise.all([
-      sendNextWhatsAppMessage(
-        webDb,
-        ctx,
-        ring,
-        fake,
-        { sendingEnabled: true },
-        {
-          listId: list.id,
-          contactId,
-          body: 'Um',
-          idempotencyKey: 'conc-1',
-        },
-      ),
-      sendNextWhatsAppMessage(
-        webDb,
-        ctx,
-        ring,
-        fake,
-        { sendingEnabled: true },
-        {
-          listId: list.id,
-          contactId,
-          body: 'Dois',
-          idempotencyKey: 'conc-2',
-        },
-      ),
-    ]);
-    expect([a.outcome, b.outcome].sort()).toEqual(['blocked', 'sent']);
-    expect(fake.sent).toHaveLength(1);
+    // Provedor lento: primeiro envio fica em voo (status 'sending' com o
+    // passo reservado) enquanto o segundo tenta — tem que ser bloqueado,
+    // nunca enviar o mesmo passo duas vezes.
+    let releaseProvider!: () => void;
+    const providerGate = new Promise<void>((resolve) => {
+      releaseProvider = resolve;
+    });
+    const slowFake = new FakeWhatsAppProvider();
+    const originalSend = slowFake.sendText.bind(slowFake);
+    slowFake.sendText = async (input) => {
+      await providerGate;
+      return originalSend(input);
+    };
+    const first = sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      slowFake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Um',
+        idempotencyKey: 'conc-1',
+      },
+    );
+    for (let i = 0; i < 100; i++) {
+      const conv = await getWhatsAppConversation(webDb, ctx, list.id, contactId, {
+        sendingEnabled: true,
+        providerConfigured: true,
+      });
+      if (conv.approach?.status === 'sending') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const second = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Dois',
+        idempotencyKey: 'conc-2',
+      },
+    );
+    expect(second.outcome).toBe('blocked');
+    releaseProvider();
+    expect((await first).outcome).toBe('sent');
+    expect(slowFake.sent).toHaveLength(1);
+    expect(fake.sent).toHaveLength(0);
 
     // Falha ambígua (timeout/rede): pode ter saído — passo 2 fica consumido.
     fake.failNextWith = new WhatsAppProviderError('provider_unavailable', 'timeout');
@@ -426,7 +448,7 @@ describe('abordagem WhatsApp', () => {
     );
     expect(last.outcome).toBe('sent');
     expect(last.approach.cadenceStep).toBe(3);
-    expect(fake.sent).toHaveLength(2);
+    expect(fake.sent).toHaveLength(1);
   });
 
   it('opt-out é terminal, replay repara e sem interesse rebaixa', async () => {
