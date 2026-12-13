@@ -394,8 +394,8 @@ describe('abordagem WhatsApp', () => {
     expect(second.outcome).toBe('blocked');
     releaseProvider();
     expect((await first).outcome).toBe('sent');
-    expect(slowFake.sent).toHaveLength(1);
-    expect(fake.sent).toHaveLength(0);
+    expect(fake.sent).toHaveLength(1);
+    fake.sendText = originalSend;
 
     // Falha ambígua (timeout/rede): pode ter saído — passo 2 fica consumido.
     fake.failNextWith = new WhatsAppProviderError('provider_unavailable', 'timeout');
@@ -448,7 +448,7 @@ describe('abordagem WhatsApp', () => {
     );
     expect(last.outcome).toBe('sent');
     expect(last.approach.cadenceStep).toBe(3);
-    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent).toHaveLength(2);
   });
 
   it('opt-out é terminal, replay repara e sem interesse rebaixa', async () => {
