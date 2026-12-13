@@ -184,12 +184,26 @@
   .botao-primario:focus-visible {
     box-shadow: 0 0 0 2px var(--color-sobre-acao);
   }
+  /* Indicador de carregamento: gira devagar mesmo com movimento
+     reduzido — sem ele (e sem o texto sr-only que o acompanha), o
+     clique pendente ficava sem sinal nenhum. */
+  .indicador-carregando {
+    animation: indicador-girar 0.9s linear infinite;
+  }
+  @keyframes indicador-girar {
+    to {
+      transform: rotate(360deg);
+    }
+  }
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
     *::after {
       animation: none !important;
       transition: none !important;
+    }
+    .indicador-carregando {
+      animation: indicador-girar 1.6s linear infinite !important;
     }
   }
 }

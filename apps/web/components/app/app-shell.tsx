@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Brand, BrandMark } from '../ui/brand';
+import { PendingLink } from './pending-link';
 import { ThemeSelector } from './theme-selector';
 
 export interface ShellOrg {
@@ -149,32 +150,32 @@ export function AppShell({
     <div className="min-h-dvh lg:flex">
       {/* Lateral — só computador */}
       <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-r border-linha bg-superficie px-4 py-5 lg:flex">
-        <a
+        <PendingLink
           href={org ? `/o/${org.id}` : '/organizacoes'}
-          aria-label="CactivIA, início"
-          className="px-1"
+          ariaLabel="CactivIA, início"
+          className="flex min-h-12 items-center px-1"
         >
           <Brand />
-        </a>
+        </PendingLink>
         {org ? (
           <div className="mt-5 border-b border-linha pb-4">
             <p className="px-1 font-semibold break-words">{org.name}</p>
-            <a
+            <PendingLink
               href="/organizacoes"
-              className="mt-0.5 block px-1 text-sm text-petroleo hover:underline"
+              className="mt-0.5 flex min-h-12 items-center px-1 text-sm text-petroleo hover:underline"
             >
               Trocar de organização
-            </a>
+            </PendingLink>
           </div>
         ) : null}
         <nav aria-label="Navegação" className="mt-5 grid gap-1">
           {items.map((item) => {
             const ativo = item.key === active;
             return (
-              <a
+              <PendingLink
                 key={item.key}
                 href={item.href}
-                aria-current={ativo ? 'page' : undefined}
+                ariaCurrent={ativo ? 'page' : undefined}
                 className={`flex min-h-12 items-center gap-3 rounded-full px-4 text-base font-semibold transition-colors ${
                   ativo
                     ? 'bg-cat-pronto-fundo text-cat-pronto-texto'
@@ -183,7 +184,7 @@ export function AppShell({
               >
                 {item.icon}
                 {item.label}
-              </a>
+              </PendingLink>
             );
           })}
         </nav>
@@ -199,17 +200,17 @@ export function AppShell({
       <div className="min-w-0 flex-1">
         {/* Cabeçalho enxuto — só celular */}
         <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-linha bg-superficie px-4 py-2.5 lg:hidden">
-          <a
+          <PendingLink
             href={org ? `/o/${org.id}` : '/organizacoes'}
-            aria-label="CactivIA, início"
+            ariaLabel="CactivIA, início"
             className="flex min-h-12 shrink-0 items-center text-petroleo"
           >
             <BrandMark className="h-5 w-14" />
-          </a>
+          </PendingLink>
           {org ? (
-            <a
+            <PendingLink
               href="/organizacoes"
-              aria-label={`Trocar de organização (atual: ${org.name})`}
+              ariaLabel={`Trocar de organização (atual: ${org.name})`}
               title={org.name}
               className="flex min-h-12 min-w-0 flex-1 items-center gap-1 font-semibold"
             >
@@ -226,7 +227,7 @@ export function AppShell({
               >
                 <path d="m6 9 6 6 6-6" />
               </svg>
-            </a>
+            </PendingLink>
           ) : (
             <span className="min-w-0 flex-1 truncate font-semibold">CactivIA</span>
           )}
@@ -248,10 +249,10 @@ export function AppShell({
           {mobileItems.map((item) => {
             const ativo = item.key === active;
             return (
-              <a
+              <PendingLink
                 key={item.key}
                 href={item.href}
-                aria-current={ativo ? 'page' : undefined}
+                ariaCurrent={ativo ? 'page' : undefined}
                 className="flex min-h-14 items-stretch justify-center py-1.5"
               >
                 <span
@@ -262,7 +263,7 @@ export function AppShell({
                   {item.icon}
                   <span className="max-w-full whitespace-nowrap">{item.label}</span>
                 </span>
-              </a>
+              </PendingLink>
             );
           })}
         </div>

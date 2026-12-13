@@ -113,6 +113,7 @@ export function InviteFlow() {
         <p className="text-tinta-suave">
           Peça a quem convidou um novo link. Se você já faz parte de uma organização, é só entrar.
         </p>
+        {/* Recarga total de propósito: recuperação sai de qualquer estado quebrado. */}
         <a href="/" className={buttonClasses('secundario')}>
           Ir para a CactivIA
         </a>

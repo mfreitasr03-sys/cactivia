@@ -53,7 +53,7 @@ export default async function ReativacaoPage({ params }: { params: Promise<{ org
               <li key={list.id}>
                 <PendingLink
                   href={`/o/${orgId}/reativacao/${list.id}`}
-                  className="grid min-h-11 gap-2 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4 hover:border-petroleo"
+                  className="grid min-h-12 gap-2 rounded-[var(--radius-painel)] border border-linha bg-superficie p-4 hover:border-petroleo"
                 >
                   <span className="flex flex-wrap items-center gap-2">
                     <span className="text-base font-bold" title={list.name}>
