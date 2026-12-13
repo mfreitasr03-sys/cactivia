@@ -1782,27 +1782,28 @@ describe("garantia D12: só reason='erasure' satisfaz a supressão (correção P
     expect(vigenteForeign(rows)[0]!.id).toBe(foreign.entryId);
   });
 
-  it('erasure liberado: não satisfaz — D12 cria novo block', async () => {
+  it('release de erasure proibido — D12 reutiliza o block vigente', async () => {
     const { ctx } = await makeOrg();
     const email = `d12-${randomUUID()}@x.test`;
     const s = await seedPerson(ctx.organizationId, { ctx, email });
     const old = await seedErasureBlock(ctx.organizationId, email);
-    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste', {
-      reauthenticatedAt: new Date(),
-    });
+    await expect(
+      releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste', {
+        reauthenticatedAt: new Date(),
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' });
     const outcome = await eraseContact(webDb, ctx, ring, {
       contactId: s.contactId,
       reasonCode: 'titular_request',
     });
     expect(outcome.status).toBe('erased');
     const rows = await blocksForEmail(ctx.organizationId, email);
-    // Antigo (liberado) + release + novo block.
-    expect(rows).toHaveLength(3);
+    // Só o block original, ainda vigente e sem sucessor.
+    expect(rows).toHaveLength(1);
     const vigente = vigenteErasure(rows);
     expect(vigente).toHaveLength(1);
-    expect(vigente[0]!.id).not.toBe(old.entryId);
-    const released = rows.find((r) => r.id === old.entryId)!;
-    expect(released.hasSuccessor).toBe(true);
+    expect(vigente[0]!.id).toBe(old.entryId);
+    expect(rows[0]!.hasSuccessor).toBe(false);
   });
 });
 

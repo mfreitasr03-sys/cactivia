@@ -639,7 +639,7 @@ describe('ensureErasureSuppressions — garantia D12 (correção PR #22)', () =>
     expect(foreign).toHaveLength(0);
   });
 
-  it('erasure liberado: não satisfaz — ensure cria novo block', async () => {
+  it('release de erasure é proibido — ensure reutiliza o block vigente', async () => {
     const { ctx } = await makeOrg();
     const value = email();
     const old = await createSuppressionBlockSystem(workerDb, ctx.organizationId, ringV2, {
@@ -651,21 +651,37 @@ describe('ensureErasureSuppressions — garantia D12 (correção PR #22)', () =>
       source: 'contact_erasure',
       scopeJustification: 'Exclusão de contato (D12): alcance total do identificador.',
     });
-    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste', {
-      reauthenticatedAt: new Date(),
-    });
+    // Auditoria minuciosa 3.1: release genérico de erasure ressuscitaria o
+    // excluído na reimportação — proibido para qualquer papel.
+    await expect(
+      releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste', {
+        reauthenticatedAt: new Date(),
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' });
+    // Criação manual com reason erasure também é proibida (motivo D12).
+    await expect(
+      createSuppressionBlock(webDb, ctx, ringV2, {
+        valueKind: 'email',
+        value,
+        channel: 'all',
+        purpose: 'all',
+        reason: 'erasure',
+        source: 'manual',
+        scopeJustification: 'tentativa manual',
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' });
     const ensured = await ensure(ctx.organizationId, ctx.userId, value);
     expect(ensured).toBe(1);
     const { erasure } = await vigenteByReason(ctx.organizationId, value);
     expect(erasure).toHaveLength(1);
-    expect(erasure[0]!.id).not.toBe(old.entryId);
-    // O block antigo segue liberado (com sucessor); não foi ressuscitado.
+    expect(erasure[0]!.id).toBe(old.entryId);
+    // Sem sucessor: o block antigo nunca foi liberado.
     const rows = await queryAs<{ id: string; hasSuccessor: boolean }>(
       ctx.organizationId,
       `select e.id, exists (select 1 from app.suppression_entries s where s.supersedes_id = e.id) as "hasSuccessor"
          from app.suppression_entries e where e.id = $1`,
       [old.entryId],
     );
-    expect(rows[0]!.hasSuccessor).toBe(true);
+    expect(rows[0]!.hasSuccessor).toBe(false);
   });
 });

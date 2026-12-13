@@ -1042,27 +1042,30 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
     expect(await countWhere(org.orgId, 'contacts')).toBe(1);
   });
 
-  it('9: block erasure liberado → committed (só vigente conta)', async () => {
+  it('9: release de erasure proibido → reimportação segue suprimida', async () => {
     const org = await newOrg();
     const seed = await seedAna(org);
     const erased = await eraseForTest(org.ctx, seed.contactId);
     expect(erased.status).toBe('erased');
     const ids = await vigenteBlockIds(org.orgId, 'erasure');
     expect(ids.length).toBeGreaterThan(0);
+    // Auditoria minuciosa 3.1: liberar erasure ressuscitaria o excluído.
     for (const id of ids) {
-      await releaseSuppressionBlock(webDb, org.ctx, id, 'teste 2.7c-2 cenário 9', {
-        reauthenticatedAt: new Date(),
-      });
+      await expect(
+        releaseSuppressionBlock(webDb, org.ctx, id, 'teste 2.7c-2 cenário 9', {
+          reauthenticatedAt: new Date(),
+        }),
+      ).rejects.toMatchObject({ code: 'forbidden' });
     }
-    expect(await vigenteBlockIds(org.orgId, 'erasure')).toHaveLength(0);
+    expect(await vigenteBlockIds(org.orgId, 'erasure')).toHaveLength(ids.length);
     const jobId = await queuedJob(org, contactsCsv([crow(ANA_ROW)]));
     const outcome = await runImport({ importJobId: jobId, organizationId: org.orgId });
     expect(outcome.status).toBe('completed');
     if (outcome.status === 'completed') {
-      expect(outcome.stats.committed).toBe(1);
-      expect(outcome.stats.erasureSuppressed).toBe(0);
+      expect(outcome.stats.committed).toBe(0);
+      expect(outcome.stats.erasureSuppressed).toBe(1);
     }
-    expect(await countWhere(org.orgId, 'contacts')).toBe(1);
+    expect(await countWhere(org.orgId, 'contacts')).toBe(0);
   });
 
   it('10: retry após abort: rollback real e reentrega idempotente com gate', async () => {

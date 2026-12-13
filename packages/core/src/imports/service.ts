@@ -63,7 +63,13 @@ export interface ImportPublisher {
    * A mensagem com esse id em QUALQUER fila (a PK de pgboss.job é global):
    * é o que permite distinguir “já publicado” de conflito de id com outra fila.
    */
-  getJobById(id: string): Promise<ImportPublisherJob | undefined>;
+  /**
+   * `tx` é a transação já aberta do chamador: a leitura DEVE reusar essa
+   * conexão. Ler pelo pool dentro da transação deadlocka quando todas as
+   * conexões do pool estão em transações esperando a próxima (auditoria
+   * minuciosa 2026-12-13, item 2.1).
+   */
+  getJobById(id: string, tx?: Tx): Promise<ImportPublisherJob | undefined>;
 }
 
 export type EnsureOutcome =
@@ -620,7 +626,7 @@ export async function ensureImportEnqueued(
   const run = async (tx: Tx): Promise<EnsureResult> => {
     const job = await lockJob(tx, jobId);
     if (job.status !== 'queued') {
-      const msg = await publisher.getJobById(jobId).catch(() => undefined);
+      const msg = await publisher.getJobById(jobId, tx).catch(() => undefined);
       if (msg && validMessageIdentity(msg, job) && msg.state === 'completed') {
         logEvent('import_enqueue_noop_live', { ...base, reason: 'already_advanced' });
         return { outcome: 'already_advanced', messageState: msg.state };
@@ -633,7 +639,7 @@ export async function ensureImportEnqueued(
       logEvent('import_enqueue_refused', { ...base, reason: 'no_declaration' });
       return { outcome: 'refused_no_declaration' };
     }
-    const msg = await publisher.getJobById(jobId).catch(() => undefined);
+    const msg = await publisher.getJobById(jobId, tx).catch(() => undefined);
     if (msg) return decideExisting(tx, job, msg);
 
     let sentId: string | null;
@@ -647,7 +653,7 @@ export async function ensureImportEnqueued(
       return { outcome: 'publish_unconfirmed' };
     }
     if (sentId === null) {
-      const again = await publisher.getJobById(jobId).catch(() => undefined);
+      const again = await publisher.getJobById(jobId, tx).catch(() => undefined);
       if (!again) return { outcome: 'publish_unconfirmed' };
       return decideExisting(tx, job, again);
     }
