@@ -13,6 +13,26 @@ import { checkRateLimit } from '../../../lib/rate-limit';
  */
 const ALLOWED_FLOWS: ReadonlySet<string> = new Set(['signup', 'magiclink']);
 
+/**
+ * Link legado (template hospedado antigo) não traz `flow`: trata como
+ * magiclink, o fluxo fail-safe — é o que invalida senha pré-sequestro
+ * quando confirma o e-mail. Recusar o link legado trancaria quem já
+ * recebeu o e-mail; tratar como signup manteria a senha do terceiro.
+ */
+function resolveFlow(flow: string | null): string | null {
+  if (flow === null) return 'magiclink';
+  return ALLOWED_FLOWS.has(flow) ? flow : null;
+}
+
+/**
+ * Só invalida a senha quando a conta foi criada MUITO antes da
+ * confirmação: cadastro recente confirmado por magic link é o próprio
+ * dono trocando de caminho, e a senha dele não pode ser apagada. Conta
+ * antiga não confirmada é o desenho do pré-sequestro (terceiro cadastra
+ * e espera a vítima entrar pelo link).
+ */
+const PRE_HIJACK_MIN_AGE_MS = 24 * 60 * 60_000;
+
 function escapeHtml(value: string): string {
   return value
     .replaceAll('&', '&amp;')
@@ -31,8 +51,8 @@ export async function GET(request: NextRequest) {
   const url = request.nextUrl;
   const tokenHash = url.searchParams.get('token_hash');
   const type = url.searchParams.get('type');
-  const flow = url.searchParams.get('flow');
-  if (!tokenHash || type !== 'email' || !flow || !ALLOWED_FLOWS.has(flow)) {
+  const flow = resolveFlow(url.searchParams.get('flow'));
+  if (!tokenHash || type !== 'email' || !flow) {
     return json({ error: 'invalid_link' }, 400);
   }
   const next = safeNextPath(url.searchParams.get('next'));
@@ -65,14 +85,9 @@ export async function POST(request: NextRequest) {
     const form = await request.formData().catch(() => null);
     const tokenHash = form?.get('token_hash');
     const type = form?.get('type');
-    const flow = form?.get('flow');
-    if (
-      typeof tokenHash !== 'string' ||
-      !tokenHash ||
-      type !== 'email' ||
-      typeof flow !== 'string' ||
-      !ALLOWED_FLOWS.has(flow)
-    ) {
+    const rawFlow = form?.get('flow');
+    const flow = resolveFlow(typeof rawFlow === 'string' ? rawFlow : null);
+    if (typeof tokenHash !== 'string' || !tokenHash || type !== 'email' || !flow) {
       return json({ error: 'invalid_link' }, 400);
     }
     const retry = checkRateLimit('confirm', request, '');
@@ -81,16 +96,23 @@ export async function POST(request: NextRequest) {
     const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: 'email' });
     if (error || !data.user) return json({ error: 'invalid_link' }, 400);
 
-    // Pré-sequestro: se foi ESTE link que confirmou o e-mail (conta criada
-    // antes, ainda não confirmada, entrando por magic link), a senha que
-    // existia foi definida sem prova de posse do e-mail — pode ser de um
-    // terceiro que cadastrou o endereço da vítima. Invalida a senha; a
-    // pessoa entra pelo link e define uma nova quando existir esse fluxo.
+    // Pré-sequestro: se foi ESTE link que confirmou o e-mail de uma conta
+    // criada muito antes (ainda não confirmada, entrando por magic link),
+    // a senha que existia foi definida sem prova de posse do e-mail —
+    // pode ser de um terceiro que cadastrou o endereço da vítima.
+    // Invalida a senha; a pessoa entra pelo link e define uma nova quando
+    // existir esse fluxo. Cadastro recente não é tocado (é o dono).
+    // Resíduo declarado: pré-sequestro confirmado dentro da janela de
+    // 24h mantém a senha do terceiro; fechar isso exige fluxo de
+    // definição de senha pós-confirmação (decisão de produto).
     const confirmedAt = data.user.email_confirmed_at
       ? new Date(data.user.email_confirmed_at).getTime()
       : 0;
     const justConfirmed = Date.now() - confirmedAt < 120_000;
-    if (flow === 'magiclink' && justConfirmed) {
+    const createdAt = data.user.created_at ? new Date(data.user.created_at).getTime() : NaN;
+    const oldAccount =
+      !Number.isFinite(createdAt) || confirmedAt - createdAt > PRE_HIJACK_MIN_AGE_MS;
+    if (flow === 'magiclink' && justConfirmed && oldAccount) {
       const { error: rotateError } = await supabase.auth.updateUser({
         password: randomBytes(32).toString('base64url'),
       });

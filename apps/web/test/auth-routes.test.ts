@@ -16,7 +16,9 @@ const auth = {
   verifyOtp: vi.fn(async () => {
     setAll([{ name: 'sb-t-auth-token', value: 'sessao', options: {} }], {});
     return {
-      data: { user: { email_confirmed_at: '2020-01-01T00:00:00Z' } },
+      data: {
+        user: { email_confirmed_at: '2020-01-01T00:00:00Z', created_at: '2019-01-01T00:00:00Z' },
+      },
       error: null as null | Error,
     };
   }),
@@ -167,10 +169,7 @@ describe('rotas de autenticação', () => {
       ).toBe(400);
       expect((await POST(confirmPost({ token_hash: 'h', type, flow: 'signup' }))).status).toBe(400);
     }
-    // type=email sem flow válido também é recusado.
-    expect(
-      (await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email`))).status,
-    ).toBe(400);
+    // flow desconhecido é recusado; sem flow é link legado (teste próprio).
     expect(
       (await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'recovery' }))).status,
     ).toBe(400);
@@ -184,10 +183,15 @@ describe('rotas de autenticação', () => {
     ).toBe(400);
   });
 
-  it('pré-sequestro: magic link que confirma o e-mail invalida a senha anterior', async () => {
+  it('pré-sequestro: magic link que confirma conta antiga invalida a senha anterior', async () => {
     const { POST } = await import('../app/auth/confirm/route');
     auth.verifyOtp.mockResolvedValueOnce({
-      data: { user: { email_confirmed_at: new Date().toISOString() } },
+      data: {
+        user: {
+          email_confirmed_at: new Date().toISOString(),
+          created_at: new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString(),
+        },
+      },
       error: null,
     });
     const res = await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'magiclink' }));
@@ -198,6 +202,44 @@ describe('rotas de autenticação', () => {
     const sent = (auth.updateUser.mock.calls as unknown as [{ password: string }][])[0]![0]
       .password;
     expect(sent.length).toBeGreaterThanOrEqual(32);
+  });
+
+  it('cadastro recente confirmado por magic link não perde a senha do dono', async () => {
+    const { POST } = await import('../app/auth/confirm/route');
+    auth.verifyOtp.mockResolvedValueOnce({
+      data: {
+        user: {
+          email_confirmed_at: new Date().toISOString(),
+          created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+        },
+      },
+      error: null,
+    });
+    const res = await POST(confirmPost({ token_hash: 'h', type: 'email', flow: 'magiclink' }));
+    expect(res.status).toBe(303);
+    expect(auth.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('link legado sem flow: intersticial e POST como magiclink fail-safe', async () => {
+    const { GET, POST } = await import('../app/auth/confirm/route');
+    const page = await GET(new NextRequest(`${ORIGIN}/auth/confirm?token_hash=h&type=email`));
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('name="flow" value="magiclink"');
+    // POST legado de conta antiga também invalida a senha pré-sequestro.
+    auth.verifyOtp.mockResolvedValueOnce({
+      data: {
+        user: {
+          email_confirmed_at: new Date().toISOString(),
+          created_at: new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString(),
+        },
+      },
+      error: null,
+    });
+    const res = await POST(confirmPost({ token_hash: 'h', type: 'email' }));
+    expect(res.status).toBe(303);
+    expect(auth.updateUser).toHaveBeenCalledWith(
+      expect.objectContaining({ password: expect.any(String) }),
+    );
   });
 
   it('magic link de conta já confirmada não mexe na senha', async () => {

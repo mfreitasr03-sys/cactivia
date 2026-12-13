@@ -16,8 +16,13 @@ motivo e a razão da correção.
 2. **Rate limit próprio de autenticação.** O limite hospedado do
    Supabase enxerga só o IP de saída do servidor: um atacante esgota o
    balde e trava o login de todos. Login/cadastro/magic link/confirm
-   têm limite por ação + IP do visitante + e-mail, aplicado antes do
-   Supabase, com `429` + `Retry-After`. Limite honesto: contador em
+   têm dois baldes independentes por ação — um por IP do visitante,
+   outro por e-mail (balde único IP+e-mail era furável variando o outro
+   campo) — aplicados antes do Supabase, com `429` + `Retry-After`. O
+   IP vem do cabeçalho que a plataforma define (`x-real-ip`); o
+   primeiro `x-forwarded-for` é declarado pelo cliente e forjável.
+   Evicção de baldes vencidos/antigos, nunca limpar tudo (limpar
+   zerava o limite do próprio atacante). Limite honesto: contador em
    memória por instância — barreira por instância, não limite global
    distribuído (exige armazenamento compartilhado; decisão de
    infraestrutura futura). Captcha segue pendente.
@@ -27,7 +32,11 @@ motivo e a razão da correção.
    válida. Correção: se foi o magic link que confirmou o e-mail
    (confirmação recém-feita), a senha anterior é invalidada
    (substituída por valor aleatório) — ela foi definida sem prova de
-   posse do e-mail. `shouldCreateUser` segue `true` porque o convite
+   posse do e-mail — só quando a conta foi criada muito antes da
+   confirmação (>24h): cadastro recente confirmado por magic link é o
+   dono trocando de caminho e não perde a senha. Resíduo: pré-sequestro
+   confirmado dentro de 24h mantém a senha do terceiro.
+   `shouldCreateUser` segue `true` porque o convite
    entra por link sem conta prévia. Resíduo declarado: vítima que
    clica no link de confirmação de cadastro criado por terceiro
    (`flow=signup`) mantém a senha dele; fechar isso exige fluxo de
@@ -47,7 +56,9 @@ motivo e a razão da correção.
    qualquer outro fluxo (recovery/invite/email_change) é recusado.
    **Ação operacional:** os templates hospedados do Supabase precisam
    do mesmo link (`type=email&flow=...`) — o padrão hospedado pode
-   divergir do repositório.
+   divergir do repositório. Link legado sem `flow` (já enviado) é
+   aceito como `magiclink`, o fluxo fail-safe que invalida senha
+   pré-sequestro, em vez de trancar quem recebeu o e-mail.
 6. **`APP_ENV` × runtime.** Deploy hospedado (sinal `VERCEL_ENV` ou
    `RENDER`) ou base pública fora de localhost com `APP_ENV`
    local/test é recusado na validação de ambiente — subiria com
