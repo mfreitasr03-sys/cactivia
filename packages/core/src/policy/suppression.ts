@@ -442,6 +442,10 @@ export async function createSuppressionBlock(
 ): Promise<{ entryId: string }> {
   const ring = requireKeyring(keyring);
   assertBlockInput(input);
+  // `erasure` é motivo exclusivo da exclusão do titular (D12): criação
+  // manual com esse motivo forjaria a proteção anti-ressurreição — e um
+  // block manual assim poderia depois ser tratado como liberável.
+  if (input.reason === 'erasure') throw new SuppressionError('forbidden');
   const normalized = normalizeSuppressionValue(input.valueKind, input.value);
   return withMember(db, ctx, async (tx) => {
     await assertSuppressionRole(tx, ctx.userId);
@@ -459,6 +463,10 @@ export async function createSuppressionBlock(
       if (!input.reviewJustification?.trim()) throw new SuppressionError('invalid_input');
       const target = await loadEntry(tx, input.supersedesEntryId);
       if (!target) throw new SuppressionError('entry_not_found');
+      // Substituir um block `erasure` estreitaria a proteção D12 pela
+      // porta dos fundos (ex.: all/all → só e-mail): proibido, como o
+      // release genérico abaixo.
+      if (target.reason === 'erasure') throw new SuppressionError('forbidden');
       supersedesPendingReview = target.pendingReview;
       // A identidade da cadeia é imutável: o sucessor herda HMAC e versão
       // do alvo, mesmo que a versão atual do keyring seja outra.
@@ -569,6 +577,11 @@ export async function releaseSuppressionBlock(
     const target = await loadEntry(tx, entryId);
     if (!target) throw new SuppressionError('entry_not_found');
     if (target.effect !== 'block') throw new SuppressionError('invalid_state');
+    // Block `erasure` é a garantia anti-ressurreição D12: liberá-lo pela
+    // rota genérica faria a reimportação ressuscitar o contato excluído
+    // (auditoria minuciosa 2026-12-13, item 3.1). Não há release manual
+    // dele; qualquer exceção futura exige fluxo próprio aprovado.
+    if (target.reason === 'erasure') throw new SuppressionError('forbidden');
     if (await hasSuccessor(tx, entryId)) throw new SuppressionError('invalid_state');
     const { rows } = await tx.execute<{
       valueKind: SuppressionValueKind;
