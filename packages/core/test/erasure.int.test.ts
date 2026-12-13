@@ -1787,7 +1787,9 @@ describe("garantia D12: só reason='erasure' satisfaz a supressão (correção P
     const email = `d12-${randomUUID()}@x.test`;
     const s = await seedPerson(ctx.organizationId, { ctx, email });
     const old = await seedErasureBlock(ctx.organizationId, email);
-    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste');
+    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste', {
+      reauthenticatedAt: new Date(),
+    });
     const outcome = await eraseContact(webDb, ctx, ring, {
       contactId: s.contactId,
       reasonCode: 'titular_request',

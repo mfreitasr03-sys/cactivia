@@ -125,16 +125,18 @@ describe('serviço de supressão (PR 2.7a)', () => {
       reason: 'complaint',
       source: 'manual',
     });
-    await releaseSuppressionBlock(webDb, ctx, a.entryId, 'titular pediu reconsideração');
+    await releaseSuppressionBlock(webDb, ctx, a.entryId, 'titular pediu reconsideração', {
+      reauthenticatedAt: new Date(),
+    });
     const active = await activeFor(webDb, ctx.organizationId, 'email', 'um@x.com');
     // O release vira a cauda da cadeia de A; B continua vigente sozinho.
     expect(active).toHaveLength(2);
     expect(active.find((e) => e.effect === 'release')).toBeTruthy();
     expect(coveringBlock(active, 'email', 'commercial_reactivation')).toBeNull();
     expect(coveringBlock(active, 'email', 'service_followup')?.id).toBe(b.entryId);
-    await expect(releaseSuppressionBlock(webDb, ctx, a.entryId, 'de novo')).rejects.toBeInstanceOf(
-      SuppressionError,
-    );
+    await expect(
+      releaseSuppressionBlock(webDb, ctx, a.entryId, 'de novo', { reauthenticatedAt: new Date() }),
+    ).rejects.toBeInstanceOf(SuppressionError);
   });
 
   it('versão antiga continua reconhecida após rotação da atual; isolamento entre orgs', async () => {
@@ -153,7 +155,9 @@ describe('serviço de supressão (PR 2.7a)', () => {
     const other = await activeFor(webDb, b.ctx.organizationId, 'email', 'rotacao@x.com');
     expect(other).toEqual([]);
     await expect(
-      releaseSuppressionBlock(webDb, b.ctx, entryId, 'tentativa cruzada'),
+      releaseSuppressionBlock(webDb, b.ctx, entryId, 'tentativa cruzada', {
+        reauthenticatedAt: new Date(),
+      }),
     ).rejects.toMatchObject({ code: 'entry_not_found' });
   });
 
@@ -182,6 +186,7 @@ describe('serviço de supressão (PR 2.7a)', () => {
       ctx,
       entryId,
       'revisão humana registrada',
+      { reauthenticatedAt: new Date() },
     );
     const rows = await queryAs<{ reviewed_by: string; created_by: string }>(
       ctx.organizationId,
@@ -210,8 +215,8 @@ describe('serviço de supressão (PR 2.7a)', () => {
       source: 'manual',
     });
     const results = await Promise.allSettled([
-      releaseSuppressionBlock(webDb, ctx, entryId, 'release A'),
-      releaseSuppressionBlock(webDb, ctx, entryId, 'release B'),
+      releaseSuppressionBlock(webDb, ctx, entryId, 'release A', { reauthenticatedAt: new Date() }),
+      releaseSuppressionBlock(webDb, ctx, entryId, 'release B', { reauthenticatedAt: new Date() }),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
   });
@@ -435,12 +440,18 @@ describe('validações e caminhos de erro (cobertura PR 2.7b)', () => {
     expect(successor.entryId).not.toBe(block.entryId);
     // Liberar uma entrada que não é block é estado inválido.
     await expect(
-      releaseSuppressionBlock(webDb, ctx, successor.entryId, '  '),
+      releaseSuppressionBlock(webDb, ctx, successor.entryId, '  ', {
+        reauthenticatedAt: new Date(),
+      }),
     ).rejects.toMatchObject({ code: 'invalid_input' });
-    const rel = await releaseSuppressionBlock(webDb, ctx, successor.entryId, 'encerrar');
-    await expect(releaseSuppressionBlock(webDb, ctx, rel.entryId, 'de novo')).rejects.toMatchObject(
-      { code: 'invalid_state' },
-    );
+    const rel = await releaseSuppressionBlock(webDb, ctx, successor.entryId, 'encerrar', {
+      reauthenticatedAt: new Date(),
+    });
+    await expect(
+      releaseSuppressionBlock(webDb, ctx, rel.entryId, 'de novo', {
+        reauthenticatedAt: new Date(),
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_state' });
   });
 
   it('revogação: validações e alreadySuppressed', async () => {
@@ -616,7 +627,13 @@ describe('ensureErasureSuppressions — garantia D12 (correção PR #22)', () =>
     const { ctx } = await makeOrg();
     const value = email();
     const block = await seedForeignBlock(ctx.organizationId, value, 'opt_out');
-    const released = await releaseSuppressionBlock(webDb, ctx, block.entryId, 'liberação de teste');
+    const released = await releaseSuppressionBlock(
+      webDb,
+      ctx,
+      block.entryId,
+      'liberação de teste',
+      { reauthenticatedAt: new Date() },
+    );
     expect(released.entryId).toBeTruthy();
     const { foreign } = await vigenteByReason(ctx.organizationId, value);
     expect(foreign).toHaveLength(0);
@@ -634,7 +651,9 @@ describe('ensureErasureSuppressions — garantia D12 (correção PR #22)', () =>
       source: 'contact_erasure',
       scopeJustification: 'Exclusão de contato (D12): alcance total do identificador.',
     });
-    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste');
+    await releaseSuppressionBlock(webDb, ctx, old.entryId, 'liberação de teste', {
+      reauthenticatedAt: new Date(),
+    });
     const ensured = await ensure(ctx.organizationId, ctx.userId, value);
     expect(ensured).toBe(1);
     const { erasure } = await vigenteByReason(ctx.organizationId, value);

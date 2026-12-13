@@ -1050,7 +1050,9 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
     const ids = await vigenteBlockIds(org.orgId, 'erasure');
     expect(ids.length).toBeGreaterThan(0);
     for (const id of ids) {
-      await releaseSuppressionBlock(webDb, org.ctx, id, 'teste 2.7c-2 cenário 9');
+      await releaseSuppressionBlock(webDb, org.ctx, id, 'teste 2.7c-2 cenário 9', {
+        reauthenticatedAt: new Date(),
+      });
     }
     expect(await vigenteBlockIds(org.orgId, 'erasure')).toHaveLength(0);
     const jobId = await queuedJob(org, contactsCsv([crow(ANA_ROW)]));

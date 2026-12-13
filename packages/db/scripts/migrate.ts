@@ -55,17 +55,63 @@ export async function runMigrations(connectionString: string): Promise<void> {
 
     const s = `"${PGBOSS_SCHEMA}"`;
     const { worker, app } = { worker: `"${ROLES.worker}"`, app: `"${ROLES.app}"` };
+    // Grants mínimos do pg-boss (auditoria Pacote B): antes, app tinha
+    // SELECT/INSERT em TODAS as tabelas e worker DML completo, com default
+    // privileges para tabelas futuras. Agora: revoga tudo e concede só o
+    // enumerado abaixo — tabela nova de upgrade do pg-boss nasce sem acesso
+    // (fail-closed) até entrar nesta lista. Partições de job (`job_*`) são
+    // criadas aqui no migrate (createQueue), então a enumeração as cobre.
+    // - app (web, só publica): SELECT em version/queue (start/send) e
+    //   SELECT/INSERT em job/partições (send + leitura por PK).
+    // - worker (consome/supervisiona/agenda): DML nas tabelas operacionais
+    //   que o pg-boss usa; sem INSERT/DELETE em queue/version.
     await db.$client.query(`
+      revoke all on all tables in schema ${s} from ${worker}, ${app};
+      revoke all on all sequences in schema ${s} from ${worker}, ${app};
+      revoke all on all functions in schema ${s} from ${worker}, ${app};
+      alter default privileges in schema ${s}
+        revoke select, insert, update, delete on tables from ${worker};
+      alter default privileges in schema ${s}
+        revoke select, insert on tables from ${app};
+      alter default privileges in schema ${s}
+        revoke usage, select on sequences from ${worker}, ${app};
+      alter default privileges in schema ${s}
+        revoke execute on functions from ${worker}, ${app};
       grant usage on schema ${s} to ${worker}, ${app};
-      grant select, insert, update, delete on all tables in schema ${s} to ${worker};
-      grant select, insert on all tables in schema ${s} to ${app};
-      grant usage, select on all sequences in schema ${s} to ${worker}, ${app};
-      grant execute on all functions in schema ${s} to ${worker}, ${app};
-      alter default privileges in schema ${s} grant select, insert, update, delete on tables to ${worker};
-      alter default privileges in schema ${s} grant select, insert on tables to ${app};
-      alter default privileges in schema ${s} grant usage, select on sequences to ${worker}, ${app};
-      alter default privileges in schema ${s} grant execute on functions to ${worker}, ${app};
+      grant select on ${s}.version, ${s}.queue to ${app}, ${worker};
+      grant select, insert on ${s}.job to ${app};
+      grant select, insert, update, delete on ${s}.job to ${worker};
+      grant select, insert, update, delete on
+        ${s}.schedule, ${s}.instance, ${s}.warning, ${s}.subscription,
+        ${s}.job_dependency, ${s}.queue_stats, ${s}.bam
+        to ${worker};
+      grant update on ${s}.queue to ${worker};
     `);
+    // Partições de job existentes (uma por fila) + funções auxiliares do
+    // pg-boss (job_now etc.), enumeradas do catálogo neste migrate.
+    const partitions = await db.$client.query<{ relname: string }>(
+      `select c.relname from pg_class c
+         join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = $1 and c.relkind = 'r' and starts_with(c.relname, 'job_')`,
+      [PGBOSS_SCHEMA],
+    );
+    for (const { relname } of partitions.rows) {
+      const t = `${s}."${relname.replaceAll('"', '""')}"`;
+      await db.$client.query(`
+        grant select, insert on ${t} to ${app};
+        grant select, insert, update, delete on ${t} to ${worker};
+      `);
+    }
+    const functions = await db.$client.query<{ proname: string; args: string }>(
+      `select p.proname, pg_get_function_identity_arguments(p.oid) as args
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = $1`,
+      [PGBOSS_SCHEMA],
+    );
+    for (const fn of functions.rows) {
+      const f = `${s}."${fn.proname.replaceAll('"', '""')}"(${fn.args})`;
+      await db.$client.query(`grant execute on function ${f} to ${worker}, ${app}`);
+    }
 
     // G-21/G-22 (migration 0024): grants do papel de monitor sobre o schema
     // do pg-boss — SELECT por coluna (Adendo de Precisão, ponto 1). Vivem

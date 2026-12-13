@@ -30,7 +30,17 @@ vi.mock('@supabase/ssr', () => ({
         getClaims: async () => {
           const s = current();
           return s
-            ? { data: { claims: { sub: s.id, email: s.email, aal: s.aal } }, error: null }
+            ? {
+                data: {
+                  claims: {
+                    sub: s.id,
+                    email: s.email,
+                    aal: s.aal,
+                    amr: [{ method: 'password', timestamp: Math.floor(Date.now() / 1000) }],
+                  },
+                },
+                error: null,
+              }
             : { data: null, error: new Error('invalid JWT') };
         },
         getUser: async () => {

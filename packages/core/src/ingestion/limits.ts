@@ -20,4 +20,11 @@ export const LIMITS = {
   sniffChars: 64 * 1024,
   sniffRecords: 50,
   externalIdChars: 500,
+  /**
+   * Quota de upload em andamento por organização (auditoria Pacote B): teto
+   * de bytes guardados em jobs `uploading` e de jobs simultâneos — sem ela,
+   * um membro enche o banco com uploads abandonados de 20 MiB cada.
+   */
+  maxUploadingBytesPerOrg: 100 * 1024 * 1024,
+  maxUploadingJobsPerOrg: 10,
 } as const;

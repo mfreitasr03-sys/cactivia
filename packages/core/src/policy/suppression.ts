@@ -39,6 +39,10 @@ export type { SuppressionValueKind } from './suppression-hmac';
  */
 
 const SUPPRESSION_ROLES = ['owner', 'admin', 'operator'] as const;
+/** Release é mais sensível que block: só owner/admin (Pacote B). */
+const SUPPRESSION_RELEASE_ROLES = ['owner', 'admin'] as const;
+/** Janela de reautenticação do release: 10 minutos (mesma do atestado D6). */
+export const SUPPRESSION_RELEASE_REAUTH_MAX_MS = 10 * 60 * 1000;
 const REASONS = ['opt_out', 'bounce', 'complaint', 'manual', 'legal', 'erasure'] as const;
 const CHANNELS = ['email', 'whatsapp', 'phone', 'all'] as const;
 const PURPOSES = ['commercial_reactivation', 'service_followup', 'all'] as const;
@@ -424,11 +428,15 @@ export function coveringBlock(
   );
 }
 
-async function assertSuppressionRole(tx: Tx, userId: string): Promise<void> {
+async function assertSuppressionRole(
+  tx: Tx,
+  userId: string,
+  roles: readonly string[] = SUPPRESSION_ROLES,
+): Promise<void> {
   const { rows } = await tx.execute<{ role: string }>(sql`
     select role from app.memberships where user_id = ${userId} and status = 'active'`);
   const role = rows[0]?.role;
-  if (!role || !(SUPPRESSION_ROLES as readonly string[]).includes(role)) {
+  if (!role || !roles.includes(role)) {
     throw new SuppressionError('forbidden');
   }
 }
@@ -562,10 +570,18 @@ export async function releaseSuppressionBlock(
   ctx: MemberCtx,
   entryId: string,
   justification: string,
+  opts: { reauthenticatedAt: Date | null },
 ): Promise<{ entryId: string }> {
   if (!justification?.trim()) throw new SuppressionError('invalid_input');
+  // Reautenticação recente obrigatória (Pacote B): liberar supressão reabre
+  // canal de contato — sessão antiga/roubada não basta. Sem carimbo ou fora
+  // da janela de 10 min (tolerância de relógio de 60 s), falha fechado.
+  const ageMs = opts.reauthenticatedAt ? Date.now() - opts.reauthenticatedAt.getTime() : null;
+  if (ageMs === null || ageMs < -60_000 || ageMs > SUPPRESSION_RELEASE_REAUTH_MAX_MS) {
+    throw new SuppressionError('reauth_required');
+  }
   return withMember(db, ctx, async (tx) => {
-    await assertSuppressionRole(tx, ctx.userId);
+    await assertSuppressionRole(tx, ctx.userId, SUPPRESSION_RELEASE_ROLES);
     const target = await loadEntry(tx, entryId);
     if (!target) throw new SuppressionError('entry_not_found');
     if (target.effect !== 'block') throw new SuppressionError('invalid_state');

@@ -55,6 +55,7 @@ export {
   finalizeImport,
   getImportStatus,
   listImports,
+  reconcileQueuedImports,
   type AppendPartResult,
   type CreateImportInput,
   type DeclarationVersion,
@@ -68,6 +69,7 @@ export {
   type ImportPublisher,
   type ImportPublisherJob,
   type ImportStatus,
+  type ReconcileQueuedResult,
   type MemberCtx,
 } from './service';
 export {
