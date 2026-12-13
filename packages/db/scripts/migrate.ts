@@ -36,6 +36,13 @@ export async function runMigrations(connectionString: string): Promise<void> {
       if (!(await boss.getQueue(q.name))) await boss.createQueue(q.name, q.options);
       else await boss.updateQueue(q.name, q.options);
     }
+    // Fila interna do timekeeper (Pacote B): nasce aqui, pelo migrador,
+    // porque criar partição exige ser dono da tabela-mãe `job` — o worker,
+    // com grants mínimos, não consegue criá-la no start e os tiques do
+    // schedule nunca sairiam. Nome interno do pg-boss 12.
+    if (!(await boss.getQueue('__pgboss__send-it'))) {
+      await boss.createQueue('__pgboss__send-it');
+    }
     // B1 (2.7c-3, §5.3 registro (a)): schedule do varredor, idempotente.
     // O cliente do migrate tem `schedule: false`, então o registro é SQL
     // puro e nenhum disparo ocorre no processo do migrate. A fila já existe
