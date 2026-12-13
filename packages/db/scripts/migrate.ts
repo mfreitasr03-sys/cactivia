@@ -87,6 +87,7 @@ export async function runMigrations(connectionString: string): Promise<void> {
         ${s}.job_dependency, ${s}.queue_stats, ${s}.bam
         to ${worker};
       grant insert, update on ${s}.queue to ${worker};
+      grant usage, select on all sequences in schema ${s} to ${worker};
     `);
     // Partições de job existentes (uma por fila) + funções auxiliares do
     // pg-boss (job_now etc.), enumeradas do catálogo neste migrate.
