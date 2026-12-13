@@ -23,7 +23,31 @@ export interface HealthServer {
 export function startHealthServer(
   port: number,
   readiness?: () => Promise<boolean>,
+  options: { readinessCacheMs?: number } = {},
 ): Promise<HealthServer> {
+  // /ready é público e sem auth: sem cache, cada pedido vira uma consulta ao
+  // banco (amplificação). Resultado guardado por poucos segundos e pedidos
+  // simultâneos compartilham a mesma verificação (single-flight) — no máximo
+  // uma consulta por janela, sem esconder queda por mais que o cache.
+  const cacheMs = options.readinessCacheMs ?? 3_000;
+  let cached: { ready: boolean; expiresAt: number } | undefined;
+  let inFlight: Promise<boolean> | undefined;
+
+  function checkReadiness(): Promise<boolean> {
+    if (cached && Date.now() < cached.expiresAt) return Promise.resolve(cached.ready);
+    inFlight ??= (async () => {
+      // Readiness com teto curto: dependência travada vira 503, nunca espera
+      // infinita nem detalhe interno na resposta.
+      const check = readiness ? readiness() : Promise.resolve(true);
+      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000));
+      const ready = await Promise.race([check, timeout]).catch(() => false);
+      cached = { ready, expiresAt: Date.now() + cacheMs };
+      inFlight = undefined;
+      return ready;
+    })();
+    return inFlight;
+  }
+
   const server = createServer((req, res) => {
     // Só o caminho importa; query string não muda a resposta.
     const path = (req.url ?? '').split('?')[0];
@@ -33,16 +57,10 @@ export function startHealthServer(
       return;
     }
     if (req.method === 'GET' && path === '/ready') {
-      // Readiness com teto curto: dependência travada vira 503, nunca espera
-      // infinita nem detalhe interno na resposta.
-      const check = readiness ? readiness() : Promise.resolve(true);
-      const timeout = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2_000));
-      void Promise.race([check, timeout])
-        .catch(() => false)
-        .then((ready) => {
-          res.writeHead(ready ? 200 : 503, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ status: ready ? 'ready' : 'not_ready' }));
-        });
+      void checkReadiness().then((ready) => {
+        res.writeHead(ready ? 200 : 503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: ready ? 'ready' : 'not_ready' }));
+      });
       return;
     }
     res.writeHead(404, { 'content-type': 'application/json' });
