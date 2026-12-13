@@ -124,7 +124,7 @@ const base: Record<string, (s: CanonicalSeed) => Record<string, string | number 
     }),
     field_observations: (s) => ({ contact_id: s.contact, field: 'full_name', source: 'csv' }),
   };
-let partCounter = 0;
+let partCounter = 10;
 const nextPart = () => (partCounter = (partCounter % 64) + 1);
 const WEB_TABLES = new Set(['mapping_profiles', 'import_jobs', 'import_files']);
 

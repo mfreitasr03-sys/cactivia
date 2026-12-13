@@ -138,8 +138,6 @@ AS $$
    LIMIT least(greatest(coalesce(p_limit, 20), 1), 100);
 $$;
 --> statement-breakpoint
-ALTER FUNCTION app.list_queued_imports(int) SET row_security = off;
---> statement-breakpoint
 REVOKE ALL ON FUNCTION app.list_queued_imports(int) FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION app.list_queued_imports(int) TO retorna_worker;
@@ -178,8 +176,6 @@ BEGIN
                             'retentionDays', p_retention_days);
 END;
 $$;
---> statement-breakpoint
-ALTER FUNCTION app.purge_erasure_requests(int) SET row_security = off;
 --> statement-breakpoint
 REVOKE ALL ON FUNCTION app.purge_erasure_requests(int) FROM PUBLIC;
 --> statement-breakpoint
