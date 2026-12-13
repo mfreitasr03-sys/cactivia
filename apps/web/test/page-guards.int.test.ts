@@ -33,6 +33,12 @@ vi.mock('@supabase/ssr', () => ({
           ? { data: { claims: { sub: s.id, email: s.email, aal: 'aal1' } }, error: null }
           : { data: null, error: new Error('x') };
       },
+      mfa: {
+        getAuthenticatorAssuranceLevel: async () => ({
+          data: { currentLevel: 'aal1', nextLevel: 'aal1' },
+          error: null,
+        }),
+      },
       // Páginas revalidam a sessão no Auth (getUser).
       getUser: async () => {
         const s = sessions.get(o.cookies.getAll()[0]?.value ?? '');

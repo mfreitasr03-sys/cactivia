@@ -79,7 +79,9 @@ export async function requireUser(
  * que não há fator, sessão aal1 não acessa organização.
  */
 async function stepUpPending(supabase: AuthClient): Promise<boolean> {
-  const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  const { data, error } = await supabase.auth.mfa
+    .getAuthenticatorAssuranceLevel()
+    .catch(() => ({ data: null, error: new Error('mfa unavailable') }));
   if (error || !data) throw new AuthError('mfa_required');
   return data.nextLevel === 'aal2';
 }
