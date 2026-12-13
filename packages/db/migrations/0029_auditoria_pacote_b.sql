@@ -333,3 +333,34 @@ DROP POLICY IF EXISTS erasure_requests_retention_delete ON app.erasure_requests;
 --> statement-breakpoint
 CREATE POLICY erasure_requests_retention_delete ON app.erasure_requests FOR DELETE
   TO retorna_migrator USING (status IN ('completed', 'failed'));
+--> statement-breakpoint
+-- Policies de leitura/escrita dessas duas tabelas em forma null-safe: sem
+-- contexto de tenant, a comparação é falsa (fail-closed) em vez de lançar —
+-- é o que permite às funções controladas acima (dono, sem GUC de org)
+-- enxergarem só o recorte das policies estreitas do migrador.
+DROP POLICY IF EXISTS import_jobs_select ON app.import_jobs;
+--> statement-breakpoint
+CREATE POLICY import_jobs_select ON app.import_jobs FOR SELECT
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid);
+--> statement-breakpoint
+DROP POLICY IF EXISTS import_jobs_update ON app.import_jobs;
+--> statement-breakpoint
+CREATE POLICY import_jobs_update ON app.import_jobs FOR UPDATE
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid);
+--> statement-breakpoint
+DROP POLICY IF EXISTS import_jobs_delete ON app.import_jobs;
+--> statement-breakpoint
+CREATE POLICY import_jobs_delete ON app.import_jobs FOR DELETE
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid);
+--> statement-breakpoint
+DROP POLICY IF EXISTS erasure_requests_select ON app.erasure_requests;
+--> statement-breakpoint
+CREATE POLICY erasure_requests_select ON app.erasure_requests FOR SELECT
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid);
+--> statement-breakpoint
+DROP POLICY IF EXISTS erasure_requests_update ON app.erasure_requests;
+--> statement-breakpoint
+CREATE POLICY erasure_requests_update ON app.erasure_requests FOR UPDATE
+  USING (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid)
+  WITH CHECK (organization_id = nullif(current_setting('app.organization_id', true), '')::uuid);
