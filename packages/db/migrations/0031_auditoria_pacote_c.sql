@@ -152,9 +152,12 @@ ALTER TABLE "app"."whatsapp_approaches" ADD CONSTRAINT "whatsapp_approaches_lead
 -- evento com mais de 1 dia; a função controlada apaga só esses, e só o
 -- worker executa (tique do varredor). Retry da fila é de minutos —
 -- 1 dia é folga ampla sem virar retenção.
+-- FOR ALL (não só DELETE): o DELETE com WHERE também passa pela policy
+-- de SELECT; sem ela o migrador não enxerga a linha antiga e apaga 0.
 CREATE POLICY whatsapp_inbound_events_migrator_purge ON app.whatsapp_inbound_events
-  FOR DELETE TO retorna_migrator
-  USING (created_at < now() - interval '1 day');
+  FOR ALL TO retorna_migrator
+  USING (created_at < now() - interval '1 day')
+  WITH CHECK (created_at < now() - interval '1 day');
 --> statement-breakpoint
 CREATE OR REPLACE FUNCTION app.purge_stale_whatsapp_inbound_events()
 RETURNS int
