@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * Alvos de toque e anti-zoom (celular):
- * - botões/campos compartilhados com altura mínima de 44px (`min-h-11`);
+ * - botões/campos compartilhados com altura mínima de 48px (`min-h-12`,
+ *   mistura v2);
  * - campos com fonte de pelo menos 16px (`text-base`), senão o Safari do
  *   iOS amplia a página ao focar;
  * - rótulo da navegação inferior sem truncar: em 320px com 5 itens sobram
@@ -12,17 +13,18 @@ import { describe, expect, it } from 'vitest';
 const read = (relative: string) => readFileSync(new URL(relative, import.meta.url), 'utf8');
 
 describe('alvos de toque e fonte dos campos', () => {
-  it('botão compartilhado: 44px de altura mínima e fonte de 16px', () => {
+  it('botão compartilhado: pílula de 48px de altura mínima e fonte de 16px', () => {
     const classes = read('../components/ui/button.tsx');
-    expect(classes).toContain('min-h-11');
+    expect(classes).toContain('min-h-12');
+    expect(classes).toContain('rounded-full');
     expect(classes).toContain('text-base');
     expect(classes).not.toMatch(/\bh-10\b/);
     expect(classes).not.toContain('0.95rem');
   });
 
-  it('campo compartilhado (Input/Select): 44px e 16px', () => {
+  it('campo compartilhado (Input/Select): 48px e 16px', () => {
     const field = read('../components/ui/field.tsx');
-    expect(field).toContain('min-h-11');
+    expect(field).toContain('min-h-12');
     expect(field).toContain('text-base');
     expect(field).not.toMatch(/\bh-10\b/);
     expect(field).not.toContain('0.95rem');
@@ -41,7 +43,7 @@ describe('alvos de toque e fonte dos campos', () => {
       '../components/auth/invite-flow.tsx',
     ]) {
       const source = read(file);
-      expect(source, file).not.toMatch(/\b(?:min-)?h-(?:9|10)\b/);
+      expect(source, file).not.toMatch(/\b(?:min-)?h-(?:9|10|11)\b/);
     }
   });
 
@@ -61,5 +63,8 @@ describe('alvos de toque e fonte dos campos', () => {
     // 10px com tracking -0.02em, sem padding horizontal — cabe inteiro.
     expect(shell).toContain('text-[0.625rem]');
     expect(shell).toContain('min-h-14');
+    // Item ativo em pílula pastel da categoria pronto (v2), nas duas
+    // navegações; a pílula inferior não rouba largura do rótulo.
+    expect(shell.match(/bg-cat-pronto-fundo text-cat-pronto-texto/g)).toHaveLength(2);
   });
 });

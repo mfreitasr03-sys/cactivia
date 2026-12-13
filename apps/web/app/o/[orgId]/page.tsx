@@ -2,7 +2,7 @@ import { listMembers } from '@retorna/core/tenancy';
 import { listContacts } from '@retorna/core/records';
 import { listImports } from '@retorna/core/imports';
 import { listRecoveryLists } from '@retorna/core/recovery';
-import { AppShell, PageTitle } from '../../../components/app/app-shell';
+import { AppShell } from '../../../components/app/app-shell';
 import { OrgHomeView } from '../../../components/app/org-home-view';
 import { requireMemberPage } from '../../../lib/auth/page';
 import { getDb } from '../../../lib/db';
@@ -34,7 +34,6 @@ export default async function OrgHomePage({ params }: { params: Promise<{ orgId:
     null;
   return (
     <AppShell email={user.email} org={organization} active="inicio">
-      <PageTitle title={organization.name} intro="Visão geral da organização." />
       <OrgHomeView
         orgId={orgId}
         role={role}

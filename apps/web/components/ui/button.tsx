@@ -2,10 +2,16 @@ import type { ButtonHTMLAttributes } from 'react';
 
 type Variant = 'primario' | 'secundario' | 'discreto' | 'perigo';
 
+/*
+ * Botão base v2 (mistura aprovada): pílula, alvo de toque de 48px,
+ * fonte grande e peso forte. O primário é o menta de ação nos dois
+ * temas, com texto verde bem escuro por cima (contraste >= 4.5:1).
+ */
 const base =
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[var(--radius-campo)] px-4 min-h-11 text-base font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55';
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full px-5 min-h-12 text-base font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55';
 const variants: Record<Variant, string> = {
-  primario: 'bg-petroleo text-sobre-acento hover:opacity-90',
+  // botao-primario: anel interno de foco contra o menta (globals.css).
+  primario: 'botao-primario bg-acao text-sobre-acao hover:opacity-90',
   secundario:
     'border border-linha bg-superficie text-tinta hover:border-petroleo hover:text-petroleo',
   discreto: 'text-petroleo hover:bg-petroleo-claro',
@@ -30,6 +36,12 @@ export function Button({
       aria-busy={busy}
       className={buttonClasses(variant, className)}
     >
+      {busy ? (
+        <span
+          aria-hidden="true"
+          className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-current border-t-transparent opacity-70"
+        />
+      ) : null}
       {children}
     </button>
   );

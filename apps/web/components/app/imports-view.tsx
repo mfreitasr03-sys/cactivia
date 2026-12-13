@@ -79,9 +79,7 @@ export function ImportsView({
           {hasActive && !wizardOpen ? ' Atualizando automaticamente…' : ''}
         </p>
         {canImport && !wizardOpen ? (
-          <Button className="min-h-11" onClick={() => setWizardOpen(true)}>
-            Nova importação
-          </Button>
+          <Button onClick={() => setWizardOpen(true)}>Nova importação</Button>
         ) : null}
       </div>
 
@@ -131,9 +129,7 @@ export function ImportsView({
             </p>
           ) : (
             <div className="mt-5">
-              <Button className="min-h-11" onClick={() => setWizardOpen(true)}>
-                Começar a primeira importação
-              </Button>
+              <Button onClick={() => setWizardOpen(true)}>Começar a primeira importação</Button>
             </div>
           )}
         </div>

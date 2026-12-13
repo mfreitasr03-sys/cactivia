@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { homeGuidance } from '../lib/home-ui';
+import { homeGuidance, homeHeroState } from '../lib/home-ui';
 
 describe('home-ui: orientação conforme o estado (resíduo demo)', () => {
   it('sem dados mostra os passos de começo', () => {
@@ -18,5 +18,19 @@ describe('home-ui: orientação conforme o estado (resíduo demo)', () => {
     const text = homeGuidance({ contactTotal: 24, listCount: 1, hasCalculatedList: true });
     expect(text).toContain('está calculada');
     expect(text).toContain('Recalcule quando a base mudar');
+  });
+});
+
+describe('home-ui: número-herói v2 só com dados reais', () => {
+  it('com lista calculada o herói é quem pode ser abordado', () => {
+    expect(homeHeroState({ contactTotal: 24, hasCalculatedList: true })).toBe('prontos');
+  });
+
+  it('com base e sem lista o herói é a base, sem prometer abordáveis', () => {
+    expect(homeHeroState({ contactTotal: 24, hasCalculatedList: false })).toBe('sem-lista');
+  });
+
+  it('sem base o herói convida a importar', () => {
+    expect(homeHeroState({ contactTotal: 0, hasCalculatedList: false })).toBe('vazio');
   });
 });
