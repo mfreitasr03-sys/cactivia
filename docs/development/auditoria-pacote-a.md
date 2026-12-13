@@ -46,6 +46,11 @@ Correções da Etapa 1 da auditoria completa (2026-12-13), sem fechar gate.
 - README/roadmap/environments/índice/open-decisions alinhados ao estado
   real da main, sem fechar gate nem issue.
 
+## Evidência
+
+Unidade completa local: 498/498, incluindo as regressões de
+`sslmode` duplicado nos quatro schemas de banco.
+
 ## Fora deste pacote
 
 MFA completo, rate limit de auth, batching de importação/recovery,
