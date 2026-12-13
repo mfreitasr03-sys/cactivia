@@ -6,6 +6,7 @@ const MESSAGES: Record<string, string> = {
   invalid_input: 'Confira os dados informados.',
   invalid_json: 'Não foi possível enviar os dados. Tente novamente.',
   origin_mismatch: 'Requisição recusada por segurança. Recarregue a página.',
+  rate_limited: 'Muitas tentativas. Aguarde alguns minutos e tente de novo.',
   email_not_confirmed: 'Confirme seu e-mail pelo link que enviamos e tente de novo.',
   mfa_required: 'Esta ação exige verificação em duas etapas.',
   forbidden: 'Seu papel não permite esta ação.',

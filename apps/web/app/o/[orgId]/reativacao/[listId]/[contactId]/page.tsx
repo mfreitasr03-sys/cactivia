@@ -5,6 +5,7 @@ import { AppShell, PageTitle } from '../../../../../../components/app/app-shell'
 import { Alert } from '../../../../../../components/ui/alert';
 import { requireMemberPage } from '../../../../../../lib/auth/page';
 import { getDb } from '../../../../../../lib/db';
+import { isUuid } from '../../../../../../lib/http';
 import {
   CHANNEL_LABELS,
   ELIGIBILITY_REASON_LABELS,
@@ -42,6 +43,7 @@ export default async function ReativacaoCandidatoPage({
   params: Promise<{ orgId: string; listId: string; contactId: string }>;
 }) {
   const { orgId, listId, contactId } = await params;
+  if (!isUuid(listId) || !isUuid(contactId)) notFound();
   const { user, organization } = await requireMemberPage(
     orgId,
     `/o/${orgId}/reativacao/${listId}/${contactId}`,

@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { listContacts } from '@retorna/core/records';
 import { requireUser } from '../../../../../lib/auth/session';
-import { handle, json } from '../../../../../lib/http';
+import { assertUuidParams, handle, json } from '../../../../../lib/http';
 import { maskChannelValue, summarizePermission } from '../../../../../lib/contacts-ui';
 
 /**
@@ -11,6 +11,7 @@ import { maskChannelValue, summarizePermission } from '../../../../../lib/contac
 export async function GET(request: NextRequest, ctx: { params: Promise<{ orgId: string }> }) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId } = await ctx.params;
+    assertUuidParams(orgId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const member = { organizationId: orgId, userId: user.id };
     const url = new URL(request.url);

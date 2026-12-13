@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { isUuid } from '../../../../../lib/http';
 import {
   getRecoveryList,
   RecoveryError,
@@ -122,6 +123,7 @@ export default async function ReativacaoListaPage({
   }>;
 }) {
   const { orgId, listId } = await params;
+  if (!isUuid(listId)) notFound();
   const sp = await searchParams;
   const page = Math.max(1, Number(normalizeSearchParam(sp.page) ?? '1') || 1);
   const filtroParam = normalizeSearchParam(sp.filtro);

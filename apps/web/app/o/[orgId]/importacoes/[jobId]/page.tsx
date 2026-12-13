@@ -1,4 +1,6 @@
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { isUuid } from '../../../../../lib/http';
 import { getImportDiagnostics, listImportProblemRows } from '@retorna/core/imports';
 import { AppShell, PageTitle } from '../../../../../components/app/app-shell';
 import { Alert } from '../../../../../components/ui/alert';
@@ -43,6 +45,7 @@ export default async function ImportDiagnosticsPage({
   searchParams: Promise<{ page?: string | string[] }>;
 }) {
   const { orgId, jobId } = await params;
+  if (!isUuid(jobId)) notFound();
   const { page: pageParam } = await searchParams;
   // Parâmetro repetido na URL chega como array: tratado como ausente.
   const page = Math.max(1, Number(normalizeSearchParam(pageParam) ?? '1') || 1);

@@ -12,7 +12,13 @@ const OWNER = process.env.E2E_UI_OWNER_EMAIL!;
 const PASSWORD = 'senha-telas-segura-123';
 const INVITE_KEY = 'retorna.convite';
 const uid = () => randomUUID().slice(0, 8);
-const confirmUrl = (hash: string) => `${BASE}/auth/confirm?token_hash=${hash}&type=email`;
+const confirmUrl = (hash: string, type: 'signup' | 'magiclink' = 'signup') =>
+  `${BASE}/auth/confirm?token_hash=${hash}&type=${type}`;
+/** Abre o link e toca no botão do intersticial (GET não autentica). */
+async function openConfirm(page: Page, hash: string, type: 'signup' | 'magiclink' = 'signup') {
+  await page.goto(confirmUrl(hash, type));
+  await page.getByRole('button', { name: 'Confirmar e entrar' }).click();
+}
 
 let owner: Page;
 let orgId: string;
@@ -22,7 +28,7 @@ async function signUpConfirmed(email: string) {
   const t0 = Date.now() - 1000;
   expect((await b.post('/auth/signup', { email, password: PASSWORD })).status).toBe(202);
   const hash = await tokenHashFromEmail(email, t0);
-  expect((await b.fetch(`/auth/confirm?token_hash=${hash}&type=email`)).status).toBe(303);
+  expect((await b.confirm(hash, 'signup')).status).toBe(303);
 }
 
 async function newPage(browser: PwBrowser) {
@@ -61,7 +67,7 @@ test('1. cadastro, confirmação na mesma aba e criação da organização', asy
   await owner.getByRole('button', { name: 'Criar conta' }).click();
   await expect(owner.getByText('Enviamos um link de confirmação')).toBeVisible();
 
-  await owner.goto(confirmUrl(await tokenHashFromEmail(OWNER, t0)));
+  await openConfirm(owner, await tokenHashFromEmail(OWNER, t0));
   await expect(owner).toHaveURL(/\/organizacoes$/);
   await owner.getByLabel('Nome da empresa').fill(`Comercial Teste ${uid()}`);
   await owner.getByRole('button', { name: 'Criar organização' }).click();
@@ -90,7 +96,7 @@ test('2. convite sem sessão: link aberto em outra aba e retorno à aba original
 
   // Outra aba: sem convite no sessionStorage dela, a raiz leva à lista.
   const other = await ctx.newPage();
-  await other.goto(confirmUrl(await tokenHashFromEmail(email, t0)));
+  await openConfirm(other, await tokenHashFromEmail(email, t0));
   await expect(other).toHaveURL(/\/organizacoes$/);
 
   await tab.bringToFront();
@@ -114,7 +120,7 @@ test('3. magic link aberto na mesma aba: /auth/confirm → raiz → /convite', a
   await viewer.getByRole('button', { name: 'Entrar com link' }).click();
   await expect(viewer.getByRole('button', { name: 'Já abri o link, continuar' })).toBeVisible();
 
-  await viewer.goto(confirmUrl(await tokenHashFromEmail(viewerEmail, t0)));
+  await openConfirm(viewer, await tokenHashFromEmail(viewerEmail, t0), 'magiclink');
   await expect(viewer).toHaveURL(/\/convite$/);
   await acceptAndLand(viewer);
 });

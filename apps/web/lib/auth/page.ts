@@ -5,7 +5,7 @@ import { notFound, redirect } from 'next/navigation';
 import { MembershipError, TenantContextError, withMember, type MemberRole } from '@retorna/db';
 import { getDb } from '../db';
 import { getEnv } from '../env';
-import { safeNextPath } from '../http';
+import { isUuid, safeNextPath } from '../http';
 import { AuthError } from './errors';
 import { requireUser, type SessionUser } from './session';
 
@@ -31,7 +31,8 @@ async function pageAuthClient() {
 export async function requireSessionPage(currentPath: string): Promise<SessionUser> {
   let user: SessionUser | null = null;
   try {
-    user = await requireUser(await pageAuthClient());
+    // Páginas exibem PII: revalidar no Auth (sessão revogada não lê até o JWT expirar).
+    user = await requireUser(await pageAuthClient(), { revalidate: true });
   } catch (e) {
     if (!(e instanceof AuthError)) throw e;
   }
@@ -53,6 +54,7 @@ export async function requireMemberPage(
   orgId: string,
   currentPath: string,
 ): Promise<OrgPageContext> {
+  if (!isUuid(orgId)) notFound();
   const user = await requireSessionPage(currentPath);
   let ctx: OrgPageContext | null = null;
   try {

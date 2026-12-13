@@ -11,7 +11,12 @@ const postgresUrl = z
   .min(1)
   .refine((v) => /^postgres(ql)?:\/\//.test(v), 'deve ser uma URL postgres://');
 
-const base = z.object({ APP_ENV: appEnvName });
+const base = z.object({
+  APP_ENV: appEnvName,
+  /** Sinais de hospedagem (Vercel/Render): presentes só fora da máquina local. */
+  VERCEL_ENV: z.enum(['production', 'preview', 'development']).optional(),
+  RENDER: z.string().optional(),
+});
 
 const httpUrl = z
   .string()
@@ -104,6 +109,27 @@ function checkDatabaseTls(appEnv: AppEnvName, field: string, value: string, ctx:
   }
 }
 
+/**
+ * APP_ENV é raiz de confiança (demo-v1, https, TLS, cookie Secure):
+ * deploy hospedado (Vercel/Render) com APP_ENV local/test subiria com
+ * as travas desligadas. Hospedado exige staging ou production.
+ * NODE_ENV não serve de sinal: o e2e local roda `next start`
+ * (NODE_ENV=production) com APP_ENV=test legitimamente.
+ */
+function checkHostedRuntime(
+  env: { APP_ENV: AppEnvName; VERCEL_ENV?: string; RENDER?: string },
+  ctx: z.RefinementCtx,
+) {
+  const hosted = env.VERCEL_ENV !== undefined || env.RENDER !== undefined;
+  if (hosted && (env.APP_ENV === 'local' || env.APP_ENV === 'test')) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['APP_ENV'],
+      message: 'deploy hospedado exige APP_ENV staging ou production',
+    });
+  }
+}
+
 function checkHttps(appEnv: AppEnvName, field: string, value: string, ctx: z.RefinementCtx) {
   if (appEnv !== 'staging' && appEnv !== 'production') return;
   if (new URL(value).protocol !== 'https:') {
@@ -137,6 +163,28 @@ export const appEnvSchema = base
     ERASURE_SIGNING_PRIVATE_KEY: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
+    checkHostedRuntime(env, ctx);
+    // Base pública fora de localhost com APP_ENV local/test também é
+    // deploy público com travas desligadas, mesmo sem sinal de hospedagem.
+    if (env.APP_ENV === 'local' || env.APP_ENV === 'test') {
+      const host = new URL(env.APP_BASE_URL).hostname;
+      if (!['localhost', '127.0.0.1', '::1'].includes(host) && !host.endsWith('.local')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['APP_ENV'],
+          message: 'APP_BASE_URL pública exige APP_ENV staging ou production',
+        });
+      }
+    }
+    // Sem cadastro/recuperação de MFA, exigir aal2 em staging/produção
+    // trancaria owner/admin sem saída. A trava abre junto do enrollment.
+    if (env.AUTH_REQUIRE_MFA_FOR_ADMINS && env.APP_ENV !== 'local' && env.APP_ENV !== 'test') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AUTH_REQUIRE_MFA_FOR_ADMINS'],
+        message: 'MFA ainda não tem cadastro/recuperação; manter false fora de local/test',
+      });
+    }
     checkHttps(env.APP_ENV, 'APP_BASE_URL', env.APP_BASE_URL, ctx);
     checkHttps(env.APP_ENV, 'SUPABASE_URL', env.SUPABASE_URL, ctx);
     checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_APP', env.DATABASE_URL_APP, ctx);
@@ -154,11 +202,13 @@ export const workerEnvSchema = base
     PORT: z.coerce.number().int().min(1).max(65535).optional(),
   })
   .superRefine((env, ctx) => {
+    checkHostedRuntime(env, ctx);
     checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_WORKER', env.DATABASE_URL_WORKER, ctx);
   });
 export const migratorEnvSchema = base
   .extend({ DATABASE_URL_MIGRATOR: postgresUrl })
   .superRefine((env, ctx) => {
+    checkHostedRuntime(env, ctx);
     checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_MIGRATOR', env.DATABASE_URL_MIGRATOR, ctx);
   });
 export const monitorEnvSchema = base
@@ -168,6 +218,7 @@ export const monitorEnvSchema = base
     UPTIMEROBOT_HEARTBEAT_URL: httpUrl.optional(),
   })
   .superRefine((env, ctx) => {
+    checkHostedRuntime(env, ctx);
     checkDatabaseTls(env.APP_ENV, 'DATABASE_URL_MONITOR', env.DATABASE_URL_MONITOR, ctx);
     if (env.UPTIMEROBOT_HEARTBEAT_URL)
       checkHttps(env.APP_ENV, 'UPTIMEROBOT_HEARTBEAT_URL', env.UPTIMEROBOT_HEARTBEAT_URL, ctx);

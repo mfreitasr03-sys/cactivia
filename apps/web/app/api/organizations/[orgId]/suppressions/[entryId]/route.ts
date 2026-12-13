@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { NextRequest } from 'next/server';
 import { releaseSuppressionBlock, SuppressionError } from '@retorna/core/policy';
 import { requireUser } from '../../../../../../lib/auth/session';
-import { handle, HttpError, json } from '../../../../../../lib/http';
+import { assertUuidParams, handle, HttpError, json } from '../../../../../../lib/http';
 
 const bodySchema = z.object({ justification: z.string().min(1).max(500) });
 
@@ -16,6 +16,7 @@ export async function POST(
 ) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId, entryId } = await ctx.params;
+    assertUuidParams(orgId, entryId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const parsed = bodySchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, 'invalid_input');

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { NextRequest } from 'next/server';
 import { createSuppressionBlock, SuppressionError } from '@retorna/core/policy';
 import { requireUser } from '../../../../../lib/auth/session';
-import { handle, HttpError, json } from '../../../../../lib/http';
+import { assertUuidParams, handle, HttpError, json } from '../../../../../lib/http';
 import { getSuppressionKeyring } from '../../../../../lib/suppression';
 
 const bodySchema = z.object({
@@ -23,6 +23,7 @@ const bodySchema = z.object({
 export async function POST(request: NextRequest, ctx: { params: Promise<{ orgId: string }> }) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId } = await ctx.params;
+    assertUuidParams(orgId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const parsed = bodySchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, 'invalid_input');

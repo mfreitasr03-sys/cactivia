@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { ensureImportEnqueued, getImportStatus } from '@retorna/core/imports';
 import { requireUser } from '../../../../../../lib/auth/session';
-import { handle, json } from '../../../../../../lib/http';
+import { assertUuidParams, handle, json } from '../../../../../../lib/http';
 import { getImportPublisher } from '../../../../../../lib/queue';
 
 /**
@@ -15,6 +15,7 @@ export async function GET(
 ) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId, jobId } = await ctx.params;
+    assertUuidParams(orgId, jobId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const member = { organizationId: orgId, userId: user.id };
     const status = await getImportStatus(db, member, jobId);
