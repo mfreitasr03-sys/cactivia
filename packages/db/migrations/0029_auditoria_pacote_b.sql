@@ -243,7 +243,7 @@ BEGIN
   IF session_user = 'retorna_app' AND NOT EXISTS (
     SELECT 1 FROM app.memberships m
      WHERE m.organization_id = v_org
-       AND m.user_id = app.current_user_id()
+       AND m.user_id = nullif(current_setting('app.user_id', true), '')::uuid
        AND m.status = 'active'
        AND m.role IN ('owner', 'admin')
   ) THEN
