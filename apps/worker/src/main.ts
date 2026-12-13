@@ -37,7 +37,7 @@ await worker.start();
 // Health HTTP só quando a hospedagem define PORT (ex.: Render free).
 // Sem PORT, nenhuma porta é aberta — comportamento anterior intacto.
 if (env.PORT !== undefined) {
-  health = await startHealthServer(env.PORT);
+  health = await startHealthServer(env.PORT, () => worker.isReady());
   console.info(`Health HTTP escutando na porta ${health.port} (/health).`);
 }
 console.info(`Worker iniciado (APP_ENV=${env.APP_ENV}).`);

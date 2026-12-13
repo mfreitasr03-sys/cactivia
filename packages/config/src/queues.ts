@@ -10,6 +10,10 @@ export interface QueueDefinition {
     retryBackoff: boolean;
     /** Batimento esperado do worker (s); sem ele o monitor falha/reentrega. */
     heartbeatSeconds?: number;
+    /** Fila que recebe o payload após esgotar os retries (dead-letter). */
+    deadLetter?: string;
+    retentionSeconds?: number;
+    deleteAfterSeconds?: number;
   };
 }
 
@@ -19,6 +23,22 @@ export const QUEUES = {
   example: {
     name: 'ops-example',
     options: { expireInSeconds: 60, retryLimit: 5, retryDelay: 5, retryBackoff: true },
+  },
+  /**
+   * Dead-letter da importação: payload que esgotou os retries fica visível
+   * aqui para inspeção/replay manual, em vez de sumir como `failed` genérico.
+   * Ninguém consome esta fila automaticamente.
+   */
+  importDeadLetter: {
+    name: 'retorna-import-dead-letter',
+    options: {
+      expireInSeconds: 60,
+      retryLimit: 0,
+      retryDelay: 0,
+      retryBackoff: false,
+      retentionSeconds: 1_209_600,
+      deleteAfterSeconds: 604_800,
+    },
   },
   /**
    * Pipeline de importação da Etapa 2 (PR 2.5, §12.3): payload mínimo
@@ -36,6 +56,7 @@ export const QUEUES = {
       // batimento a cada 30 s (worker); 120 s sem batimento = worker morto,
       // sem esperar os 900 s do lease nem reentregar em paralelo.
       heartbeatSeconds: 120,
+      deadLetter: 'retorna-import-dead-letter',
     },
   },
   /**
