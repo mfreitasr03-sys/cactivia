@@ -447,54 +447,85 @@ async function applyFields(
   observedAt: string | null,
   assumptions: unknown,
 ): Promise<void> {
+  // Batching da consolidação: antes eram até 4 queries por campo
+  // (repetida, agregado, insert da observação, update canônico). Agora são
+  // no máximo 3 queries por chamada, qualquer que seja o nº de campos:
+  // 1 leitura agregada de todos os campos, 1 insert multi-row das
+  // observações e 1 update com todas as colunas aplicadas. A regra D5 por
+  // campo (repetida ignora; data igual/posterior aplica; sem data só aplica
+  // sem valor vigente) é idêntica — só muda o transporte. Os nomes de campo
+  // de cada chamada são únicos por construção; se um dia repetirem, vale a
+  // última ocorrência, como valeria na aplicação sequencial.
+  const byField = new Map<string, FieldSpec>();
   for (const f of fields) {
     if (f.value === null || f.value === undefined) continue;
-    const valueJson = JSON.stringify(f.value);
-    const repeated = rowsOf<{ one: number }>(
-      await tx.execute(sql`
-        select 1 as one from app.field_observations
-        where ${sql.raw(refColumn)} = ${entityId} and field = ${f.field}
-          and value = ${valueJson}::jsonb
-          and observed_at is not distinct from ${observedAt}::timestamptz
-        limit 1`),
-    );
-    if (repeated.length > 0) continue;
+    byField.set(f.field, f);
+  }
+  const present = [...byField.values()];
+  if (present.length === 0) return;
 
-    const agg = rowsOf<{ applied_count: number; max_obs: string | null }>(
-      await tx.execute(sql`
-        select count(*) filter (where applied)::int as applied_count,
-               max(observed_at) filter (where applied) as max_obs
-        from app.field_observations
-        where ${sql.raw(refColumn)} = ${entityId} and field = ${f.field}`),
-    );
-    const appliedCount = agg[0]?.applied_count ?? 0;
-    const maxObs = agg[0]?.max_obs ?? null;
+  const wanted = sql.join(
+    present.map((f) => sql`(${f.field}, ${JSON.stringify(f.value)}::jsonb)`),
+    sql`, `,
+  );
+  const state = rowsOf<{
+    field: string;
+    applied_count: number;
+    max_obs: string | null;
+    repeated: boolean;
+  }>(
+    await tx.execute(sql`
+      with wanted(field, value) as (values ${wanted})
+      select w.field,
+             count(o.id) filter (where o.applied)::int as applied_count,
+             max(o.observed_at) filter (where o.applied) as max_obs,
+             coalesce(bool_or(
+               o.value = w.value
+               and o.observed_at is not distinct from ${observedAt}::timestamptz
+             ), false) as repeated
+      from wanted w
+      left join app.field_observations o
+        on o.${sql.raw(refColumn)} = ${entityId} and o.field = w.field
+      group by w.field`),
+  );
+  const stateByField = new Map(state.map((r) => [r.field, r]));
+
+  const observations: ReturnType<typeof sql>[] = [];
+  const assignments: ReturnType<typeof sql>[] = [];
+  for (const f of present) {
+    const st = stateByField.get(f.field);
+    if (st?.repeated) continue;
+    const appliedCount = st?.applied_count ?? 0;
+    const maxObs = st?.max_obs ?? null;
     const applies =
       observedAt !== null
         ? maxObs === null || new Date(observedAt) >= new Date(maxObs)
         : appliedCount === 0;
-
-    await tx.execute(sql`
-      insert into app.field_observations
-        (organization_id, ${sql.raw(refColumn)}, field, value, source,
-         import_job_id, source_row_number, import_row_id, observed_at,
-         assumptions, applied)
-      values (${organizationId}, ${entityId}, ${f.field}, ${valueJson}::jsonb,
+    const valueJson = JSON.stringify(f.value);
+    observations.push(sql`(${organizationId}, ${entityId}, ${f.field}, ${valueJson}::jsonb,
               'csv_import', ${origin.jobId}, ${origin.rowNumber}, ${origin.rowId},
               ${observedAt}::timestamptz, ${JSON.stringify(assumptions ?? {})}::jsonb,
               ${applies})`);
     if (!applies) continue;
     if (f.column === 'product_names') {
-      await tx.execute(sql`
-        update app.${sql.raw(table)}
-        set product_names = (select array_agg(x) from jsonb_array_elements_text(${valueJson}::jsonb) as x)
-        where id = ${entityId}`);
+      assignments.push(
+        sql`product_names = (select array_agg(x) from jsonb_array_elements_text(${valueJson}::jsonb) as x)`,
+      );
     } else {
-      await tx.execute(sql`
-        update app.${sql.raw(table)} set ${sql.raw(f.column)} = ${f.value as string}
-        where id = ${entityId}`);
+      assignments.push(sql`${sql.raw(f.column)} = ${f.value as string}`);
     }
   }
+  if (observations.length === 0) return;
+  await tx.execute(sql`
+    insert into app.field_observations
+      (organization_id, ${sql.raw(refColumn)}, field, value, source,
+       import_job_id, source_row_number, import_row_id, observed_at,
+       assumptions, applied)
+    values ${sql.join(observations, sql`, `)}`);
+  if (assignments.length === 0) return;
+  await tx.execute(sql`
+    update app.${sql.raw(table)} set ${sql.join(assignments, sql`, `)}
+    where id = ${entityId}`);
 }
 
 async function insertExternalRef(
@@ -654,25 +685,16 @@ async function consolidateContactRow(
       'contact_id',
       contactId,
     );
-  for (const ch of data.channels) {
+  if (data.channels.length > 0) {
+    const channelValues = sql.join(
+      data.channels.map((ch) => sql`(${organizationId}, ${contactId}, ${ch.channel}, ${ch.value})`),
+      sql`, `,
+    );
     await tx.execute(sql`
       insert into app.contact_channels
         (organization_id, contact_id, channel, value_normalized)
-      values (${organizationId}, ${contactId}, ${ch.channel}, ${ch.value})
+      values ${channelValues}
       on conflict do nothing`);
-  }
-  if (companyId) {
-    await applyFields(
-      tx,
-      organizationId,
-      'contacts',
-      'contact_id',
-      contactId,
-      [{ field: 'company_id', column: 'company_id', value: companyId }],
-      origin,
-      observedAt,
-      candidate.assumptions,
-    );
   }
   await applyFields(
     tx,
@@ -681,6 +703,7 @@ async function consolidateContactRow(
     'contact_id',
     contactId,
     [
+      ...(companyId ? [{ field: 'company_id', column: 'company_id', value: companyId }] : []),
       { field: 'full_name', column: 'full_name', value: data.fullName },
       { field: 'first_name', column: 'first_name', value: data.firstName },
       { field: 'universe', column: 'universe', value: data.universe },
@@ -1015,8 +1038,18 @@ export async function processImport(
         for (const e of keys.emails) lockKeys.add(`email:${e}`);
         for (const p of keys.phones) lockKeys.add(`phone:${p}`);
       }
-      for (const key of [...lockKeys].sort()) {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`import:${key}`}))`);
+      const sortedLockKeys = [...lockKeys].sort();
+      if (sortedLockKeys.length > 0) {
+        // Uma query para todas as travas, adquiridas na mesma ordem fixa
+        // (ordinality) que o laço anterior usava — ordem é o que evita
+        // deadlock entre importações concorrentes, não o nº de queries.
+        await tx.execute(sql`
+          select pg_advisory_xact_lock(hashtext('import:' || k))
+          from unnest(array[${sql.join(
+            sortedLockKeys.map((k) => sql`${k}`),
+            sql`, `,
+          )}]::text[]) with ordinality as t(k, ord)
+          order by ord`);
       }
 
       if (opts.holdTransactionMs) await new Promise((r) => setTimeout(r, opts.holdTransactionMs));
@@ -1025,6 +1058,21 @@ export async function processImport(
       // idempotência, job segue queued) e a reentrega re-executa o gate.
       if (opts.failAfterLocks) throw opts.failAfterLocks;
 
+      // Estados finais das linhas gravados em lotes multi-row ao fim do
+      // laço (mesma transação: ninguém fora dela enxerga estado parcial, e
+      // falha em qualquer linha aborta tudo como antes). Antes era 1 update
+      // por linha; agora 1 query a cada ROW_OUTCOME_BATCH_SIZE linhas.
+      const ROW_OUTCOME_BATCH_SIZE = 500;
+      interface FinalRow {
+        id: string;
+        status: string;
+        contactId: string | null;
+        companyId: string | null;
+        dealId: string | null;
+        errors: Issue[];
+        suppressed: boolean;
+      }
+      const finalRows: FinalRow[] = [];
       for (const row of pending) {
         const candidate = row.normalized;
         const outcome =
@@ -1059,20 +1107,58 @@ export async function processImport(
           // transação (raw NOT NULL → '{}'; normalized anulável → NULL).
           // Os erros são SÓ o código de supressão (§2): questões de campo
           // do staging não sobrevivem — a linha não carrega mais conteúdo.
-          await tx.execute(sql`
-            update app.import_rows
-            set status = 'erasure_suppressed', contact_id = null, company_id = null,
-                deal_id = null, errors = ${JSON.stringify(outcome.extraIssues ?? [])}::jsonb,
-                raw = '{}'::jsonb, normalized = null
-            where id = ${row.id}`);
+          finalRows.push({
+            id: row.id,
+            status: 'erasure_suppressed',
+            contactId: null,
+            companyId: null,
+            dealId: null,
+            errors: outcome.extraIssues ?? [],
+            suppressed: true,
+          });
         } else {
+          finalRows.push({
+            id: row.id,
+            status: outcome.status,
+            contactId: outcome.contactId ?? null,
+            companyId: outcome.companyId ?? null,
+            dealId: outcome.dealId ?? null,
+            errors,
+            suppressed: false,
+          });
+        }
+      }
+      for (let i = 0; i < finalRows.length; i += ROW_OUTCOME_BATCH_SIZE) {
+        const chunk = finalRows.slice(i, i + ROW_OUTCOME_BATCH_SIZE);
+        const normal = chunk.filter((r) => !r.suppressed);
+        const suppressedRows = chunk.filter((r) => r.suppressed);
+        if (normal.length > 0) {
+          const values = sql.join(
+            normal.map(
+              (r) =>
+                sql`(${r.id}::uuid, ${r.status}, ${r.contactId}::uuid, ${r.companyId}::uuid, ${r.dealId}::uuid, ${JSON.stringify(r.errors)}::jsonb)`,
+            ),
+            sql`, `,
+          );
           await tx.execute(sql`
-            update app.import_rows
-            set status = ${outcome.status}, contact_id = ${outcome.contactId ?? null},
-                company_id = ${outcome.companyId ?? null},
-                deal_id = ${outcome.dealId ?? null},
-                errors = ${JSON.stringify(errors)}::jsonb
-            where id = ${row.id}`);
+            update app.import_rows r
+            set status = v.status, contact_id = v.contact_id,
+                company_id = v.company_id, deal_id = v.deal_id, errors = v.errors
+            from (values ${values}) as v(id, status, contact_id, company_id, deal_id, errors)
+            where r.id = v.id`);
+        }
+        if (suppressedRows.length > 0) {
+          const values = sql.join(
+            suppressedRows.map((r) => sql`(${r.id}::uuid, ${JSON.stringify(r.errors)}::jsonb)`),
+            sql`, `,
+          );
+          await tx.execute(sql`
+            update app.import_rows r
+            set status = 'erasure_suppressed', contact_id = null, company_id = null,
+                deal_id = null, errors = v.errors,
+                raw = '{}'::jsonb, normalized = null
+            from (values ${values}) as v(id, errors)
+            where r.id = v.id`);
         }
       }
 
