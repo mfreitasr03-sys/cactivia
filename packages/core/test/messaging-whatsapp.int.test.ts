@@ -351,9 +351,8 @@ describe('abordagem WhatsApp', () => {
     const providerGate = new Promise<void>((resolve) => {
       releaseProvider = resolve;
     });
-    const slowFake = new FakeWhatsAppProvider();
-    const originalSend = slowFake.sendText.bind(slowFake);
-    slowFake.sendText = async (input) => {
+    const originalSend = fake.sendText.bind(fake);
+    fake.sendText = async (input) => {
       await providerGate;
       return originalSend(input);
     };
@@ -361,7 +360,7 @@ describe('abordagem WhatsApp', () => {
       webDb,
       ctx,
       ring,
-      slowFake,
+      fake,
       { sendingEnabled: true },
       {
         listId: list.id,
