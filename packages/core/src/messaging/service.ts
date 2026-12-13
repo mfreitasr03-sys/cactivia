@@ -4,8 +4,8 @@ import type { SuppressionKeyring } from '@retorna/config';
 import { recordAudit } from '../audit';
 import type { MemberCtx } from '../imports';
 import {
-  evaluateContactEligibility,
-  revokePermissionWithSuppression,
+  evaluateContactEligibilityInTx,
+  revokePermissionWithSuppressionInTx,
   type EligibilityDecision,
 } from '../policy';
 import { RECOVERY_PURPOSE } from '../recovery';
@@ -294,8 +294,15 @@ export async function startWhatsAppApproach(
   });
 }
 
-async function recordBlockedAttempt(
-  db: Database,
+/** Trava da abordagem: serializa envio × inbound × envio concorrente. */
+async function lockApproach(tx: Tx, approachId: string): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtext(${`whatsapp_approach:${approachId}`}))`,
+  );
+}
+
+async function recordBlockedAttemptInTx(
+  tx: Tx,
   ctx: MemberCtx,
   approach: ApproachRow,
   input: {
@@ -305,43 +312,50 @@ async function recordBlockedAttempt(
     eligibility: EligibilityDecision | null;
   },
 ): Promise<WhatsAppApproachView> {
-  return withMember(db, ctx, async (tx) => {
+  await tx.execute(sql`
+    insert into app.whatsapp_messages
+      (organization_id, approach_id, direction, cadence_step, body, status,
+       idempotency_key, eligibility, failure_reason, created_by)
+    values (${ctx.organizationId}, ${approach.id}, 'outbound',
+            ${Math.min(approach.cadenceStep + 1, WHATSAPP_CADENCE_MAX_STEPS)},
+            ${input.body}, 'blocked', ${input.idempotencyKey},
+            ${input.eligibility ? JSON.stringify(input.eligibility) : null}::jsonb,
+            ${input.block}, ${ctx.userId})
+    on conflict (organization_id, idempotency_key) do nothing`);
+  if (input.block === 'eligibility_not_granted') {
     await tx.execute(sql`
-      insert into app.whatsapp_messages
-        (organization_id, approach_id, direction, cadence_step, body, status,
-         idempotency_key, eligibility, failure_reason, created_by)
-      values (${ctx.organizationId}, ${approach.id}, 'outbound',
-              ${Math.min(approach.cadenceStep + 1, WHATSAPP_CADENCE_MAX_STEPS)},
-              ${input.body}, 'blocked', ${input.idempotencyKey},
-              ${input.eligibility ? JSON.stringify(input.eligibility) : null}::jsonb,
-              ${input.block}, ${ctx.userId})
-      on conflict (organization_id, idempotency_key) do nothing`);
-    if (input.block === 'eligibility_not_granted') {
-      await tx.execute(sql`
-        update app.whatsapp_approaches set status = 'blocked', updated_at = now()
-         where id = ${approach.id} and status in ('ready', 'awaiting_reply', 'failed')`);
-    }
-    await recordAudit(tx, {
-      organizationId: ctx.organizationId,
-      actor: { type: 'user', id: ctx.userId },
-      action: 'whatsapp_message.blocked',
-      entityType: 'whatsapp_approach',
-      entityId: approach.id,
-      metadata: {
-        block: input.block,
-        eligibilityResult: input.eligibility?.result ?? null,
-        eligibilityReason: input.eligibility?.reason ?? null,
-      },
-    });
-    const fresh = await readApproachByCandidate(tx, approach.listId, approach.contactId);
-    return toApproachView(tx, fresh ?? approach);
+      update app.whatsapp_approaches set status = 'blocked', updated_at = now()
+       where id = ${approach.id} and status in ('ready', 'awaiting_reply', 'failed')`);
+  }
+  await recordAudit(tx, {
+    organizationId: ctx.organizationId,
+    actor: { type: 'user', id: ctx.userId },
+    action: 'whatsapp_message.blocked',
+    entityType: 'whatsapp_approach',
+    entityId: approach.id,
+    metadata: {
+      block: input.block,
+      eligibilityResult: input.eligibility?.result ?? null,
+      eligibilityReason: input.eligibility?.reason ?? null,
+    },
   });
+  const fresh = await readApproachByCandidate(tx, approach.listId, approach.contactId);
+  return toApproachView(tx, fresh ?? approach);
 }
 
 /**
  * Envia a próxima mensagem da cadência pelo portão completo.
- * Tentativa bloqueada/falha também é registrada; nada sai sem flag ligada,
- * provedor configurado e elegibilidade revalidada no instante.
+ *
+ * Decisão e registro na MESMA transação sob a trava da abordagem:
+ * estado, passo, resposta recebida e elegibilidade são reverificados e o
+ * passo é RESERVADO (cadence_step avança + status 'sending') antes de
+ * soltar a trava. Envio concorrente espera a trava e encontra 'sending'
+ * (bloqueado); inbound espera a trava e só pausa depois da reserva.
+ * A chamada ao provedor fica fora da transação (rede não segura trava);
+ * antes dela há uma reverificação rápida de status. Falha AMBÍGUA do
+ * provedor (timeout/rede/5xx — pode ter aceitado) consome o passo
+ * reservado: nunca reenvia o mesmo passo nem fura o teto de 3. Recusa
+ * definitiva (4xx/destino inválido — nada saiu) devolve o passo.
  */
 export async function sendNextWhatsAppMessage(
   db: Database,
@@ -359,8 +373,18 @@ export async function sendNextWhatsAppMessage(
     throw new WhatsAppError('invalid_input', 'Chave de idempotência inválida.');
   }
 
-  // Estado atual + duplicidade pela chave, sob trava da abordagem.
-  const prepared = await withMember(db, ctx, async (tx, member) => {
+  type Reservation =
+    | { kind: 'duplicate'; view: WhatsAppApproachView; messageId: string }
+    | { kind: 'blocked'; view: WhatsAppApproachView; block: SendGateBlock }
+    | {
+        kind: 'reserved';
+        approach: ApproachRow;
+        candidate: CandidateChannel;
+        step: number;
+        messageId: string;
+      };
+
+  const reservation: Reservation = await withMember(db, ctx, async (tx, member) => {
     assertWriteRole(member.role);
     const candidate = await readCandidateWhatsApp(tx, input.listId, input.contactId);
     let approach = await readApproachByCandidate(tx, input.listId, input.contactId);
@@ -374,84 +398,73 @@ export async function sendNextWhatsAppMessage(
         returning ${APPROACH_COLUMNS}`);
       approach = rows[0] ?? (await readApproachByCandidate(tx, input.listId, input.contactId))!;
     }
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtext(${`whatsapp_approach:${approach.id}`}))`,
-    );
+    await lockApproach(tx, approach.id);
+    // Reverificação completa sob a trava — nada do estado anterior vale.
     approach = (await readApproachByCandidate(tx, input.listId, input.contactId))!;
     const { rows: dup } = await tx.execute<{ id: string }>(sql`
       select id from app.whatsapp_messages
        where idempotency_key = ${input.idempotencyKey} limit 1`);
+    if (dup[0]) {
+      return {
+        kind: 'duplicate' as const,
+        view: await toApproachView(tx, approach),
+        messageId: dup[0].id,
+      };
+    }
     const { rows: inbound } = await tx.execute<{ n: number }>(sql`
       select count(*)::int as n from app.whatsapp_messages
        where approach_id = ${approach.id} and direction = 'inbound'`);
-    return {
-      approach,
-      candidate,
-      duplicateMessageId: dup[0]?.id ?? null,
-      hasInboundReply: (inbound[0]?.n ?? 0) > 0,
-      view: await toApproachView(tx, approach),
-    };
-  });
-
-  if (prepared.duplicateMessageId) {
-    return {
-      outcome: 'duplicate',
-      approach: prepared.view,
-      messageId: prepared.duplicateMessageId,
-    };
-  }
-
-  // Revalidação de elegibilidade no instante do envio (supressão, opt-out,
-  // permissão vigente) — nunca a foto da lista.
-  const eligibility = await evaluateContactEligibility(db, ctx, keyring, {
-    contactChannelId: prepared.approach.contactChannelId,
-    purpose: RECOVERY_PURPOSE,
-  });
-
-  const gate = decideWhatsAppSendGate({
-    sendingEnabled: config.sendingEnabled,
-    providerConfigured: provider !== null,
-    approachStatus: prepared.approach.status,
-    cadenceStep: prepared.approach.cadenceStep,
-    hasInboundReply: prepared.hasInboundReply,
-    eligibilityResult: eligibility.result,
-  });
-  if (!gate.allowed) {
-    const view = await recordBlockedAttempt(db, ctx, prepared.approach, {
-      body,
-      idempotencyKey: input.idempotencyKey,
-      block: gate.block,
-      eligibility,
+    const eligibility = await evaluateContactEligibilityInTx(tx, ctx.organizationId, keyring, {
+      contactChannelId: approach.contactChannelId,
+      purpose: RECOVERY_PURPOSE,
     });
-    return { outcome: 'blocked', approach: view, block: gate.block };
-  }
-
-  const step = prepared.approach.cadenceStep + 1;
-  // Registra a tentativa como queued e marca sending antes de chamar o
-  // provedor: crash no meio não reenvia em silêncio nem perde a tentativa.
-  const queued = await withMember(db, ctx, async (tx) => {
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtext(${`whatsapp_approach:${prepared.approach.id}`}))`,
-    );
+    const gate = decideWhatsAppSendGate({
+      sendingEnabled: config.sendingEnabled,
+      providerConfigured: provider !== null,
+      approachStatus: approach.status,
+      cadenceStep: approach.cadenceStep,
+      hasInboundReply: (inbound[0]?.n ?? 0) > 0,
+      eligibilityResult: eligibility.result,
+    });
+    if (!gate.allowed) {
+      const view = await recordBlockedAttemptInTx(tx, ctx, approach, {
+        body,
+        idempotencyKey: input.idempotencyKey,
+        block: gate.block,
+        eligibility,
+      });
+      return { kind: 'blocked' as const, view, block: gate.block };
+    }
+    const step = approach.cadenceStep + 1;
     const { rows } = await tx.execute<{ id: string }>(sql`
       insert into app.whatsapp_messages
         (organization_id, approach_id, direction, cadence_step, body, status,
          provider, idempotency_key, eligibility, created_by)
-      values (${ctx.organizationId}, ${prepared.approach.id}, 'outbound', ${step},
+      values (${ctx.organizationId}, ${approach.id}, 'outbound', ${step},
               ${body}, 'queued', ${provider!.name}, ${input.idempotencyKey},
               ${JSON.stringify(eligibility)}::jsonb, ${ctx.userId})
       on conflict (organization_id, idempotency_key) do nothing
       returning id`);
-    if (!rows[0]) return null;
+    if (!rows[0]) {
+      // Chave consumida por outra abordagem da organização no mesmo instante.
+      return {
+        kind: 'duplicate' as const,
+        view: await toApproachView(tx, approach),
+        messageId: input.idempotencyKey,
+      };
+    }
+    // Reserva atômica do passo: a partir daqui o passo está consumido,
+    // mesmo se o processo cair ou o provedor falhar de forma ambígua.
     await tx.execute(sql`
-      update app.whatsapp_approaches set status = 'sending', updated_at = now()
-       where id = ${prepared.approach.id}`);
+      update app.whatsapp_approaches
+         set status = 'sending', cadence_step = ${step}, updated_at = now()
+       where id = ${approach.id}`);
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
       actor: { type: 'user', id: ctx.userId },
       action: 'whatsapp_message.attempted',
       entityType: 'whatsapp_approach',
-      entityId: prepared.approach.id,
+      entityId: approach.id,
       metadata: {
         cadenceStep: step,
         provider: provider!.name,
@@ -460,61 +473,102 @@ export async function sendNextWhatsAppMessage(
         rulesVersion: eligibility.rulesVersion,
       },
     });
-    return rows[0].id;
+    return { kind: 'reserved' as const, approach, candidate, step, messageId: rows[0].id };
   });
-  if (!queued) {
-    const view = await getWhatsAppConversation(db, ctx, input.listId, input.contactId, {
-      sendingEnabled: config.sendingEnabled,
-      providerConfigured: provider !== null,
+
+  if (reservation.kind === 'duplicate') {
+    return { outcome: 'duplicate', approach: reservation.view, messageId: reservation.messageId };
+  }
+  if (reservation.kind === 'blocked') {
+    return { outcome: 'blocked', approach: reservation.view, block: reservation.block };
+  }
+  const { approach, candidate, step, messageId } = reservation;
+
+  // Reverificação imediatamente antes da rede: se uma resposta/opt-out
+  // entrou entre a reserva e agora, nada sai e o passo é devolvido.
+  const stillSending = await withMember(db, ctx, async (tx) => {
+    const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
+    return fresh?.status === 'sending' && fresh.cadenceStep === step;
+  });
+  if (!stillSending) {
+    const view = await withMember(db, ctx, async (tx) => {
+      await lockApproach(tx, approach.id);
+      await tx.execute(sql`
+        update app.whatsapp_messages
+           set status = 'blocked', failure_reason = 'reply_received', updated_at = now()
+         where id = ${messageId} and status = 'queued'`);
+      await tx.execute(sql`
+        update app.whatsapp_approaches set cadence_step = ${step - 1}, updated_at = now()
+         where id = ${approach.id} and cadence_step = ${step}
+           and status in ('replied', 'handoff_ready', 'not_interested', 'opted_out')`);
+      await recordAudit(tx, {
+        organizationId: ctx.organizationId,
+        actor: { type: 'user', id: ctx.userId },
+        action: 'whatsapp_message.blocked',
+        entityType: 'whatsapp_approach',
+        entityId: approach.id,
+        metadata: { block: 'reply_received' },
+      });
+      const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
+      return toApproachView(tx, fresh!);
     });
-    return { outcome: 'duplicate', approach: view.approach!, messageId: input.idempotencyKey };
+    return { outcome: 'blocked', approach: view, block: 'reply_received' };
   }
 
   try {
     const result = await provider!.sendText({
-      to: normalizeWhatsAppDestination(prepared.candidate.valueNormalized),
+      to: normalizeWhatsAppDestination(candidate.valueNormalized),
       message: body,
       idempotencyKey: input.idempotencyKey,
     });
     const view = await withMember(db, ctx, async (tx) => {
+      await lockApproach(tx, approach.id);
       await tx.execute(sql`
         update app.whatsapp_messages
            set status = 'sent', provider_message_id = ${result.providerMessageId},
                sent_at = now(), updated_at = now()
-         where id = ${queued}`);
+         where id = ${messageId}`);
+      // Só sai de 'sending' se nenhum inbound mudou o estado no meio.
       await tx.execute(sql`
         update app.whatsapp_approaches
            set status = ${step >= WHATSAPP_CADENCE_MAX_STEPS ? 'cadence_exhausted' : 'awaiting_reply'},
-               cadence_step = ${step}, updated_at = now()
-         where id = ${prepared.approach.id}`);
+               updated_at = now()
+         where id = ${approach.id} and status = 'sending'`);
       await recordAudit(tx, {
         organizationId: ctx.organizationId,
         actor: { type: 'user', id: ctx.userId },
         action: 'whatsapp_message.sent',
         entityType: 'whatsapp_approach',
-        entityId: prepared.approach.id,
+        entityId: approach.id,
         metadata: { cadenceStep: step, provider: provider!.name },
       });
       const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
       return toApproachView(tx, fresh!);
     });
-    return { outcome: 'sent', approach: view, messageId: queued };
+    return { outcome: 'sent', approach: view, messageId };
   } catch (e) {
     const failureReason = e instanceof WhatsAppProviderError ? e.code : 'provider_unavailable';
+    // Ambígua (timeout/rede/5xx): pode ter sido aceita — passo fica
+    // consumido. Definitiva (recusa/destino inválido): nada saiu, devolve.
+    const ambiguous = failureReason === 'provider_unavailable';
     const view = await withMember(db, ctx, async (tx) => {
+      await lockApproach(tx, approach.id);
       await tx.execute(sql`
         update app.whatsapp_messages
            set status = 'failed', failure_reason = ${failureReason}, updated_at = now()
-         where id = ${queued}`);
+         where id = ${messageId}`);
       await tx.execute(sql`
-        update app.whatsapp_approaches set status = 'failed', updated_at = now()
-         where id = ${prepared.approach.id}`);
+        update app.whatsapp_approaches
+           set status = 'failed',
+               cadence_step = ${ambiguous ? step : step - 1},
+               updated_at = now()
+         where id = ${approach.id} and status = 'sending'`);
       await recordAudit(tx, {
         organizationId: ctx.organizationId,
         actor: { type: 'user', id: ctx.userId },
         action: 'whatsapp_message.failed',
         entityType: 'whatsapp_approach',
-        entityId: prepared.approach.id,
+        entityId: approach.id,
         metadata: { cadenceStep: step, provider: provider!.name, failureReason },
       });
       const fresh = await readApproachByCandidate(tx, input.listId, input.contactId);
@@ -567,8 +621,12 @@ export interface InboundWhatsAppResult {
 
 /**
  * Resposta do lead (webhook do provedor, contexto de sistema da organização
- * da instância). Classifica o sinal, pausa a cadência e, no opt-out, revoga
- * a permissão e cria supressão no mesmo ato. Idempotente pelo id do provedor.
+ * da instância). Tudo numa transação sob a trava da abordagem: mensagem,
+ * sinal, revogação e supressão do opt-out gravam juntos ou nada grava —
+ * falha no meio faz o job repetir e reprocessar inteiro. Replay de opt-out
+ * já gravado reaplica revogação/supressão (reparo idempotente). Opt-out é
+ * TERMINAL: interesse posterior não ressuscita a abordagem. Sem interesse
+ * posterior rebaixa interesse anterior. Idempotente pelo id do provedor.
  */
 export async function recordInboundWhatsAppMessage(
   db: Database,
@@ -583,7 +641,7 @@ export async function recordInboundWhatsAppMessage(
   const digits = input.phone.replace(/\D/g, '');
   const signal = classifyInterestSignal(body);
 
-  const recorded = await withTenant(db, organizationId, async (tx) => {
+  return withTenant(db, organizationId, async (tx) => {
     const { rows: channels } = await tx.execute<{
       contactId: string;
       contactChannelId: string;
@@ -594,13 +652,16 @@ export async function recordInboundWhatsAppMessage(
          and regexp_replace(value_normalized, '[^0-9]', '', 'g') = ${digits}
        order by is_valid desc, id asc limit 1`);
     const channel = channels[0];
-    if (!channel) return { outcome: 'ignored_unknown_contact' as const };
+    if (!channel) return { outcome: 'ignored_unknown_contact' as const, signal: null };
     const { rows: approaches } = await tx.execute<ApproachRow>(sql`
       select ${APPROACH_COLUMNS} from app.whatsapp_approaches
        where contact_id = ${channel.contactId}
        order by created_at desc limit 1`);
-    const approach = approaches[0];
-    if (!approach) return { outcome: 'ignored_no_approach' as const };
+    const found = approaches[0];
+    if (!found) return { outcome: 'ignored_no_approach' as const, signal: null };
+    await lockApproach(tx, found.id);
+    const approach = (await readApproachByCandidate(tx, found.listId, found.contactId))!;
+
     const { rows: inserted } = await tx.execute<{ id: string }>(sql`
       insert into app.whatsapp_messages
         (organization_id, approach_id, direction, body, status, provider,
@@ -611,22 +672,43 @@ export async function recordInboundWhatsAppMessage(
               ${signal}, now())
       on conflict (organization_id, idempotency_key) do nothing
       returning id`);
-    if (!inserted[0]) return { outcome: 'duplicate' as const };
-    const next =
-      signal === 'interested'
-        ? { status: 'handoff_ready', qualification: 'interested' }
-        : signal === 'not_interested'
-          ? { status: 'not_interested', qualification: 'not_interested' }
-          : signal === 'opted_out'
-            ? { status: 'opted_out', qualification: 'opted_out' }
-            : { status: 'replied', qualification: approach.qualification };
-    // Interesse demonstrado não é rebaixado por resposta posterior ambígua.
-    if (approach.qualification !== 'interested' || signal === 'opted_out') {
+
+    if (signal === 'opted_out') {
+      // Atômico com a mensagem; no replay, reaplica (idempotente) para
+      // reparar qualquer opt-out gravado sem revogação/supressão.
+      await revokePermissionWithSuppressionInTx(tx, keyring, {
+        organizationId,
+        contactChannelId: channel.contactChannelId,
+        purpose: RECOVERY_PURPOSE,
+        revocationSource: 'whatsapp_opt_out',
+        suppressionChannel: 'whatsapp',
+        suppressionReason: 'opt_out',
+      });
+    }
+    if (!inserted[0]) return { outcome: 'duplicate' as const, signal: null };
+
+    const optedOut = approach.qualification === 'opted_out' || approach.status === 'opted_out';
+    if (!optedOut && approach.status !== 'handed_off') {
+      const next =
+        signal === 'opted_out'
+          ? { status: 'opted_out', qualification: 'opted_out' }
+          : signal === 'not_interested'
+            ? { status: 'not_interested', qualification: 'not_interested' }
+            : signal === 'interested'
+              ? { status: 'handoff_ready', qualification: 'interested' }
+              : approach.qualification === 'interested'
+                ? { status: 'handoff_ready', qualification: 'interested' }
+                : { status: 'replied', qualification: approach.qualification };
       await tx.execute(sql`
         update app.whatsapp_approaches
            set status = ${next.status}, qualification = ${next.qualification},
                updated_at = now()
-         where id = ${approach.id} and status <> 'handed_off'`);
+         where id = ${approach.id}`);
+    } else if (signal === 'opted_out' && approach.status !== 'handed_off') {
+      await tx.execute(sql`
+        update app.whatsapp_approaches
+           set status = 'opted_out', qualification = 'opted_out', updated_at = now()
+         where id = ${approach.id}`);
     }
     await recordAudit(tx, {
       organizationId,
@@ -636,25 +718,6 @@ export async function recordInboundWhatsAppMessage(
       entityId: approach.id,
       metadata: { provider: input.provider, signal },
     });
-    return {
-      outcome: 'recorded' as const,
-      contactChannelId: channel.contactChannelId,
-    };
+    return { outcome: 'recorded' as const, signal };
   });
-
-  if (recorded.outcome === 'recorded' && signal === 'opted_out') {
-    // Opt-out vira revogação + supressão: nenhuma cadência futura aborda.
-    await revokePermissionWithSuppression(db, keyring, {
-      organizationId,
-      contactChannelId: recorded.contactChannelId,
-      purpose: RECOVERY_PURPOSE,
-      revocationSource: 'whatsapp_opt_out',
-      suppressionChannel: 'whatsapp',
-      suppressionReason: 'opt_out',
-    });
-  }
-  return {
-    outcome: recorded.outcome,
-    signal: recorded.outcome === 'recorded' ? signal : null,
-  };
 }

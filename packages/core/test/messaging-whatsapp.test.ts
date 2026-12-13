@@ -18,6 +18,13 @@ describe('sinais de interesse', () => {
     ['PARAR', 'opted_out'],
     ['Não quero receber mais mensagens', 'opted_out'],
     ['Quem é você?', 'unknown'],
+    ['Sim', 'unknown'],
+    ['Quero', 'unknown'],
+    ['Interesse', 'unknown'],
+    ['Quero que parem de me mandar', 'opted_out'],
+    ['Perdi o interesse', 'not_interested'],
+    ['Sim, pode mandar', 'interested'],
+    ['Quero receber detalhes', 'interested'],
     ['', 'unknown'],
   ])('%s → %s', (text, expected) => {
     expect(classifyInterestSignal(text)).toBe(expected);
@@ -113,6 +120,23 @@ describe('adaptador Z-API', () => {
     expect(error).toMatchObject({ code: 'provider_rejected' });
     expect(error.message).not.toContain('segredo');
     expect(error.message).not.toContain('tok-secreto');
+  });
+
+  it('timeout vira provider_unavailable (ambíguo) e passa AbortSignal', async () => {
+    let seenSignal: AbortSignal | undefined;
+    const provider = new ZApiWhatsAppProvider(
+      { instanceId: 'i', instanceToken: 't', clientToken: 'c', timeoutMs: 5 },
+      ((_url: string, init: RequestInit) => {
+        seenSignal = init.signal ?? undefined;
+        return new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('abort')));
+        });
+      }) as typeof fetch,
+    );
+    await expect(
+      provider.sendText({ to: '5511999990001', message: 'oi', idempotencyKey: 'k' }),
+    ).rejects.toMatchObject({ code: 'provider_unavailable' });
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
   });
 
   it('falha de rede vira provider_unavailable', async () => {

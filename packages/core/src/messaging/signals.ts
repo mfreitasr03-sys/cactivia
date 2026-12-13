@@ -28,11 +28,18 @@ const OPT_OUT = [
   'nao quero receber',
   'nao me mande',
   'nao envie',
+  'parem',
+  'para de mandar',
+  'pare de mandar',
+  'nao manda',
+  'nao mandem',
   'bloquear',
 ];
 
 const NOT_INTERESTED = [
   'nao tenho interesse',
+  'perdi o interesse',
+  'nao quero mais',
   'sem interesse',
   'nao quero',
   'nao preciso',
@@ -57,10 +64,16 @@ const INTERESTED = [
   'qual o valor',
   'como funciona',
   'vamos conversar',
-  'sim',
-  'quero',
-  'interesse',
+  'quero receber',
+  'pode sim',
+  'sim quero',
+  'sim pode',
 ];
+/**
+ * Palavra solta ('sim', 'quero', 'interesse') NÃO é interesse: aparece em
+ * 'quero que parem', 'perdi o interesse', 'sim, mas...'. Sinal fraco vira
+ * `unknown` e pausa para revisão humana — nunca inferência otimista.
+ */
 
 export function classifyInterestSignal(rawText: string): InterestSignal {
   const text = normalize(rawText);

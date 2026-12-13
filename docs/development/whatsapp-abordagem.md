@@ -49,7 +49,16 @@ Tentativa bloqueada ou falha fica registrada com a decisão de
 elegibilidade e auditoria (`whatsapp_message.blocked/attempted/sent/
 failed/received`, `whatsapp_approach.started/handed_off`), sem destino
 completo. Idempotência por chave da tentativa: repetir a chave nunca
-reenvia. A resposta HTTP do provedor só prova aceite/fila — entrega e
+reenvia. Decisão e registro acontecem na mesma transação sob trava da
+abordagem, com o passo da cadência reservado antes da chamada ao
+provedor: envio concorrente é bloqueado, resposta/opt-out serializa com
+o envio, e falha ambígua do provedor (timeout de 10s, rede, 5xx — pode
+ter aceitado) consome o passo reservado, sem reenviar o mesmo passo nem
+furar o teto de 3; recusa definitiva devolve o passo. Opt-out grava
+mensagem, revogação e supressão atomicamente, é terminal (interesse
+posterior não ressuscita) e replay reaplica a revogação. Palavra solta
+('sim', 'quero', 'interesse') não é interesse — vira desconhecido para
+revisão humana. A resposta HTTP do provedor só prova aceite/fila — entrega e
 leitura vêm por webhook e não são afirmadas na tela.
 
 ## Variáveis de ambiente (só nomes)

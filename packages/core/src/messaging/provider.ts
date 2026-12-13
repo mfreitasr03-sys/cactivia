@@ -63,6 +63,8 @@ export class ZApiWhatsAppProvider implements WhatsAppProvider {
       instanceToken: string;
       clientToken: string;
       baseUrl?: string;
+      /** Teto da chamada; estouro é falha AMBÍGUA (pode ter sido aceita). */
+      timeoutMs?: number;
     },
     private readonly fetchFn: typeof fetch = fetch,
   ) {
@@ -83,6 +85,11 @@ export class ZApiWhatsAppProvider implements WhatsAppProvider {
           'Client-Token': this.config.clientToken,
         },
         body: JSON.stringify({ phone, message: input.message }),
+        // Sem teto, provedor pendurado prenderia a abordagem em 'sending'
+        // para sempre. Timeout/rede/5xx = provider_unavailable (ambíguo:
+        // a mensagem pode ter sido aceita) — o serviço consome o passo da
+        // cadência nesse caso e nunca reenvia o mesmo passo.
+        signal: AbortSignal.timeout(this.config.timeoutMs ?? 10_000),
       });
     } catch {
       throw new WhatsAppProviderError(

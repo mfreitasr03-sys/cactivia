@@ -8,6 +8,7 @@ import { evaluateContactEligibility } from '../src/policy';
 import { calculateRecoveryList, createRecoveryList } from '../src/recovery';
 import {
   FakeWhatsAppProvider,
+  WhatsAppProviderError,
   WhatsAppError,
   getWhatsAppConversation,
   handOffWhatsAppApproach,
@@ -330,5 +331,181 @@ describe('abordagem WhatsApp', () => {
         providerConfigured: false,
       }),
     ).rejects.toBeInstanceOf(WhatsAppError);
+  });
+
+  it('envios concorrentes: só um sai; falha ambígua consome passo, recusa devolve', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedContact(ctx.organizationId, {
+      name: 'Concorrência',
+      phone: '+5511999991005',
+      permission: 'granted',
+    });
+    const list = await makeList(ctx);
+    const fake = new FakeWhatsAppProvider();
+    await startWhatsAppApproach(webDb, ctx, list.id, contactId);
+
+    const [a, b] = await Promise.all([
+      sendNextWhatsAppMessage(
+        webDb,
+        ctx,
+        ring,
+        fake,
+        { sendingEnabled: true },
+        {
+          listId: list.id,
+          contactId,
+          body: 'Um',
+          idempotencyKey: 'conc-1',
+        },
+      ),
+      sendNextWhatsAppMessage(
+        webDb,
+        ctx,
+        ring,
+        fake,
+        { sendingEnabled: true },
+        {
+          listId: list.id,
+          contactId,
+          body: 'Dois',
+          idempotencyKey: 'conc-2',
+        },
+      ),
+    ]);
+    expect([a.outcome, b.outcome].sort()).toEqual(['blocked', 'sent']);
+    expect(fake.sent).toHaveLength(1);
+
+    // Falha ambígua (timeout/rede): pode ter saído — passo 2 fica consumido.
+    fake.failNextWith = new WhatsAppProviderError('provider_unavailable', 'timeout');
+    const ambiguous = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Três',
+        idempotencyKey: 'conc-3',
+      },
+    );
+    expect(ambiguous.outcome).toBe('failed');
+    expect(ambiguous.approach.cadenceStep).toBe(2);
+
+    // Recusa definitiva: nada saiu — passo 3 é devolvido e pode repetir.
+    fake.failNextWith = new WhatsAppProviderError('provider_rejected', 'recusou');
+    const rejected = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Quatro',
+        idempotencyKey: 'conc-4',
+      },
+    );
+    expect(rejected.outcome).toBe('failed');
+    expect(rejected.approach.cadenceStep).toBe(2);
+
+    const last = await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Cinco',
+        idempotencyKey: 'conc-5',
+      },
+    );
+    expect(last.outcome).toBe('sent');
+    expect(last.approach.cadenceStep).toBe(3);
+    expect(fake.sent).toHaveLength(2);
+  });
+
+  it('opt-out é terminal, replay repara e sem interesse rebaixa', async () => {
+    const { ctx } = await makeOrg();
+    const contactId = await seedContact(ctx.organizationId, {
+      name: 'Terminal',
+      phone: '+5511999991006',
+      permission: 'granted',
+    });
+    const list = await makeList(ctx);
+    const fake = new FakeWhatsAppProvider();
+    await startWhatsAppApproach(webDb, ctx, list.id, contactId);
+    await sendNextWhatsAppMessage(
+      webDb,
+      ctx,
+      ring,
+      fake,
+      { sendingEnabled: true },
+      {
+        listId: list.id,
+        contactId,
+        body: 'Olá!',
+        idempotencyKey: 'term-1',
+      },
+    );
+
+    // Interesse, depois sem interesse: rebaixa e handoff fecha.
+    await recordInboundWhatsAppMessage(workerDb, ctx.organizationId, ring, {
+      phone: '5511999991006',
+      body: 'Tenho interesse',
+      provider: 'fake',
+      providerMessageId: 't-in-1',
+    });
+    await recordInboundWhatsAppMessage(workerDb, ctx.organizationId, ring, {
+      phone: '5511999991006',
+      body: 'Não tenho interesse',
+      provider: 'fake',
+      providerMessageId: 't-in-2',
+    });
+    let conversation = await getWhatsAppConversation(webDb, ctx, list.id, contactId, {
+      sendingEnabled: true,
+      providerConfigured: true,
+    });
+    expect(conversation.approach?.status).toBe('not_interested');
+    await expect(handOffWhatsAppApproach(webDb, ctx, list.id, contactId)).rejects.toMatchObject({
+      code: 'handoff_not_allowed',
+    });
+
+    // Opt-out e replay do mesmo evento: duplicate, supressão segue vigente.
+    const optOut = {
+      phone: '5511999991006',
+      body: 'PARAR',
+      provider: 'fake',
+      providerMessageId: 't-in-3',
+    };
+    expect(
+      (await recordInboundWhatsAppMessage(workerDb, ctx.organizationId, ring, optOut)).outcome,
+    ).toBe('recorded');
+    expect(
+      (await recordInboundWhatsAppMessage(workerDb, ctx.organizationId, ring, optOut)).outcome,
+    ).toBe('duplicate');
+
+    // Interesse depois do opt-out não ressuscita.
+    await recordInboundWhatsAppMessage(workerDb, ctx.organizationId, ring, {
+      phone: '5511999991006',
+      body: 'Tenho interesse, pode mandar',
+      provider: 'fake',
+      providerMessageId: 't-in-4',
+    });
+    conversation = await getWhatsAppConversation(webDb, ctx, list.id, contactId, {
+      sendingEnabled: true,
+      providerConfigured: true,
+    });
+    expect(conversation.approach?.status).toBe('opted_out');
+    expect(conversation.approach?.qualification).toBe('opted_out');
+    const decision = await evaluateContactEligibility(webDb, ctx, ring, {
+      contactChannelId: conversation.approach!.contactChannelId,
+      purpose: P,
+    });
+    expect(decision.result).toBe('blocked');
   });
 });

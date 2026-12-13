@@ -649,18 +649,35 @@ export async function releaseSuppressionBlock(
  * qualquer passo falhar, nada é gravado. Evidência anterior nunca anula a
  * revogação: a revogação vira a cauda da cadeia de permissões.
  */
+export type RevokePermissionInput = {
+  organizationId: string;
+  contactChannelId: string;
+  purpose: string;
+  revocationSource: string;
+  suppressionChannel: string;
+  suppressionReason: string;
+  scopeJustification?: string;
+};
+
 export async function revokePermissionWithSuppression(
   db: Database,
   keyring: SuppressionKeyring | null,
-  input: {
-    organizationId: string;
-    contactChannelId: string;
-    purpose: string;
-    revocationSource: string;
-    suppressionChannel: string;
-    suppressionReason: string;
-    scopeJustification?: string;
-  },
+  input: RevokePermissionInput,
+): Promise<{ revoked: boolean; suppressionEntryId: string | null; alreadySuppressed: boolean }> {
+  return withTenant(db, input.organizationId, (tx) =>
+    revokePermissionWithSuppressionInTx(tx, keyring, input),
+  );
+}
+
+/**
+ * Mesma revogação + supressão dentro da transação do chamador — para o
+ * opt-out do WhatsApp gravar mensagem, revogação e supressão atomicamente:
+ * se qualquer passo falhar, nada fica gravado e o retry reprocessa.
+ */
+export async function revokePermissionWithSuppressionInTx(
+  tx: Tx,
+  keyring: SuppressionKeyring | null,
+  input: RevokePermissionInput,
 ): Promise<{ revoked: boolean; suppressionEntryId: string | null; alreadySuppressed: boolean }> {
   const ring = requireKeyring(keyring);
   if (!['commercial_reactivation', 'service_followup'].includes(input.purpose)) {
@@ -674,86 +691,84 @@ export async function revokePermissionWithSuppression(
   ) {
     throw new SuppressionError('invalid_input');
   }
-  return withTenant(db, input.organizationId, async (tx) => {
-    const { rows: channelRows } = await tx.execute<{
-      channel: string;
-      valueNormalized: string;
-    }>(sql`
-      select channel, value_normalized as "valueNormalized"
-        from app.contact_channels where id = ${input.contactChannelId}`);
-    const channel = channelRows[0];
-    if (!channel) throw new SuppressionError('entry_not_found');
-    const valueKind = valueKindForChannel(channel.channel);
+  const { rows: channelRows } = await tx.execute<{
+    channel: string;
+    valueNormalized: string;
+  }>(sql`
+    select channel, value_normalized as "valueNormalized"
+      from app.contact_channels where id = ${input.contactChannelId}`);
+  const channel = channelRows[0];
+  if (!channel) throw new SuppressionError('entry_not_found');
+  const valueKind = valueKindForChannel(channel.channel);
 
-    // Cauda atual da cadeia de permissões (destino, finalidade).
-    const { rows: tailRows } = await tx.execute<{ id: string; status: string }>(sql`
-      select p.id, p.status from app.communication_permissions p
-       where p.contact_channel_id = ${input.contactChannelId} and p.purpose = ${input.purpose}
-         and not exists (select 1 from app.communication_permissions s
-                          where s.supersedes_id = p.id)`);
-    const tail = tailRows[0];
-    let revoked = false;
-    if (tail && tail.status === 'granted') {
-      await tx.execute(sql`
-        insert into app.communication_permissions
-          (organization_id, contact_channel_id, channel, purpose, status, source,
-           evidence, revocation_source, supersedes_id)
-        values (${input.organizationId}, ${input.contactChannelId}, ${channel.channel},
-                ${input.purpose}, 'revoked', 'manual', '{}'::jsonb,
-                ${input.revocationSource}, ${tail.id})`);
-      revoked = true;
-      await recordAudit(tx, {
-        organizationId: input.organizationId,
-        actor: { type: 'system' },
-        action: 'permission.revoked',
-        entityType: 'contact_channel',
-        entityId: input.contactChannelId,
-        metadata: { purpose: input.purpose, revocationSource: input.revocationSource },
-      });
-    }
-
-    // Supressão correspondente ao alcance pedido — sem duplicar block vigente.
-    const active = await findActiveSuppressions(
-      tx,
-      input.organizationId,
-      ring,
-      valueKind,
-      channel.valueNormalized,
-    );
-    const existing = coveringBlock(active, input.suppressionChannel, input.purpose);
-    if (existing) return { revoked, suppressionEntryId: existing.id, alreadySuppressed: true };
-    const entryId = await insertEntry(tx, {
-      organizationId: input.organizationId,
-      valueKind,
-      hmac: suppressionHmac(
-        ring,
-        input.organizationId,
-        valueKind,
-        channel.valueNormalized,
-        ring.currentVersion,
-      ),
-      keyVersion: ring.currentVersion,
-      effect: 'block',
-      channel: input.suppressionChannel,
-      purpose: input.purpose,
-      reason: input.suppressionReason,
-      source: 'manual',
-      scopeJustification: input.scopeJustification,
-    });
+  // Cauda atual da cadeia de permissões (destino, finalidade).
+  const { rows: tailRows } = await tx.execute<{ id: string; status: string }>(sql`
+    select p.id, p.status from app.communication_permissions p
+     where p.contact_channel_id = ${input.contactChannelId} and p.purpose = ${input.purpose}
+       and not exists (select 1 from app.communication_permissions s
+                        where s.supersedes_id = p.id)`);
+  const tail = tailRows[0];
+  let revoked = false;
+  if (tail && tail.status === 'granted') {
+    await tx.execute(sql`
+      insert into app.communication_permissions
+        (organization_id, contact_channel_id, channel, purpose, status, source,
+         evidence, revocation_source, supersedes_id)
+      values (${input.organizationId}, ${input.contactChannelId}, ${channel.channel},
+              ${input.purpose}, 'revoked', 'manual', '{}'::jsonb,
+              ${input.revocationSource}, ${tail.id})`);
+    revoked = true;
     await recordAudit(tx, {
       organizationId: input.organizationId,
       actor: { type: 'system' },
-      action: 'suppression.block_created',
-      entityType: 'suppression_entry',
-      entityId: entryId,
-      metadata: {
-        channel: input.suppressionChannel,
-        purpose: input.purpose,
-        reason: input.suppressionReason,
-        keyVersion: ring.currentVersion,
-        origin: 'revocation',
-      },
+      action: 'permission.revoked',
+      entityType: 'contact_channel',
+      entityId: input.contactChannelId,
+      metadata: { purpose: input.purpose, revocationSource: input.revocationSource },
     });
-    return { revoked, suppressionEntryId: entryId, alreadySuppressed: false };
+  }
+
+  // Supressão correspondente ao alcance pedido — sem duplicar block vigente.
+  const active = await findActiveSuppressions(
+    tx,
+    input.organizationId,
+    ring,
+    valueKind,
+    channel.valueNormalized,
+  );
+  const existing = coveringBlock(active, input.suppressionChannel, input.purpose);
+  if (existing) return { revoked, suppressionEntryId: existing.id, alreadySuppressed: true };
+  const entryId = await insertEntry(tx, {
+    organizationId: input.organizationId,
+    valueKind,
+    hmac: suppressionHmac(
+      ring,
+      input.organizationId,
+      valueKind,
+      channel.valueNormalized,
+      ring.currentVersion,
+    ),
+    keyVersion: ring.currentVersion,
+    effect: 'block',
+    channel: input.suppressionChannel,
+    purpose: input.purpose,
+    reason: input.suppressionReason,
+    source: 'manual',
+    scopeJustification: input.scopeJustification,
   });
+  await recordAudit(tx, {
+    organizationId: input.organizationId,
+    actor: { type: 'system' },
+    action: 'suppression.block_created',
+    entityType: 'suppression_entry',
+    entityId: entryId,
+    metadata: {
+      channel: input.suppressionChannel,
+      purpose: input.purpose,
+      reason: input.suppressionReason,
+      keyVersion: ring.currentVersion,
+      origin: 'revocation',
+    },
+  });
+  return { revoked, suppressionEntryId: entryId, alreadySuppressed: false };
 }
