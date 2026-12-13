@@ -1052,9 +1052,7 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
     // Auditoria minuciosa 3.1: liberar erasure ressuscitaria o excluído.
     for (const id of ids) {
       await expect(
-        releaseSuppressionBlock(webDb, org.ctx, id, 'teste 2.7c-2 cenário 9', {
-          reauthenticatedAt: new Date(),
-        }),
+        releaseSuppressionBlock(webDb, org.ctx, id, 'teste 2.7c-2 cenário 9'),
       ).rejects.toMatchObject({ code: 'forbidden' });
     }
     expect(await vigenteBlockIds(org.orgId, 'erasure')).toHaveLength(ids.length);
