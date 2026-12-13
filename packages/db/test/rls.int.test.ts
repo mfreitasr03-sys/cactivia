@@ -36,7 +36,9 @@ beforeAll(async () => {
     alter table app.rls_probe force row level security;
     create policy tenant_isolation on app.rls_probe
       using (organization_id = app.current_organization_id())
-      with check (organization_id = app.current_organization_id());`);
+      with check (organization_id = app.current_organization_id());
+    grant select, insert on app.rls_probe to retorna_app;
+    grant usage, select on sequence app.rls_probe_id_seq to retorna_app;`);
 });
 afterAll(async () => {
   await migrator.query('drop table if exists app.rls_probe, app.no_rls_probe');

@@ -97,7 +97,7 @@ const base: Record<string, (s: CanonicalSeed) => Record<string, string | number 
     import_jobs: (s) => ({ data_source_id: s.dataSource, kind: 'contacts', created_by: s.user }),
     import_files: (s) => ({
       import_job_id: s.job,
-      part_number: nextInt(),
+      part_number: nextPart(),
       content: Buffer.from('x'),
       byte_size: 1,
     }),
@@ -124,6 +124,8 @@ const base: Record<string, (s: CanonicalSeed) => Record<string, string | number 
     }),
     field_observations: (s) => ({ contact_id: s.contact, field: 'full_name', source: 'csv' }),
   };
+let partCounter = 0;
+const nextPart = () => (partCounter = (partCounter % 64) + 1);
 const WEB_TABLES = new Set(['mapping_profiles', 'import_jobs', 'import_files']);
 
 function stmt(table: string, s: CanonicalSeed, o: Record<string, string | number | null> = {}) {
@@ -443,7 +445,7 @@ describe('CHECKs', () => {
         insert('import_files', {
           organization_id: A.org,
           import_job_id: A.job,
-          part_number: nextInt(),
+          part_number: nextPart(),
           content,
           byte_size: size,
         }),

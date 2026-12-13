@@ -47,12 +47,13 @@ beforeAll(async () => {
     `insert into app.contacts (id, organization_id, universe) values ($1, $2, 'lead')`,
     [contactId, orgId],
   );
-  const ds = await migrator.query<{ id: string }>(
+  await asApp(ownerId, async () => undefined);
+  const ds = await app.query<{ id: string }>(
     `insert into app.data_sources (organization_id, type, name, created_by)
      values ($1, 'csv', 'fonte', $2) returning id`,
     [orgId, ownerId],
   );
-  const job = await migrator.query<{ id: string }>(
+  const job = await app.query<{ id: string }>(
     `insert into app.import_jobs
        (organization_id, data_source_id, kind, created_by, status, file_sha256, created_at)
      values ($1, $2, 'contacts', $3, 'queued', $4, now() - interval '30 minutes')
