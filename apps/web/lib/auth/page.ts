@@ -5,7 +5,7 @@ import { notFound, redirect } from 'next/navigation';
 import { MembershipError, TenantContextError, withMember, type MemberRole } from '@retorna/db';
 import { getDb } from '../db';
 import { getEnv } from '../env';
-import { safeNextPath } from '../http';
+import { isUuid, safeNextPath } from '../http';
 import { AuthError } from './errors';
 import { requireUser, type SessionUser } from './session';
 
@@ -37,7 +37,8 @@ export async function requireSessionPage(currentPath: string): Promise<SessionUs
 /** Sessão da página, se houver — sem redirecionar (raiz "/" decide o destino). */
 export async function optionalSessionPage(): Promise<SessionUser | null> {
   try {
-    return await requireUser(await pageAuthClient());
+    // Páginas exibem PII: revalidar no Auth (sessão revogada não lê até o JWT expirar).
+    return await requireUser(await pageAuthClient(), { revalidate: true });
   } catch (e) {
     if (!(e instanceof AuthError)) throw e;
     return null;
@@ -58,6 +59,7 @@ export async function requireMemberPage(
   orgId: string,
   currentPath: string,
 ): Promise<OrgPageContext> {
+  if (!isUuid(orgId)) notFound();
   const user = await requireSessionPage(currentPath);
   let ctx: OrgPageContext | null = null;
   try {

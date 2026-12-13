@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { calculateRecoveryList } from '@retorna/core/recovery';
 import { requireUser } from '../../../../../../../lib/auth/session';
-import { handle, json } from '../../../../../../../lib/http';
+import { assertUuidParams, handle, json } from '../../../../../../../lib/http';
 import { getSuppressionKeyring } from '../../../../../../../lib/suppression';
 
 /**
@@ -14,6 +14,7 @@ export async function POST(
 ) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId, listId } = await ctx.params;
+    assertUuidParams(orgId, listId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const summary = await calculateRecoveryList(
       db,

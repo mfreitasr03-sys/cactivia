@@ -37,6 +37,9 @@
 - [Frontend F3 — Importações em modelo conversa](development/frontend-f3-importacoes.md) — tela de importações em modelo conversa.
 - [Correções pós-teste da demonstração](development/demo-pos-teste-correcoes.md) — pacote de apresentação/feedback a partir dos testes na demonstração.
 - [Resíduos pós-reteste da demo](development/demo-residuos-pos-reteste.md) — fato traduzido, diagnóstico sem repetição e Início por estado.
+- [Auditoria completa — Pacote A](development/auditoria-pacote-a.md) — segurança barata, código pequeno, dispositivos e governança.
+- [Design mistura v2 — Fatia 1](development/design-mistura-v2-f1.md) — tokens, componentes base e Início.
+- [Auditoria de telas — segurança e governança](development/auditoria-telas-seguranca.md) — máscara na API, rate limit de auth, pré-sequestro, sessão revalidada, UUID na borda.
 
 ## Decisões abertas
 

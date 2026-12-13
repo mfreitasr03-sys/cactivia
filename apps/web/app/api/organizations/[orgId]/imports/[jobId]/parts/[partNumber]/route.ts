@@ -4,7 +4,7 @@ import { schema } from '@retorna/db';
 
 const PART_MAX_BYTES = schema.IMPORT_FILE_PART_MAX_BYTES;
 import { requireUser } from '../../../../../../../../lib/auth/session';
-import { handle, HttpError, json } from '../../../../../../../../lib/http';
+import { assertUuidParams, handle, HttpError, json } from '../../../../../../../../lib/http';
 
 /**
  * Recebe uma parte do arquivo (corpo binário cru). A leitura é em fluxo, com
@@ -17,6 +17,8 @@ export async function PUT(
 ) {
   return handle(request, async ({ supabase, db }) => {
     const { orgId, jobId, partNumber } = await ctx.params;
+    assertUuidParams(orgId, jobId);
+    if (!/^\d+$/.test(partNumber)) throw new HttpError(404, 'not_found');
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
     const n = Number(partNumber);
     if (!Number.isInteger(n) || n < 1) throw new HttpError(400, 'invalid_input');

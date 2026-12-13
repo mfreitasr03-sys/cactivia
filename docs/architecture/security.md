@@ -27,7 +27,7 @@
 
 ## 2. Autenticação e autorização
 
-- Supabase Auth; MFA disponível para `owner`/`admin` (obrigatório em produção — **[PENDENTE]**).
+- Supabase Auth; a exigência de `aal2` para `owner`/`admin` existe no código, mas **cadastro e recuperação de MFA estão [PENDENTES]** — sem eles, ligar a exigência em staging/produção é recusado na validação de ambiente.
 - Autorização verificada no servidor por papel (`owner`, `admin`, `operator`, `sales`, `viewer` — **[PD-10]**).
 - Ações críticas exigem `admin`: alterar supressão, limites, nível de autonomia, credenciais de canal, retomar após kill switch.
 - Sessões com expiração; revogação ao remover membro.
@@ -181,11 +181,11 @@ Aplicada pelo send gate (`autonomy-engine.md` §3): supressão, opt-out, permiss
 - Webhooks com verificação de assinatura e proteção contra *replay* (timestamp + id único).
 - Upload: limite de tamanho, tipo verificado, processamento fora do request.
 - Proteção contra *prompt injection* vinda do CRM/respostas: conteúdo externo vai sempre como dado delimitado, nunca como instrução; saídas validadas por schema; LLM não tem ferramentas que executem ações — ações só via regras.
-- Cabeçalhos de segurança (CSP, HSTS), *rate limiting* em rotas públicas.
+- Cabeçalhos de segurança (CSP com nonce, HSTS, Permissions-Policy) entregues. *Rate limiting* próprio nas rotas de autenticação (por IP+e-mail, antes do Supabase); limite global distribuído e captcha **[PENDENTES]**.
 - Dependências verificadas em CI (auditoria de pacotes).
 
 ## 8. Confiabilidade
 
 - Retentativas com *backoff* exponencial e limite; falhas definitivas vão para estado `failed` visível.
 - Idempotência em importação, envio e webhooks.
-- Backups diários do Postgres (Supabase) e teste de restauração antes de produção.
+- **[PENDENTE — provisionamento de produção]** Backups diários do Postgres (Supabase) e teste de restauração: produção ainda não está provisionada (PD-07/PD-09) e o staging de demonstração (plano gratuito) não tem backup.
