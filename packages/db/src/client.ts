@@ -11,6 +11,12 @@ export type CreateDatabaseOptions = {
   idleInTransactionSessionTimeoutMs?: number;
   /** Timeout global de query do driver, em ms. */
   queryTimeoutMs?: number;
+  /** Teto de conexões do pool (sem ele o pg usa 10 e espera sem prazo). */
+  max?: number;
+  /** Prazo para obter conexão do pool, em ms. */
+  connectionTimeoutMs?: number;
+  /** Fecha conexão ociosa após este prazo, em ms. */
+  idleTimeoutMs?: number;
 };
 
 /**
@@ -40,6 +46,11 @@ export function createDatabase(
     application_name: applicationName,
     ...(options ? { options } : {}),
     ...(opts.queryTimeoutMs !== undefined ? { query_timeout: opts.queryTimeoutMs } : {}),
+    ...(opts.max !== undefined ? { max: opts.max } : {}),
+    ...(opts.connectionTimeoutMs !== undefined
+      ? { connectionTimeoutMillis: opts.connectionTimeoutMs }
+      : {}),
+    ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMillis: opts.idleTimeoutMs } : {}),
   });
   return drizzle(pool, { schema }) as Database;
 }

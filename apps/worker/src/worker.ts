@@ -52,7 +52,14 @@ export interface WorkerOptions {
  * recorrente: o varredor B1) — o registro do schedule é re-feito em `start()`.
  */
 export function createWorker(opts: WorkerOptions) {
-  const db = createDatabase(opts.connectionString, opts.name ?? 'retorna-worker');
+  const db = createDatabase(opts.connectionString, opts.name ?? 'retorna-worker', {
+    max: 10,
+    connectionTimeoutMs: 10_000,
+    idleTimeoutMs: 30_000,
+    // Sem statement/query timeout: consolidação longa é legítima e o lease +
+    // heartbeat da fila já limitam o job; transação ociosa, porém, tem teto.
+    idleInTransactionSessionTimeoutMs: 120_000,
+  });
   const boss = new PgBoss({
     connectionString: opts.connectionString,
     application_name: opts.name ?? 'retorna-worker',
@@ -61,6 +68,8 @@ export function createWorker(opts: WorkerOptions) {
     createSchema: false,
     supervise: true,
     schedule: true,
+    max: 10,
+    connectionTimeoutMillis: 10_000,
     reindex: false,
     ...opts.bossOverrides,
   });
@@ -169,5 +178,14 @@ export function createWorker(opts: WorkerOptions) {
     await db.$client.end();
   }
 
-  return { boss, db, start, stop };
+  async function isReady(): Promise<boolean> {
+    try {
+      await db.execute(sql`select 1`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return { boss, db, start, stop, isReady };
 }

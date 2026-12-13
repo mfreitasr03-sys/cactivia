@@ -195,6 +195,8 @@ type StageOutcome =
   | { kind: 'not_queued'; jobStatus: string }
   | { kind: 'duplicate' };
 
+export const STAGE_BATCH_SIZE = 500;
+
 const STAGED_STATUS: Record<CanonicalCandidate['status'], string> = {
   valid: 'pending',
   invalid: 'invalid',
@@ -285,21 +287,39 @@ async function stageImport(
       importJobId: jobId,
     });
     let structural: string | null = null;
-    try {
-      for await (const candidate of imp.candidates) {
+    // Staging em lotes multi-row (auditoria de altos): uma query por linha
+    // tornava o teto de 100 mil linhas inalcançável só no encenamento.
+    // 500 linhas/lote = 200 queries no teto, parâmetros bem abaixo do limite
+    // do Postgres (500 x 7). A semântica não muda: mesma transação, mesmo
+    // on-conflict, e no erro estrutural o lote pendente é gravado antes de
+    // retornar, preservando as linhas já lidas como evidência (§12.4).
+    const pending: CanonicalCandidate[] = [];
+    const flushStaged = async () => {
+      if (pending.length === 0) return;
+      const values = pending.map((candidate) => {
         const ref = candidate.origin.ref;
         const rowNumber = ref.type === 'file' ? ref.rowNumber : 0;
-        await tx.execute(sql`
-          insert into app.import_rows
-            (organization_id, import_job_id, row_number, raw, normalized, status, errors)
-          values (${organizationId}, ${jobId}, ${rowNumber},
+        return sql`(${organizationId}, ${jobId}, ${rowNumber},
                   ${JSON.stringify(candidate.raw)}::jsonb,
                   ${JSON.stringify(candidate)}::jsonb,
                   ${STAGED_STATUS[candidate.status]},
-                  ${JSON.stringify(candidate.issues)}::jsonb)
-          on conflict (organization_id, import_job_id, row_number) do nothing`);
+                  ${JSON.stringify(candidate.issues)}::jsonb)`;
+      });
+      pending.length = 0;
+      await tx.execute(sql`
+        insert into app.import_rows
+          (organization_id, import_job_id, row_number, raw, normalized, status, errors)
+        values ${sql.join(values, sql`, `)}
+        on conflict (organization_id, import_job_id, row_number) do nothing`);
+    };
+    try {
+      for await (const candidate of imp.candidates) {
+        pending.push(candidate);
+        if (pending.length >= STAGE_BATCH_SIZE) await flushStaged();
       }
+      await flushStaged();
     } catch (e) {
+      if (e instanceof IngestionError) await flushStaged();
       // Erro estrutural é erro de domínio (JS), não de banco: a transação
       // segue válida e as linhas já encenadas são preservadas como evidência
       // (§12.4). Qualquer outra exceção aborta o staging inteiro.
@@ -335,19 +355,29 @@ async function resolveContact(
     );
     for (const r of rows) if (r.contact_id) ids.add(r.contact_id);
   }
-  for (const email of keys.emails) {
+  // Chaves em lote (auditoria de altos): uma query por tipo de chave, não
+  // uma por chave — o conjunto de ids e a regra de conflito são os mesmos.
+  if (keys.emails.length > 0) {
     const rows = rowsOf<{ contact_id: string }>(
       await tx.execute(sql`
         select contact_id from app.contact_channels
-        where channel = 'email' and value_normalized = ${email}`),
+        where channel = 'email'
+          and value_normalized in (${sql.join(
+            keys.emails.map((e) => sql`${e}`),
+            sql`, `,
+          )})`),
     );
     for (const r of rows) ids.add(r.contact_id);
   }
-  for (const phone of keys.phones) {
+  if (keys.phones.length > 0) {
     const rows = rowsOf<{ contact_id: string }>(
       await tx.execute(sql`
         select contact_id from app.contact_channels
-        where channel in ('whatsapp', 'phone') and value_normalized = ${phone}`),
+        where channel in ('whatsapp', 'phone')
+          and value_normalized in (${sql.join(
+            keys.phones.map((ph) => sql`${ph}`),
+            sql`, `,
+          )})`),
     );
     for (const r of rows) ids.add(r.contact_id);
   }
