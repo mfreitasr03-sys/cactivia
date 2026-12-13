@@ -98,15 +98,17 @@ export function OrgHomeView({
   return (
     <div className="grid gap-5">
       <header>
-        <p className="text-eyebrow font-extrabold text-petroleo uppercase">Revenue Recovery</p>
+        <p className="text-eyebrow font-extrabold text-petroleo uppercase">
+          Revenue Recovery Intelligence
+        </p>
         <h1 className="mt-2 max-w-xl text-titulo font-extrabold">
-          Sua próxima venda pode estar parada no CRM.
+          Sua próxima venda pode estar parada no seu CRM.
         </h1>
       </header>
 
       <section
         aria-label="Resumo"
-        className="rounded-[var(--radius-painel)] bg-petroleo-escuro p-5 text-sobre-marca sm:p-6"
+        className="fundo-marca rounded-[var(--radius-painel)] bg-petroleo-escuro p-5 text-sobre-marca sm:p-6"
       >
         <p className="text-eyebrow font-extrabold uppercase opacity-80">
           {hero === 'prontos'

@@ -8,6 +8,11 @@ import { describe, expect, it } from 'vitest';
  * para uma cor que reprova quebra este teste, não a tela do cliente.
  */
 const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
+const orgHome = readFileSync(
+  new URL('../components/app/org-home-view.tsx', import.meta.url),
+  'utf8',
+);
+const button = readFileSync(new URL('../components/ui/button.tsx', import.meta.url), 'utf8');
 
 function tokensOf(blockStart: string): Map<string, string> {
   const start = css.indexOf(blockStart);
@@ -60,6 +65,20 @@ const PAIRS: Array<[string, string]> = [
   ['--color-cat-pronto-texto', '--color-superficie'],
 ];
 
+/**
+ * Indicador de foco (não textual): >= 3:1 contra o fundo adjacente.
+ * O contorno padrão é petroleo sobre papel/superfície; dentro do hero
+ * (.fundo-marca) vira sobre-marca contra o fundo de marca — petroleo
+ * sobre o hero claro tinha só 1,71:1 — e o botão primário soma um
+ * anel interno sobre-acao contra o menta de ação.
+ */
+const FOCUS_PAIRS: Array<[string, string]> = [
+  ['--color-petroleo', '--color-papel'],
+  ['--color-petroleo', '--color-superficie'],
+  ['--color-sobre-marca', '--color-petroleo-escuro'],
+  ['--color-sobre-acao', '--color-acao'],
+];
+
 describe('tokens v2: contraste >= 4.5:1 nos dois temas', () => {
   for (const [theme, tokens] of [
     ['claro', light],
@@ -75,6 +94,37 @@ describe('tokens v2: contraste >= 4.5:1 nos dois temas', () => {
       }
     });
   }
+
+  for (const [theme, tokens] of [
+    ['claro', light],
+    ['escuro', dark],
+  ] as const) {
+    it(`tema ${theme}: indicador de foco >= 3:1, hero e botão primário inclusos`, () => {
+      for (const [fg, bg] of FOCUS_PAIRS) {
+        const fgHex = tokens.get(fg);
+        const bgHex = tokens.get(bg);
+        expect(fgHex, `${theme} ${fg}`).toBeDefined();
+        expect(bgHex, `${theme} ${bg}`).toBeDefined();
+        expect(contrast(fgHex!, bgHex!), `${theme}: foco ${fg} sobre ${bg}`).toBeGreaterThanOrEqual(
+          3,
+        );
+      }
+    });
+  }
+
+  it('foco do hero e do primário ligados no CSS e nos componentes', () => {
+    expect(css).toContain('.fundo-marca :focus-visible');
+    expect(css).toContain('outline-color: var(--color-sobre-marca)');
+    expect(css).toContain('.botao-primario:focus-visible');
+    expect(css).toContain('box-shadow: 0 0 0 2px var(--color-sobre-acao)');
+    expect(orgHome).toContain('fundo-marca');
+    expect(button).toContain('botao-primario');
+  });
+
+  it('eyebrow e headline oficiais completos no Início', () => {
+    expect(orgHome).toContain('Revenue Recovery Intelligence');
+    expect(orgHome).toContain('Sua próxima venda pode estar parada no seu CRM.');
+  });
 
   it('identidade preservada: menta oficial e fundos da especificação', () => {
     expect(light.get('--color-acao')).toBe('#3ecf9f');

@@ -169,6 +169,21 @@
     outline: 2px solid var(--color-petroleo);
     outline-offset: 2px;
   }
+  /*
+   * Foco sobre o fundo de marca (hero): o contorno padrão (petroleo)
+   * tem só 1,71:1 sobre o hero claro, abaixo dos 3:1 de indicador não
+   * textual. Dentro de .fundo-marca o contorno usa a cor de texto
+   * sobre a marca (branco no claro, #e8f1ee no escuro; >= 3:1 nos
+   * dois temas, travado em design-tokens.test.ts). O botão primário
+   * ganha ainda um anel interno escuro contra o menta de ação, para o
+   * indicador contrastar também com o próprio botão.
+   */
+  .fundo-marca :focus-visible {
+    outline-color: var(--color-sobre-marca);
+  }
+  .botao-primario:focus-visible {
+    box-shadow: 0 0 0 2px var(--color-sobre-acao);
+  }
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

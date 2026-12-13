@@ -10,7 +10,8 @@ type Variant = 'primario' | 'secundario' | 'discreto' | 'perigo';
 const base =
   'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full px-5 min-h-12 text-base font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-55';
 const variants: Record<Variant, string> = {
-  primario: 'bg-acao text-sobre-acao hover:opacity-90',
+  // botao-primario: anel interno de foco contra o menta (globals.css).
+  primario: 'botao-primario bg-acao text-sobre-acao hover:opacity-90',
   secundario:
     'border border-linha bg-superficie text-tinta hover:border-petroleo hover:text-petroleo',
   discreto: 'text-petroleo hover:bg-petroleo-claro',

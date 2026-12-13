@@ -9,8 +9,8 @@ pílula, cantos bem arredondados), cores de categoria Vibrante (cada
 status e ação com cor + ícone + texto, nunca só cor) e tema escuro
 Central (mesmo layout e componentes do claro; só os tokens mudam).
 Identidade preservada: logo de pontos/nós em verde menta `#3ecf9f`,
-wordmark "Cactiv" + "IA" em destaque, eyebrow "REVENUE RECOVERY",
-headline "Sua próxima venda pode estar parada no CRM."
+wordmark "Cactiv" + "IA" em destaque, eyebrow "REVENUE RECOVERY INTELLIGENCE",
+headline "Sua próxima venda pode estar parada no seu CRM."
 
 ## Escopo desta fatia
 
@@ -53,7 +53,10 @@ com 5 itens.
 
 - Contraste de texto >= 4.5:1 nos dois temas, categorias inclusas,
   travado por `apps/web/test/design-tokens.test.ts`, que lê os tokens
-  do CSS real.
+  do CSS real. Indicador de foco >= 3:1 também travado no mesmo
+  teste: dentro do hero (`.fundo-marca`) o contorno usa a cor sobre a
+  marca — o padrão tinha só 1,71:1 sobre o hero claro — e o botão
+  primário soma anel interno escuro contra o menta de ação.
 - Status nunca comunicado só por cor: chip junta cor, ícone e texto.
 - Alvos de toque dos componentes base e da navegação >= 48px
   (`apps/web/test/touch-targets.test.ts`); campos com fonte de 16px
