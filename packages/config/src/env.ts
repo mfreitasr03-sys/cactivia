@@ -66,13 +66,25 @@ type AppEnvName = z.infer<typeof appEnvName>;
  * disable/prefer/allow, que podem cair para texto claro.
  */
 function checkDatabaseTls(appEnv: AppEnvName, field: string, value: string, ctx: z.RefinementCtx) {
-  if (appEnv === 'local' || appEnv === 'test') return;
-  let sslmode: string | null;
+  let sslmodes: string[];
   try {
-    sslmode = new URL(value).searchParams.get('sslmode');
+    sslmodes = new URL(value).searchParams.getAll('sslmode');
   } catch {
     return; // formato já recusado pelo schema da URL
   }
+  // O pg usa a última ocorrência: ?sslmode=verify-full&sslmode=disable
+  // passaria pelo gate e conectaria sem TLS. Repetido é sempre recusado,
+  // em qualquer ambiente e em todos os schemas que usam esta checagem.
+  if (sslmodes.length > 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [field],
+      message: 'sslmode repetido na URL do banco é recusado',
+    });
+    return;
+  }
+  if (appEnv === 'local' || appEnv === 'test') return;
+  const sslmode = sslmodes[0] ?? null;
   if (appEnv === 'production' && sslmode !== 'verify-full') {
     ctx.addIssue({
       code: 'custom',

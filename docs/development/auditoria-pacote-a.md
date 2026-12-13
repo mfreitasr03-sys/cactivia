@@ -20,7 +20,10 @@ Correções da Etapa 1 da auditoria completa (2026-12-13), sem fechar gate.
   `APP_BASE_URL`/`SUPABASE_URL`; produção exige `sslmode=verify-full` em
   todas as URLs de banco; staging aceita `no-verify` como exceção
   documentada da demo (criptografa sem verificar identidade) e rejeita
-  ausência/`disable`/`prefer`/`allow`. Chave publicável por allowlist:
+  ausência/`disable`/`prefer`/`allow`. `sslmode` repetido na URL é sempre
+  recusado (o pg usa a última ocorrência — `verify-full` seguido de
+  `disable` contornaria o gate), em qualquer ambiente e nos quatro
+  schemas de banco (app/worker/migrator/monitor). Chave publicável por allowlist:
   `sb_publishable_` ou JWT legado com claim `role=anon` — `service_role`
   legado não passa mais.
 - **Elegibilidade (M13):** canal `is_valid=false` →

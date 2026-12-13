@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { appEnvSchema, EnvValidationError, loadEnv } from '../src';
+import {
+  appEnvSchema,
+  EnvValidationError,
+  loadEnv,
+  migratorEnvSchema,
+  monitorEnvSchema,
+  workerEnvSchema,
+} from '../src';
 
 const valid = {
   APP_ENV: 'local',
@@ -76,6 +83,28 @@ describe('appEnvSchema', () => {
         DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=no-verify',
       },
     ],
+    [
+      'produção com sslmode duplicado (pg usaria o último: disable)',
+      {
+        APP_ENV: 'production',
+        APP_BASE_URL: 'https://app.exemplo.com',
+        SUPABASE_URL: 'https://prod.supabase.co',
+        DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=verify-full&sslmode=disable',
+      },
+    ],
+    [
+      'staging com sslmode duplicado',
+      {
+        APP_ENV: 'staging',
+        APP_BASE_URL: 'https://demo.exemplo.com',
+        SUPABASE_URL: 'https://demo.supabase.co',
+        DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=no-verify&sslmode=disable',
+      },
+    ],
+    [
+      'local com sslmode duplicado',
+      { DATABASE_URL_APP: 'postgres://u@h/db?sslmode=disable&sslmode=disable' },
+    ],
   ])('recusa: %s', (_, override) => {
     expect(() => loadEnv(appEnvSchema, { ...valid, ...override })).toThrow(EnvValidationError);
   });
@@ -102,5 +131,23 @@ describe('appEnvSchema — TLS/https/chave (auditoria M6)', () => {
       DATABASE_URL_APP: 'postgres://u:p@host:5432/db?sslmode=verify-full',
     });
     expect(env.APP_ENV).toBe('production');
+  });
+
+  it('sslmode duplicado é recusado em worker, migrator e monitor', () => {
+    const dup = 'postgres://u:p@host:5432/db?sslmode=verify-full&sslmode=disable';
+    expect(() =>
+      loadEnv(workerEnvSchema, {
+        APP_ENV: 'production',
+        DATABASE_URL_WORKER: dup,
+        SUPPRESSION_HMAC_KEYS: 'v1:chave',
+        SUPPRESSION_HMAC_CURRENT_VERSION: 'v1',
+      }),
+    ).toThrow(EnvValidationError);
+    expect(() =>
+      loadEnv(migratorEnvSchema, { APP_ENV: 'production', DATABASE_URL_MIGRATOR: dup }),
+    ).toThrow(EnvValidationError);
+    expect(() =>
+      loadEnv(monitorEnvSchema, { APP_ENV: 'production', DATABASE_URL_MONITOR: dup }),
+    ).toThrow(EnvValidationError);
   });
 });
