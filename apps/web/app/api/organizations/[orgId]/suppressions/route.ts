@@ -2,7 +2,8 @@ import { z } from 'zod';
 import type { NextRequest } from 'next/server';
 import { createSuppressionBlock, SuppressionError } from '@retorna/core/policy';
 import { requireUser } from '../../../../../lib/auth/session';
-import { assertUuidParams, handle, HttpError, json } from '../../../../../lib/http';
+import { handle, HttpError, json, readJson } from '../../../../../lib/http';
+import { assertUuidParams } from '../../../../../lib/http';
 import { getSuppressionKeyring } from '../../../../../lib/suppression';
 
 const bodySchema = z.object({
@@ -10,7 +11,8 @@ const bodySchema = z.object({
   value: z.string().min(1).max(320),
   channel: z.enum(['email', 'whatsapp', 'phone', 'all']),
   purpose: z.enum(['commercial_reactivation', 'service_followup', 'all']),
-  reason: z.enum(['opt_out', 'bounce', 'complaint', 'manual', 'legal', 'erasure']),
+  // Sem 'erasure': motivo exclusivo da exclusão do titular (D12), nunca manual.
+  reason: z.enum(['opt_out', 'bounce', 'complaint', 'manual', 'legal']),
   scopeJustification: z.string().min(1).max(500).optional(),
   pendingReview: z.boolean().optional(),
 });
@@ -25,7 +27,14 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ orgId:
     const { orgId } = await ctx.params;
     assertUuidParams(orgId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
-    const parsed = bodySchema.safeParse(await request.json().catch(() => null));
+    // readJson: teto de corpo + Content-Type (Pacote A) — request.json()
+    // direto lia corpo sem limite em memória.
+    const parsed = bodySchema.safeParse(
+      await readJson(request).catch((e: unknown) => {
+        if (e instanceof HttpError && (e.status === 413 || e.status === 415)) throw e;
+        return null;
+      }),
+    );
     if (!parsed.success) throw new HttpError(400, 'invalid_input');
     try {
       const { entryId } = await createSuppressionBlock(

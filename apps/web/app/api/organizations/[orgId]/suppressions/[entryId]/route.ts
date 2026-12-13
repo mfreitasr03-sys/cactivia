@@ -2,7 +2,8 @@ import { z } from 'zod';
 import type { NextRequest } from 'next/server';
 import { releaseSuppressionBlock, SuppressionError } from '@retorna/core/policy';
 import { requireUser } from '../../../../../../lib/auth/session';
-import { assertUuidParams, handle, HttpError, json } from '../../../../../../lib/http';
+import { handle, HttpError, json, readJson } from '../../../../../../lib/http';
+import { assertUuidParams } from '../../../../../../lib/http';
 
 const bodySchema = z.object({ justification: z.string().min(1).max(500) });
 
@@ -18,7 +19,14 @@ export async function POST(
     const { orgId, entryId } = await ctx.params;
     assertUuidParams(orgId, entryId);
     const user = await requireUser(supabase, { requireConfirmedEmail: true });
-    const parsed = bodySchema.safeParse(await request.json().catch(() => null));
+    // readJson: teto de corpo + Content-Type (Pacote A) — request.json()
+    // direto lia corpo sem limite em memória.
+    const parsed = bodySchema.safeParse(
+      await readJson(request).catch((e: unknown) => {
+        if (e instanceof HttpError && (e.status === 413 || e.status === 415)) throw e;
+        return null;
+      }),
+    );
     if (!parsed.success) throw new HttpError(400, 'invalid_input');
     try {
       const result = await releaseSuppressionBlock(

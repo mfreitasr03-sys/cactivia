@@ -47,10 +47,14 @@ export function getImportPublisher(): ImportPublisher {
       const boss = await bossPromise;
       return boss.send(queueName, data, options);
     },
-    async getJobById(id) {
+    async getJobById(id, tx) {
       // Leitura direta por PK (a web tem SELECT no esquema pgboss): enxerga a
       // mensagem em qualquer fila, o que a validação de identidade exige.
-      const { rows } = await getDb().execute<ImportPublisherJob>(sql`
+      // Com `tx`, reusa a conexão da transação do chamador — ler pelo pool
+      // aqui deadlockaria com o pool todo ocupado por transações esperando
+      // esta leitura (auditoria minuciosa 2026-12-13, item 2.1).
+      const executor = tx ?? getDb();
+      const { rows } = await executor.execute<ImportPublisherJob>(sql`
         select id, name, state, data from pgboss.job where id = ${id}`);
       return rows[0];
     },
