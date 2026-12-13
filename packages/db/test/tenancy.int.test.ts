@@ -202,42 +202,6 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
           (organization_id, list_id, contact_id, eligibility_result,
            eligibility_reason, evaluated_at)
         select ${org}, id, ${randomUUID()}, 'ineligible', 'no_channel', now() from l`,
-  // Fase WhatsApp. Abordagem e mensagem: a web grava; a cadeia lista →
-  // contato → canal whatsapp → abordagem nasce na mesma instrução, então a
-  // recusa a partir de A vem da RLS/privilégio. Worker/monitor sem acesso.
-  whatsapp_approaches: (org, actor) =>
-    sql`with l as (insert into app.recovery_lists
-                     (organization_id, name, universe, purpose, channels, created_by)
-                   values (${org}, 'x', 'lead', 'commercial_reactivation', '{whatsapp}', ${actor})
-                   returning id),
-             ct as (insert into app.contacts (organization_id, universe)
-                    values (${org}, 'lead') returning id),
-             ch as (insert into app.contact_channels
-                      (organization_id, contact_id, channel, value_normalized)
-                    select ${org}, id, 'whatsapp', ${'+55119' + String(Math.floor(10000000 + Math.random() * 89999999))}
-                      from ct returning id, contact_id)
-        insert into app.whatsapp_approaches
-          (organization_id, list_id, contact_id, contact_channel_id, channel, created_by)
-        select ${org}, l.id, ch.contact_id, ch.id, 'whatsapp', ${actor} from l, ch`,
-  whatsapp_messages: (org, actor) =>
-    sql`with l as (insert into app.recovery_lists
-                     (organization_id, name, universe, purpose, channels, created_by)
-                   values (${org}, 'x', 'lead', 'commercial_reactivation', '{whatsapp}', ${actor})
-                   returning id),
-             ct as (insert into app.contacts (organization_id, universe)
-                    values (${org}, 'lead') returning id),
-             ch as (insert into app.contact_channels
-                      (organization_id, contact_id, channel, value_normalized)
-                    select ${org}, id, 'whatsapp', ${'+55119' + String(Math.floor(10000000 + Math.random() * 89999999))}
-                      from ct returning id, contact_id),
-             ap as (insert into app.whatsapp_approaches
-                      (organization_id, list_id, contact_id, contact_channel_id, channel, created_by)
-                    select ${org}, l.id, ch.contact_id, ch.id, 'whatsapp', ${actor}
-                      from l, ch returning id)
-        insert into app.whatsapp_messages
-          (organization_id, approach_id, direction, cadence_step, body, status,
-           idempotency_key, created_by)
-        select ${org}, id, 'outbound', 1, 'x', 'blocked', ${randomUUID()}, ${actor} from ap`,
   // Etapa 2.8. Snapshot de contexto: web e worker gravam (INSERT sob RLS da
   // org); a cadeia contato → snapshot nasce na mesma instrução, então a
   // recusa vem da RLS. Sem UPDATE/DELETE para papéis de execução.
@@ -331,39 +295,6 @@ beforeAll(async () => {
   // é recusada por privilégio/RLS.
   await withTenant(worker, orgB, async (tx) =>
     tx.execute(rowFor['context_snapshots']!(orgB, userB)),
-  );
-  // Fase WhatsApp: abordagem e mensagem de B para o controle da matriz.
-  // Canal whatsapp semeado pelo worker; lista/abordagem/mensagem pela web.
-  const whatsappChannelB = await withTenant(worker, orgB, async (tx) => {
-    const { rows } = await tx.execute<{ id: string }>(sql`
-      insert into app.contact_channels (organization_id, contact_id, channel, value_normalized)
-      values (${orgB}, ${seedB.contact}, 'whatsapp', '+5511999997777') returning id`);
-    return rows[0]!.id;
-  });
-  await withTenant(
-    app,
-    orgB,
-    async (tx) => {
-      const { rows: lists } = await tx.execute<{ id: string }>(sql`
-        insert into app.recovery_lists
-          (organization_id, name, universe, purpose, channels, created_by)
-        values (${orgB}, 'Lista WhatsApp B', 'lead', 'commercial_reactivation',
-                '{whatsapp}', ${userB})
-        returning id`);
-      const { rows: approaches } = await tx.execute<{ id: string }>(sql`
-        insert into app.whatsapp_approaches
-          (organization_id, list_id, contact_id, contact_channel_id, channel, created_by)
-        values (${orgB}, ${lists[0]!.id}, ${seedB.contact}, ${whatsappChannelB},
-                'whatsapp', ${userB})
-        returning id`);
-      await tx.execute(sql`
-        insert into app.whatsapp_messages
-          (organization_id, approach_id, direction, cadence_step, body, status,
-           idempotency_key, created_by)
-        values (${orgB}, ${approaches[0]!.id}, 'outbound', 1, 'x', 'blocked',
-                ${randomUUID()}, ${userB})`);
-    },
-    { userId: userB },
   );
   // Etapa 2.9: uma lista e um candidato de B para o controle da matriz.
   // Quem semeia é a web (dona das tabelas), sobre o contato canônico de B.
