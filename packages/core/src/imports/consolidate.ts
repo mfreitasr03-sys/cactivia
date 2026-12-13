@@ -361,7 +361,11 @@ async function resolveContact(
     const rows = rowsOf<{ contact_id: string }>(
       await tx.execute(sql`
         select contact_id from app.contact_channels
-        where channel = 'email' and value_normalized = any(${keys.emails}::text[])`),
+        where channel = 'email'
+          and value_normalized in (${sql.join(
+            keys.emails.map((e) => sql`${e}`),
+            sql`, `,
+          )})`),
     );
     for (const r of rows) ids.add(r.contact_id);
   }
@@ -370,7 +374,10 @@ async function resolveContact(
       await tx.execute(sql`
         select contact_id from app.contact_channels
         where channel in ('whatsapp', 'phone')
-          and value_normalized = any(${keys.phones}::text[])`),
+          and value_normalized in (${sql.join(
+            keys.phones.map((ph) => sql`${ph}`),
+            sql`, `,
+          )})`),
     );
     for (const r of rows) ids.add(r.contact_id);
   }
