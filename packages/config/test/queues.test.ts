@@ -30,6 +30,15 @@ describe('filas (packages/config)', () => {
     expect(QUEUES.erasureAsync.options.retryBackoff).toBe(true);
   });
 
+  it('importação tem dead-letter própria, criada antes dela no migrate', () => {
+    expect(QUEUES.import.options.deadLetter).toBe(QUEUES.importDeadLetter.name);
+    expect(QUEUES.importDeadLetter.options.retryLimit).toBe(0);
+    const names = Object.values(QUEUES).map((q) => q.name);
+    expect(names.indexOf(QUEUES.importDeadLetter.name)).toBeLessThan(
+      names.indexOf(QUEUES.import.name),
+    );
+  });
+
   it('nomes de fila são únicos', () => {
     const names = Object.values(QUEUES).map((q) => q.name);
     expect(new Set(names).size).toBe(names.length);
