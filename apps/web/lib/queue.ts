@@ -29,7 +29,18 @@ function startBoss(): Promise<PgBoss> {
 }
 
 export function getImportPublisher(): ImportPublisher {
-  globalForQueue.retornaBoss ??= startBoss();
+  if (!globalForQueue.retornaBoss) {
+    const pending = startBoss();
+    globalForQueue.retornaBoss = pending;
+    // Falha transitória de start não envenena o singleton: sem limpar o
+    // cache, toda chamada futura reusaria a mesma promessa rejeitada e o
+    // produtor nunca se recuperaria sem reiniciar o processo. A limpeza só
+    // vale se o cache ainda for ESTA promessa (stopImportPublisher ou um
+    // novo start podem ter trocado o valor nesse meio-tempo).
+    pending.catch(() => {
+      if (globalForQueue.retornaBoss === pending) globalForQueue.retornaBoss = undefined;
+    });
+  }
   const bossPromise = globalForQueue.retornaBoss;
   return {
     async send(queueName, data, options) {

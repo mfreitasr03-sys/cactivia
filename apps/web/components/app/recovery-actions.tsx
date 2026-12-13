@@ -152,7 +152,7 @@ export function CreateRecoveryListForm({ orgId }: { orgId: string }) {
           onChange={(e) => setName(e.target.value)}
           placeholder="Ex.: Leads parados de novembro"
           maxLength={120}
-          className="min-h-11 rounded-[var(--radius-campo)] border border-linha bg-papel px-3 font-normal"
+          className="min-h-11 rounded-[var(--radius-campo)] border border-linha bg-papel px-3 text-base font-normal"
         />
       </label>
       <fieldset className="grid gap-2">

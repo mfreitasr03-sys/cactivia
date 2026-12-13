@@ -11,6 +11,7 @@ const tail = (over: Partial<PermissionTail>): PermissionTail => ({
 });
 const base = {
   channelFound: true,
+  channelValid: true,
   keyringOk: true,
   unverifiableBlockPossible: false,
   coveringSuppressionId: null,
@@ -80,6 +81,26 @@ describe('decideEligibility (PR 2.7b)', () => {
         ...base,
         tails: [tail({ expiresAt: new Date(AT.getTime() + 1).toISOString() })],
       }).result,
+    ).toBe('eligible');
+  });
+
+  it('canal inválido → ineligible/channel_invalid mesmo com permissão vigente (M13)', () => {
+    expect(decideEligibility({ ...base, channelValid: false })).toEqual({
+      result: 'ineligible',
+      reason: 'channel_invalid',
+    });
+  });
+
+  it('captured_at futuro → ineligible/permission_not_yet_valid (M13)', () => {
+    expect(
+      decideEligibility({ ...base, tails: [tail({ capturedAt: '2026-07-01T00:00:00Z' })] }),
+    ).toEqual({
+      result: 'ineligible',
+      reason: 'permission_not_yet_valid',
+      permissionRef: 'perm-1',
+    });
+    expect(
+      decideEligibility({ ...base, tails: [tail({ capturedAt: AT.toISOString() })] }).result,
     ).toBe('eligible');
   });
 

@@ -111,9 +111,15 @@ importers:
       '@retorna/db':
         specifier: workspace:*
         version: link:../../packages/db
+      csv-parse:
+        specifier: ^7.0.3
+        version: 7.0.3
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
+      libphonenumber-js:
+        specifier: ^1.13.18
+        version: 1.13.18
       pg:
         specifier: ^8.23.1
         version: 8.23.1

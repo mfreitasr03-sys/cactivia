@@ -343,7 +343,7 @@ describe('evaluateContactEligibility (PR 2.7b)', () => {
     });
     expect(own.result).toBe('eligible');
     expect(JSON.stringify(own)).not.toContain('segredo@x.com');
-    expect(own.rulesVersion).toBe('eligibility-v1');
+    expect(own.rulesVersion).toBe('eligibility-v2');
   });
 
   it('falha de banco vira unknown/evaluation_failed (sistema)', async () => {

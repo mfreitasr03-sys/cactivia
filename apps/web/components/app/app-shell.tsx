@@ -252,12 +252,12 @@ export function AppShell({
                 key={item.key}
                 href={item.href}
                 aria-current={ativo ? 'page' : undefined}
-                className={`flex min-h-14 flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[0.68rem] font-semibold transition-colors ${
+                className={`flex min-h-14 flex-col items-center justify-center gap-0.5 px-0 py-1.5 text-[0.625rem] leading-tight font-semibold tracking-[-0.02em] transition-colors [&>svg]:h-5 [&>svg]:w-5 ${
                   ativo ? 'text-petroleo' : 'text-tinta-suave'
                 }`}
               >
                 {item.icon}
-                <span className="max-w-full truncate">{item.label}</span>
+                <span className="max-w-full whitespace-nowrap">{item.label}</span>
               </a>
             );
           })}

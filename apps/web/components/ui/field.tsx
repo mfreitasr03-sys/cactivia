@@ -1,7 +1,7 @@
 import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react';
 
 const control =
-  'h-10 w-full rounded-[var(--radius-campo)] border border-linha bg-superficie px-3 text-[0.95rem] text-tinta placeholder:text-tinta-suave/60 focus:border-petroleo';
+  'min-h-11 w-full rounded-[var(--radius-campo)] border border-linha bg-superficie px-3 text-base text-tinta placeholder:text-tinta-suave/60 focus:border-petroleo';
 
 export function Field({
   label,

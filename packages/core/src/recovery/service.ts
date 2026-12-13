@@ -457,6 +457,7 @@ export async function calculateRecoveryList(
               contactId: string;
               channel: string;
               valueNormalized: string;
+              isValid: boolean;
             }[],
           }
         : await tx.execute<{
@@ -464,9 +465,10 @@ export async function calculateRecoveryList(
             contactId: string;
             channel: string;
             valueNormalized: string;
+            isValid: boolean;
           }>(sql`
             select id as "contactChannelId", contact_id as "contactId", channel,
-                   value_normalized as "valueNormalized"
+                   value_normalized as "valueNormalized", is_valid as "isValid"
               from app.contact_channels
              where contact_id in (${sql.join(
                contactIds.map((id) => sql`${id}`),

@@ -28,22 +28,28 @@ const EVENT_TYPES = [
 ] as const;
 
 /** Formato de `mapping_profiles.column_map` (versão 1). */
+const MAX_MAP_KEYS = 200; // teto de colunas do arquivo (limits.maxColumns)
+const cappedRecord = <V extends z.ZodType>(value: V) =>
+  z
+    .record(z.string().max(200), value)
+    .refine((r) => Object.keys(r).length <= MAX_MAP_KEYS, 'mapeamento com chaves demais');
+
 export const columnMapSchema = z
   .object({
     version: z.literal(1),
     /** campo canônico → nome exato da coluna no arquivo (só colunas `standard`) */
-    fields: z.record(z.string(), z.string().min(1)),
+    fields: cappedRecord(z.string().min(1).max(200)),
     /**
      * A9: classificação explícita e confirmada de **todas** as colunas do arquivo.
      * standard: mapeada para campo canônico · restricted: informação comercial restrita
      * (D13) · sensitive: dado pessoal sensível (rejeita a importação) · ignored: descartada.
      */
-    columns: z.record(z.string(), z.enum(COLUMN_CLASSES)),
+    columns: cappedRecord(z.enum(COLUMN_CLASSES)),
     /**
      * B2: justificativa obrigatória para classificar como `ignored` uma coluna com alerta
      * de cabeçalho sensível. Auditável (vai no mapeamento declarado); nunca contém valores.
      */
-    alertJustifications: z.record(z.string(), z.string().trim().min(10).max(1000)).default({}),
+    alertJustifications: cappedRecord(z.string().trim().min(10).max(1000)).default({}),
     options: z
       .object({
         encoding: z.enum(['utf-8', 'windows-1252', 'utf-16le', 'utf-16be']).optional(),
@@ -59,15 +65,12 @@ export const columnMapSchema = z
         universeDefault: z.enum(['customer', 'lead']).optional(),
         valueMaps: z
           .object({
-            universe: z.record(z.string(), z.enum(['customer', 'lead'])),
-            dealStatus: z.record(z.string(), z.enum(['open', 'won', 'lost'])),
-            activityType: z.record(z.string(), z.enum(EVENT_TYPES)),
-            direction: z.record(z.string(), z.enum(['inbound', 'outbound'])),
-            purpose: z.record(z.string(), z.enum(['commercial_reactivation', 'service_followup'])),
-            legalBasis: z.record(
-              z.string(),
-              z.enum(['consent', 'legitimate_interest', 'contract']),
-            ),
+            universe: cappedRecord(z.enum(['customer', 'lead'])),
+            dealStatus: cappedRecord(z.enum(['open', 'won', 'lost'])),
+            activityType: cappedRecord(z.enum(EVENT_TYPES)),
+            direction: cappedRecord(z.enum(['inbound', 'outbound'])),
+            purpose: cappedRecord(z.enum(['commercial_reactivation', 'service_followup'])),
+            legalBasis: cappedRecord(z.enum(['consent', 'legitimate_interest', 'contract'])),
           })
           .partial()
           .default({}),

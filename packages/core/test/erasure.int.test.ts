@@ -1467,8 +1467,9 @@ describe('fronteira única D12 (migration 0019)', () => {
     // Barreira determinística, restrita à fixture: no primeiro UPDATE de um
     // negócio deste contato, o trigger toma um lock consultivo de SESSÃO
     // (sobrevive ao rollback, logo é observável depois do cancelamento) e
-    // dorme 3 s. O watchdog (1.900 ms) cancela a instrução durante o sono —
-    // nunca o statement_timeout (2.000 ms).
+    // dorme 3 s. O watchdog é armado 100 ms antes do statement_timeout
+    // (stmtMs − 100) e cancela a instrução durante o sono; a janela de
+    // disparo é asseverada abaixo com tetos derivados dessa construção.
     //
     // Por que 2.000 ms e não 120 ms: com 120 ms o watchdog dispararia aos
     // 20 ms, mas a função leva ~15–25 ms só no trabalho pré-laço
@@ -1503,6 +1504,10 @@ describe('fronteira única D12 (migration 0019)', () => {
     // chave é exclusiva deste teste e é liberada ao fim do processo.
     const cancels: Array<{ pid: number; canceled: boolean; atMs: number }> = [];
     const startedAt = performance.now();
+    // Medido na rejeição, ANTES da limpeza do finally: drop trigger/function
+    // são round-trips que nada têm a ver com o cancelamento e, contados no
+    // relógio, eram parte do flake deste teste.
+    const rejected = { atMs: Number.NaN };
     try {
       await expect(
         eraseContact(
@@ -1518,6 +1523,7 @@ describe('fronteira única D12 (migration 0019)', () => {
           },
         ),
       ).rejects.toBeInstanceOf(ErasureTimeoutError);
+      rejected.atMs = performance.now() - startedAt;
     } finally {
       // Trigger removido mesmo se o teste falhar, antes da 2ª exclusão.
       const dc = await migrator.connect();
@@ -1528,13 +1534,26 @@ describe('fronteira única D12 (migration 0019)', () => {
         dc.release();
       }
     }
-    const rejectedAtMs = performance.now() - startedAt;
-    // 1) O watchdog pediu o cancelamento do backend correto — e o Postgres
-    // confirmou o envio do sinal — bem antes do statement_timeout (2.000 ms).
+    // 1) O watchdog pediu o cancelamento do backend correto e o Postgres
+    // confirmou o envio do sinal (canceled=true só sai do pg_cancel_backend,
+    // que só o watchdog chama). Tetos derivados da construção, não folga
+    // arbitrária:
+    // - piso 1.800 ms: o timer é armado com stmtMs − 100, onde stmtMs é o
+    //   orçamento restante no cálculo — o disparo não pode anteceder
+    //   ~1.900 ms do início (timer não dispara adiantado);
+    // - teto 2.100 ms = prazo (2.000) + a mesma margem de 100 ms que separa
+    //   watchdog e statement_timeout: entre o cálculo do orçamento restante
+    //   e o armamento do timer há round-trips de setup da transação, e o
+    //   callback ainda espera o RTT do pg_cancel_backend — exigir < 2.000
+    //   dava < 100 ms para tudo isso e era o flake sob carga;
+    // - rejeição < 3.000 ms: o pg_sleep(3) do trigger só terminaria depois
+    //   de 3 s da entrada (que é posterior ao início), logo rejeitar antes
+    //   prova que a instrução foi cancelada, não que dormiu até o fim.
     expect(cancels).toHaveLength(1);
     expect(cancels[0]!.canceled).toBe(true);
-    expect(cancels[0]!.atMs).toBeLessThan(2000);
-    expect(rejectedAtMs).toBeLessThan(2000);
+    expect(cancels[0]!.atMs).toBeGreaterThan(1800);
+    expect(cancels[0]!.atMs).toBeLessThan(2100);
+    expect(rejected.atMs).toBeLessThan(3000);
     // 2) A instrução entrou no trigger: o lock consultivo de sessão está
     // retido exatamente pelo backend que o watchdog cancelou.
     const lockPid = await withOrg(ctx.organizationId, async (c) => {

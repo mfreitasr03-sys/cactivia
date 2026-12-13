@@ -21,8 +21,8 @@
 
 ## Desenvolvimento
 
-- [Roadmap](development/roadmap.md) — etapas, critérios de aceite e riscos.
-- [Ambientes](development/environments.md) — ambientes local, teste e produção; papéis de banco e versões.
+- [Roadmap](development/roadmap.md) — estado por etapa, critérios de aceite e riscos.
+- [Ambientes](development/environments.md) — local, teste (CI), staging de demonstração no ar e produção (não provisionada); papéis de banco e versões.
 - [Diretrizes de desenvolvimento](development/development-guidelines.md) — regras de código, testes, banco e PRs.
 - [Etapa 2 — Núcleo Operacional](development/etapa-2.md) — especificação da Etapa 2.
 - [Etapa 2.7a — Infraestrutura HMAC e serviço de supressão](development/etapa-2-7a.md) — HMAC e supressão de contatos.
@@ -35,7 +35,9 @@
 - [Frontend F1 — Casca + temas](development/frontend-f1-casca-temas.md) — casca da interface e temas.
 - [Frontend F2 — Contatos em modelo conversa](development/frontend-f2-leads.md) — tela de contatos/leads em modelo conversa.
 - [Frontend F3 — Importações em modelo conversa](development/frontend-f3-importacoes.md) — tela de importações em modelo conversa.
+- [Correções pós-teste da demonstração](development/demo-pos-teste-correcoes.md) — pacote de apresentação/feedback a partir dos testes na demonstração.
+- [Resíduos pós-reteste da demo](development/demo-residuos-pos-reteste.md) — fato traduzido, diagnóstico sem repetição e Início por estado.
 
 ## Decisões abertas
 
-- [Decisões pendentes](open-decisions.md) — decisões pendentes de aprovação.
+- [Decisões pendentes](open-decisions.md) — decisões abertas de fato, resolvidas e as que vencem em etapas futuras.

@@ -12,7 +12,9 @@
   "dependencies": {
     "@retorna/core": "workspace:*",
     "@retorna/db": "workspace:*",
+    "csv-parse": "^7.0.3",
     "drizzle-orm": "^0.45.4",
+    "libphonenumber-js": "^1.13.18",
     "pg": "^8.23.1",
     "pg-boss": "^12.41.0",
     "zod": "^4.6.7"

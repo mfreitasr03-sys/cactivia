@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { MembershipError } from '@retorna/db';
 import { TenancyError } from '@retorna/core/tenancy';
 import { AuthError } from '../lib/auth/errors';
-import { assertSameOrigin, HttpError, safeNextPath, toErrorResponse } from '../lib/http';
+import { assertSameOrigin, HttpError, readJson, safeNextPath, toErrorResponse } from '../lib/http';
 import { hardenCookieOptions } from '../lib/supabase/cookies';
 import { useTestEnv } from './setup-env';
 
@@ -33,6 +33,10 @@ describe('redirecionamento seguro', () => {
     ['//evil.test', '/'],
     ['/\\evil.test', '/'],
     ['painel', '/'],
+    ['/\t/evil.test', '/'],
+    ['/\n/evil.test', '/'],
+    ['/\r/evil.test', '/'],
+    ['/painel com espaco', '/'],
   ])('%s → %s', (input, out) => expect(safeNextPath(input)).toBe(out));
 });
 
@@ -74,5 +78,29 @@ describe('cookies de sessão', () => {
       maxAge: 10,
     });
     expect(hardenCookieOptions(weak, 'https://app.retorna.com').secure).toBe(true);
+  });
+});
+
+describe('readJson (teto e Content-Type, auditoria M5)', () => {
+  const jsonReq = (body: string, type = 'application/json') =>
+    new NextRequest('http://127.0.0.1:3000/api/x', {
+      method: 'POST',
+      headers: { 'content-type': type },
+      body,
+    });
+  it('aceita JSON dentro do teto, com charset', async () => {
+    await expect(readJson(jsonReq('{"a":1}', 'application/json; charset=utf-8'))).resolves.toEqual({
+      a: 1,
+    });
+  });
+  it('recusa Content-Type não JSON com 415', async () => {
+    await expect(readJson(jsonReq('{"a":1}', 'text/plain'))).rejects.toMatchObject({ status: 415 });
+  });
+  it('recusa corpo acima do teto com 413 mesmo sem Content-Length confiável', async () => {
+    const big = JSON.stringify({ a: 'x'.repeat(5000) });
+    await expect(readJson(jsonReq(big), 1024)).rejects.toMatchObject({
+      status: 413,
+      code: 'payload_too_large',
+    });
   });
 });

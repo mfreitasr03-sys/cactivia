@@ -88,6 +88,17 @@
       background-color 0.2s ease,
       color 0.2s ease;
   }
+  /*
+   * Anti-zoom do iOS: campo de texto abaixo de 16px faz o Safari ampliar
+   * a página ao focar. Rede de segurança para inputs crus sem classe de
+   * fonte; utilitários text-* continuam vencendo (camada utilities), por
+   * isso os componentes compartilhados também declaram text-base.
+   */
+  input:not([type='checkbox']):not([type='radio']):not([type='hidden']),
+  select,
+  textarea {
+    font-size: 1rem;
+  }
   :focus-visible {
     outline: 2px solid var(--color-petroleo);
     outline-offset: 2px;

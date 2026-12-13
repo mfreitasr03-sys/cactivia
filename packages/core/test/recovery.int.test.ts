@@ -488,6 +488,7 @@ describe('lista de reativação (2.9)', () => {
       contactId: string;
       channel: string;
       valueNormalized: string;
+      isValid: boolean;
     }[] = [];
     for (const [i, c] of cases.entries()) {
       const contactId = await seedContact(ctx.organizationId, {
@@ -506,6 +507,7 @@ describe('lista de reativação (2.9)', () => {
         contactId,
         channel: c.channel,
         valueNormalized: c.value,
+        isValid: true,
       });
     }
     await createSuppressionBlockSystem(workerDb, ctx.organizationId, ring, {

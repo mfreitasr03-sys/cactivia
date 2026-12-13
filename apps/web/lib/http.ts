@@ -100,13 +100,62 @@ export function assertSameOrigin(request: NextRequest, appBaseUrl: string) {
   }
 }
 
-export async function readJson(request: NextRequest): Promise<Record<string, unknown>> {
+export const JSON_BODY_MAX_BYTES = 64 * 1024;
+/** Declaração de importação carrega o columnMap (até 200 colunas). */
+export const JSON_BODY_LARGE_MAX_BYTES = 512 * 1024;
+
+/**
+ * Corpo JSON com teto de tamanho e Content-Type exigido (auditoria M5):
+ * sem teto, rota não autenticada aceitava corpo arbitrário. O teto vale
+ * no stream (Content-Length mentiroso não passa) e estouro é 413.
+ */
+export async function readJson(
+  request: NextRequest,
+  maxBytes: number = JSON_BODY_MAX_BYTES,
+): Promise<Record<string, unknown>> {
+  const contentType = request.headers.get('content-type') ?? '';
+  if (!/^application\/json(\s*;.*)?$/i.test(contentType.trim())) {
+    throw new HttpError(415, 'unsupported_media_type');
+  }
+  const declared = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new HttpError(413, 'payload_too_large');
+  }
+  let text: string;
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new HttpError(413, 'payload_too_large');
+      }
+      chunks.push(value);
+    }
+    const buf = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      buf.set(c, offset);
+      offset += c.byteLength;
+    }
+    text = new TextDecoder().decode(buf);
+  } else {
+    text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new HttpError(413, 'payload_too_large');
+    }
+  }
   try {
-    const body: unknown = await request.json();
+    const body: unknown = JSON.parse(text);
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       return body as Record<string, unknown>;
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
     // corpo inválido
   }
   throw new HttpError(400, 'invalid_json');
@@ -141,6 +190,12 @@ export async function handle(
 
 /** Redirecionamento só para caminhos internos (evita open redirect). */
 export function safeNextPath(next: string | null | undefined): string {
-  if (!next || !next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return '/';
+  if (!next) return '/';
+  // Controles (tab/newline/CR) são removidos pelo parser de URL do
+  // navegador: '/%09/evil.com' viraria '//evil.com' (auditoria M1).
+  // Espaço e controles em qualquer posição invalidam o caminho.
+  // eslint-disable-next-line no-control-regex -- controles são o alvo da checagem
+  if (/[\u0000-\u0020\u007f]/.test(next)) return '/';
+  if (!next.startsWith('/') || next.startsWith('//') || next.includes('\\')) return '/';
   return next;
 }
