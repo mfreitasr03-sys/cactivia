@@ -29,7 +29,8 @@
     "bench:erasure-async": "tsx scripts/bench-erasure-async.ts",
     "bench:context": "tsx scripts/bench-context.ts",
     "bench:recovery": "tsx scripts/bench-recovery.ts",
-    "bench:recovery-full": "tsx scripts/bench-recovery-full.ts"
+    "bench:recovery-full": "tsx scripts/bench-recovery-full.ts",
+    "bench:consolidation-queries": "tsx scripts/bench-consolidation-queries.ts"
   },
   "dependencies": {
     "@retorna/config": "workspace:*",
