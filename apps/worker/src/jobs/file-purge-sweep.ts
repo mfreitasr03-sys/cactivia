@@ -7,6 +7,7 @@ import {
   type FilePurgeSweepLimits,
   type ImportPublisher,
 } from '@retorna/core/imports';
+import { purgeStaleWhatsAppInboundEvents } from '@retorna/core/messaging';
 import type { Database } from '@retorna/db';
 
 /**
@@ -111,6 +112,25 @@ export function filePurgeSweepHandler(db: Database, opts: FilePurgeSweepHandlerO
               }),
             );
           }
+        }
+        // Expurgo de PII staged do WhatsApp por idade (Pacote C):
+        // evento inbound > 1 dia sem processamento sai do banco.
+        // Best-effort por tique, como o reconciliador.
+        try {
+          const purgedStaleInbound = await purgeStaleWhatsAppInboundEvents(db);
+          if (purgedStaleInbound > 0) {
+            console.info(
+              JSON.stringify({ event: 'whatsapp_inbound_stale_purged', purgedStaleInbound }),
+            );
+          }
+        } catch (e) {
+          console.error(
+            JSON.stringify({
+              event: 'whatsapp_inbound_stale_purge_failed',
+              sweepJobId,
+              code: pgCode(e),
+            }),
+          );
         }
         // Idade da `pending` mais antiga APÓS o tique (observável do nível 4).
         // Best-effort: falha aqui não invalida o tique já executado.

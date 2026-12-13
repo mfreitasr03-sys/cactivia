@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { getMfaState, MfaError, unenrollMfa } from '../../../../../lib/auth/mfa';
-import { requireUser } from '../../../../../lib/auth/session';
+import { assertRecentAuthentication, requireUser } from '../../../../../lib/auth/session';
 import { handle, isUuid, json, readJson } from '../../../../../lib/http';
 import { checkRateLimit } from '../../../../../lib/rate-limit';
 
@@ -9,6 +9,8 @@ export async function POST(request: NextRequest) {
   return handle(request, async ({ supabase }) => {
     const user = await requireUser(supabase, { revalidate: true });
     if (user.aal !== 'aal2') return json({ error: 'mfa_required' }, 403);
+    // Remover fator exige autenticação recente (amr ≤ 10 min).
+    assertRecentAuthentication(user);
     const retry = checkRateLimit('mfa', request, user.email);
     if (retry !== null)
       return json({ error: 'rate_limited' }, 429, { 'Retry-After': String(retry) });

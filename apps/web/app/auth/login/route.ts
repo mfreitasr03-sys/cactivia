@@ -20,9 +20,15 @@ export async function POST(request: NextRequest) {
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error?.status === 429) return json({ error: 'rate_limited' }, 429, { 'Retry-After': '60' });
     if (error || !data.user) return json({ error: 'invalid_credentials' }, 401);
+    // Fail-closed: sem saber se há fator verificado, não entrega sessão
+    // aal1 utilizável — encerra e pede nova tentativa.
     const mfa = await getMfaState(supabase).catch(() => null);
-    const factor = mfa?.factors.find((f) => f.status === 'verified');
-    if (mfa?.stepUpRequired && factor) {
+    if (!mfa) {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+      return json({ error: 'mfa_unavailable' }, 503);
+    }
+    const factor = mfa.factors.find((f) => f.status === 'verified');
+    if (mfa.stepUpRequired && factor) {
       return json({ status: 'mfa_required', factorId: factor.id });
     }
     return json({ status: 'signed_in' });

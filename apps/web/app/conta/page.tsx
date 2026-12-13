@@ -6,7 +6,7 @@ export const metadata = { title: 'Conta' };
 export const dynamic = 'force-dynamic';
 
 export default async function ContaPage() {
-  const user = await requireSessionPage('/conta');
+  const user = await requireSessionPage('/conta', { allowMfaStepUp: true });
   return (
     <AppShell email={user.email} active="conta">
       <PageTitle title="Sua conta" />

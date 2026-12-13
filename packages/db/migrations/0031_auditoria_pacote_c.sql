@@ -52,8 +52,8 @@ CREATE POLICY whatsapp_messages_migrator_consolidate ON app.whatsapp_messages
 -- Cadência por lead: consolida abordagens duplicadas do mesmo
 -- contato+canal (listas diferentes) antes da unique nova. Mantém a de
 -- maior passo (desempate: mais antiga), move as mensagens, soma os
--- passos consumidos (teto 3) e opt-out de qualquer uma prevalece —
--- salvo handoff já feito, que não se desfaz.
+-- passos consumidos (teto 3) e o estado mais terminal de qualquer
+-- uma prevalece (precedência no UPDATE abaixo).
 WITH ranked AS (
   SELECT id,
          first_value(id) OVER w AS keeper_id,
@@ -72,7 +72,15 @@ UPDATE app.whatsapp_messages m
 WITH agg AS (
   SELECT organization_id, contact_id, contact_channel_id,
          LEAST(3, SUM(cadence_step))::int AS total_step,
-         bool_or(status = 'opted_out' OR qualification = 'opted_out') AS any_opted_out
+         bool_or(status = 'handed_off') AS any_handed_off,
+         bool_or(status = 'opted_out' OR qualification = 'opted_out') AS any_opted_out,
+         bool_or(status = 'handoff_ready') AS any_handoff_ready,
+         bool_or(status = 'not_interested' OR qualification = 'not_interested')
+           AS any_not_interested,
+         bool_or(status = 'replied') AS any_replied,
+         (array_agg(handed_off_by ORDER BY handed_off_at DESC NULLS LAST))[1]
+           AS handed_off_by,
+         max(handed_off_at) AS handed_off_at
     FROM app.whatsapp_approaches
    GROUP BY organization_id, contact_id, contact_channel_id
   HAVING count(*) > 1
@@ -85,18 +93,33 @@ ranked AS (
          ) AS rn
     FROM app.whatsapp_approaches a
 )
+-- Precedência de estados na fusão (auditoria Pacote C): estado terminal
+-- de qualquer duplicada vence o estado da mantida — nunca volta a
+-- 'ready' quem já teve handoff, opt-out, interesse ou recusa em outra
+-- lista. Ordem: handed_off > opted_out > handoff_ready >
+-- not_interested > replied > cadence_exhausted (passos somados) >
+-- estado da mantida. handed_off preserva by/at (check de handoff).
 UPDATE app.whatsapp_approaches a
    SET cadence_step = agg.total_step,
        status = CASE
-         WHEN agg.any_opted_out AND a.status <> 'handed_off' THEN 'opted_out'
-         WHEN agg.total_step >= 3 AND a.status IN ('ready', 'awaiting_reply', 'failed')
+         WHEN agg.any_handed_off THEN 'handed_off'
+         WHEN agg.any_opted_out THEN 'opted_out'
+         WHEN agg.any_handoff_ready THEN 'handoff_ready'
+         WHEN agg.any_not_interested THEN 'not_interested'
+         WHEN agg.any_replied THEN 'replied'
+         WHEN agg.total_step >= 3 AND a.status IN ('ready', 'awaiting_reply', 'failed', 'blocked')
            THEN 'cadence_exhausted'
          ELSE a.status
        END,
        qualification = CASE
-         WHEN agg.any_opted_out AND a.status <> 'handed_off' THEN 'opted_out'
+         WHEN agg.any_handed_off THEN 'interested'
+         WHEN agg.any_opted_out THEN 'opted_out'
+         WHEN agg.any_handoff_ready THEN 'interested'
+         WHEN agg.any_not_interested THEN 'not_interested'
          ELSE a.qualification
        END,
+       handed_off_by = CASE WHEN agg.any_handed_off THEN agg.handed_off_by ELSE NULL END,
+       handed_off_at = CASE WHEN agg.any_handed_off THEN agg.handed_off_at ELSE NULL END,
        updated_at = now()
   FROM agg, ranked r
  WHERE r.id = a.id AND r.rn = 1
@@ -122,4 +145,36 @@ DROP POLICY whatsapp_messages_migrator_consolidate ON app.whatsapp_messages;
 --> statement-breakpoint
 ALTER TABLE "app"."whatsapp_approaches" DROP CONSTRAINT "whatsapp_approaches_candidate";
 --> statement-breakpoint
-ALTER TABLE "app"."whatsapp_approaches" ADD CONSTRAINT "whatsapp_approaches_lead" UNIQUE("organization_id","contact_id","contact_channel_id");
+ALTER TABLE "app"."whatsapp_approaches" ADD CONSTRAINT "whatsapp_approaches_lead" UNIQUE("organization_id","contact_id","contact_channel_id");--> statement-breakpoint
+-- Expurgo de PII staged por idade (auditoria Pacote C): evento que o
+-- worker nunca processou (fila perdida, payload inválido) não guarda
+-- telefone/corpo para sempre. Policy estreita do migrador só enxerga
+-- evento com mais de 1 dia; a função controlada apaga só esses, e só o
+-- worker executa (tique do varredor). Retry da fila é de minutos —
+-- 1 dia é folga ampla sem virar retenção.
+CREATE POLICY whatsapp_inbound_events_migrator_purge ON app.whatsapp_inbound_events
+  TO retorna_migrator FOR DELETE
+  USING (created_at < now() - interval '1 day');
+--> statement-breakpoint
+CREATE OR REPLACE FUNCTION app.purge_stale_whatsapp_inbound_events()
+RETURNS int
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = app, pg_catalog
+AS $$
+DECLARE
+  v_deleted int := 0;
+  v_prev text := current_setting('app.organization_id', true);
+BEGIN
+  PERFORM set_config('app.organization_id', '00000000-0000-0000-0000-000000000000', true);
+  DELETE FROM app.whatsapp_inbound_events
+   WHERE created_at < now() - interval '1 day';
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  PERFORM set_config('app.organization_id', coalesce(v_prev, ''), true);
+  RETURN v_deleted;
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION app.purge_stale_whatsapp_inbound_events() FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION app.purge_stale_whatsapp_inbound_events() TO retorna_worker;

@@ -14,6 +14,8 @@ export interface SessionUser extends AuthenticatedUser {
    * Null quando o provedor não informa — operações sensíveis falham fechado.
    */
   authenticatedAt: Date | null;
+  /** Fator verificado existe e a sessão ainda não fez step-up (aal1). */
+  stepUpRequired: boolean;
 }
 
 export interface RequireUserOptions {
@@ -21,6 +23,12 @@ export interface RequireUserOptions {
   revalidate?: boolean;
   /** Exige e-mail confirmado (implica revalidate). */
   requireConfirmedEmail?: boolean;
+  /**
+   * Permite sessão aal1 com fator verificado (step-up pendente). Só a tela
+   * Conta e as rotas de MFA: todo o resto (página/API de organização,
+   * inclusive sessão nascida de magic link) exige aal2 de quem tem fator.
+   */
+  allowMfaStepUp?: boolean;
 }
 
 /**
@@ -53,13 +61,41 @@ export async function requireUser(
   if (opts.requireConfirmedEmail && !emailConfirmed) throw new AuthError('email_not_confirmed');
 
   const aal = claims.aal === 'aal2' ? 'aal2' : claims.aal === 'aal1' ? 'aal1' : null;
+  const stepUpRequired = aal === 'aal2' ? false : await stepUpPending(supabase);
+  if (stepUpRequired && !opts.allowMfaStepUp) throw new AuthError('mfa_required');
   return {
     id: claims.sub,
     email: email.toLowerCase(),
     aal,
     emailConfirmed,
     authenticatedAt: authenticatedAtFromClaims(claims),
+    stepUpRequired,
   };
+}
+
+/**
+ * Existe fator verificado e a sessão não é aal2? `nextLevel` do Supabase
+ * Auth responde. Erro/sem dados falha fechado (mfa_required): sem prova de
+ * que não há fator, sessão aal1 não acessa organização.
+ */
+async function stepUpPending(supabase: AuthClient): Promise<boolean> {
+  const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (error || !data) throw new AuthError('mfa_required');
+  return data.nextLevel === 'aal2';
+}
+
+export const RECENT_AUTH_MAX_MS = 10 * 60_000;
+
+/**
+ * Autenticação recente (claim `amr` ≤ 10 min, tolerância de relógio de
+ * 60 s) para ações sensíveis da conta: cadastrar fator novo, confirmar
+ * cadastro novo e remover fator. Sem carimbo, falha fechado.
+ */
+export function assertRecentAuthentication(user: SessionUser, nowMs: number = Date.now()): void {
+  const ageMs = user.authenticatedAt ? nowMs - user.authenticatedAt.getTime() : null;
+  if (ageMs === null || ageMs < -60_000 || ageMs > RECENT_AUTH_MAX_MS) {
+    throw new AuthError('reauth_required');
+  }
 }
 
 /**

@@ -6,7 +6,7 @@ import { handle, json } from '../../../../lib/http';
 /** Estado do MFA da própria conta: fatores TOTP e nível da sessão. */
 export async function GET(request: NextRequest) {
   return handle(request, async ({ supabase }) => {
-    await requireUser(supabase, { revalidate: true });
+    await requireUser(supabase, { revalidate: true, allowMfaStepUp: true });
     try {
       return json(await getMfaState(supabase));
     } catch (e) {

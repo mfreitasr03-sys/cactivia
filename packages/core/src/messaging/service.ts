@@ -800,3 +800,16 @@ export async function processWhatsAppInboundEvent(
   });
   return result;
 }
+
+/**
+ * Expurgo de PII staged por idade (auditoria Pacote C): apaga eventos
+ * inbound com mais de 1 dia que nunca foram processados, pela função
+ * controlada do banco (policy estreita do migrador; só o worker
+ * executa). Chamado no tique do varredor, best-effort.
+ */
+export async function purgeStaleWhatsAppInboundEvents(db: Database): Promise<number> {
+  const { rows } = await db.execute<{ purged: number }>(
+    sql`select app.purge_stale_whatsapp_inbound_events() as purged`,
+  );
+  return rows[0]?.purged ?? 0;
+}

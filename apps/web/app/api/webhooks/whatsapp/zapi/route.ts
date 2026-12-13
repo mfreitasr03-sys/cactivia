@@ -33,7 +33,9 @@ export async function POST(request: NextRequest) {
   try {
     body = await readJson(request);
   } catch {
-    return NextResponse.json({ error: 'invalid_json' }, { status: 400 });
+    // Payload inválido é ignorado com 200: erro faria o provedor repetir
+    // um evento que nunca vai ser aceito (retry infinito sem ganho).
+    return NextResponse.json({ outcome: 'ignored' });
   }
   if (body.fromMe === true || body.isGroup === true) {
     return NextResponse.json({ outcome: 'ignored' });
@@ -44,7 +46,16 @@ export async function POST(request: NextRequest) {
       : '';
   const phone = typeof body.phone === 'string' ? body.phone : '';
   const providerMessageId = typeof body.messageId === 'string' ? body.messageId : '';
-  if (!phone || typeof text !== 'string' || !text.trim() || !providerMessageId) {
+  if (
+    !phone ||
+    phone.length < 8 ||
+    phone.length > 32 ||
+    typeof text !== 'string' ||
+    !text.trim() ||
+    text.trim().length > 4096 ||
+    !providerMessageId ||
+    providerMessageId.length > 200
+  ) {
     return NextResponse.json({ outcome: 'ignored' });
   }
   try {

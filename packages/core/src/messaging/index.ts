@@ -26,6 +26,7 @@ export {
   getWhatsAppConversation,
   handOffWhatsAppApproach,
   processWhatsAppInboundEvent,
+  purgeStaleWhatsAppInboundEvents,
   recordInboundWhatsAppMessage,
   stageWhatsAppInboundEvent,
   sendNextWhatsAppMessage,

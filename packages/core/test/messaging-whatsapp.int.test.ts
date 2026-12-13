@@ -13,6 +13,7 @@ import {
   getWhatsAppConversation,
   handOffWhatsAppApproach,
   processWhatsAppInboundEvent,
+  purgeStaleWhatsAppInboundEvents,
   recordInboundWhatsAppMessage,
   stageWhatsAppInboundEvent,
   sendNextWhatsAppMessage,
@@ -637,5 +638,50 @@ describe('abordagem WhatsApp', () => {
       providerConfigured: true,
     });
     expect(conversation.approach?.status).toBe('handoff_ready');
+  });
+
+  it('expurgo staged por idade: evento > 1 dia sai, recente fica (Pacote C)', async () => {
+    const { ctx } = await makeOrg();
+    const recent = await stageWhatsAppInboundEvent(webDb, ctx.organizationId, {
+      phone: '5511999991009',
+      body: 'recente',
+      provider: 'fake',
+      providerMessageId: 'evt-recent',
+    });
+    const client = await migrator.connect();
+    let oldId: string;
+    try {
+      await client.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const { rows } = await client.query(
+        `insert into app.whatsapp_inbound_events
+           (organization_id, provider, provider_message_id, phone, body, created_at)
+         values ($1, 'fake', 'evt-old', '5511999991009', 'antigo', now() - interval '2 days')
+         returning id`,
+        [ctx.organizationId],
+      );
+      oldId = rows[0].id;
+    } finally {
+      await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      client.release();
+    }
+    const purged = await purgeStaleWhatsAppInboundEvents(workerDb);
+    expect(purged).toBeGreaterThanOrEqual(1);
+    const check = await migrator.connect();
+    try {
+      await check.query(`select set_config('app.organization_id', $1, false)`, [
+        ctx.organizationId,
+      ]);
+      const { rows } = await check.query(
+        'select id from app.whatsapp_inbound_events where organization_id = $1',
+        [ctx.organizationId],
+      );
+      expect(rows.map((r: { id: string }) => r.id)).toEqual([recent.inboundEventId]);
+      expect(rows.map((r: { id: string }) => r.id)).not.toContain(oldId);
+    } finally {
+      await check.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
+      check.release();
+    }
   });
 });

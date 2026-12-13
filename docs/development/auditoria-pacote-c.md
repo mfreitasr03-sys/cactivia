@@ -13,7 +13,18 @@ dado real. Nenhum gate fecha com esta fatia.
   limit próprio por IP+e-mail. Nenhum segredo TOTP é guardado por nós —
   o segredo do cadastro aparece uma vez, só ao próprio usuário.
 - **Login com senha**: com fator verificado, a sessão nasce `aal1` e a
-  tela pede o código antes de entrar (step-up para `aal2`).
+  tela pede o código antes de entrar (step-up para `aal2`). Sem
+  conseguir confirmar o estado do MFA, o login **falha fechado** (503,
+  sessão encerrada) — nunca entrega `aal1` utilizável no escuro.
+- **aal1 com fator não acessa organização**: quem tem fator verificado
+  e sessão `aal1` (senha sem código, magic link, sessão antiga) é
+  recusado em página e API de organização (`requireUser`); só a tela
+  **Conta** e as rotas de MFA abrem, para verificar a sessão. Magic
+  link com step-up pendente cai na Conta. Erro ao consultar o nível
+  também falha fechado.
+- **Autenticação recente** (`amr` ≤ 10 min) para cadastrar fator novo,
+  confirmar cadastro novo e remover fator; step-up de fator já
+  verificado não exige (é a própria prova).
 - **Guard liberável**: a trava de boot que recusava
   `AUTH_REQUIRE_MFA_FOR_ADMINS=true` fora de local/test foi removida —
   o enrollment que faltava agora existe. Com a política ligada,
@@ -39,6 +50,14 @@ dado real. Nenhum gate fecha com esta fatia.
   descartado pelo handler novo (formato inválido, sem retry).
 - Grants mínimos: web `SELECT, INSERT`; worker `SELECT, DELETE`;
   monitor sem acesso. Matriz de isolamento cobre a tabela nova.
+- **Expurgo por idade**: evento staged com mais de **1 dia** sem
+  processamento é apagado no tique do varredor (função controlada
+  `purge_stale_whatsapp_inbound_events`, policy estreita do migrador
+  só para eventos antigos; retry da fila é de minutos).
+- **Webhook inválido é ignorado com 200** (JSON inválido, campos
+  ausentes/fora dos limites): erro faria o provedor repetir um evento
+  que nunca seria aceito. Segredo errado segue 401 e sem
+  configuração segue 404.
 
 ## Segredo do webhook
 
@@ -56,9 +75,13 @@ dado real. Nenhum gate fecha com esta fatia.
   mostra a mesma conversa e a cadência de 3 **não reinicia**.
 - A migration consolida duplicadas existentes (listas diferentes):
   mantém a de maior passo, move as mensagens, soma os passos
-  consumidos (teto 3) e opt-out de qualquer uma prevalece, salvo
-  handoff já feito. Policies temporárias do migrador só durante a
-  consolidação, removidas na mesma migration.
+  consumidos (teto 3) e aplica **precedência de estados**: o estado
+  mais terminal de qualquer duplicada vence (`handed_off` >
+  `opted_out` > `handoff_ready` > `not_interested` > `replied` >
+  `cadence_exhausted`), com qualificação coerente e `handed_off_by/at`
+  preservados — fusão nunca devolve lead a `ready`. Policies
+  temporárias do migrador só durante a consolidação, removidas na
+  mesma migration.
 
 ## Ordem de deploy
 

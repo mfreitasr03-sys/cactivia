@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { handle, json, safeNextPath } from '../../../lib/http';
 import { checkRateLimit } from '../../../lib/rate-limit';
+import { getMfaState } from '../../../lib/auth/mfa';
 
 /**
  * Só os fluxos que existem: confirmação de cadastro e magic link.
@@ -122,9 +123,12 @@ export async function POST(request: NextRequest) {
       }
     }
     const next = form?.get('next');
-    return NextResponse.redirect(
-      new URL(safeNextPath(typeof next === 'string' ? next : null), env.APP_BASE_URL),
-      303,
-    );
+    // Magic link nasce aal1: com fator verificado (ou sem conseguir
+    // confirmar), o destino é a Conta para verificar a sessão — página e
+    // API de organização recusam aal1 com fator (requireUser).
+    const mfa = await getMfaState(supabase).catch(() => null);
+    const destination =
+      !mfa || mfa.stepUpRequired ? '/conta' : safeNextPath(typeof next === 'string' ? next : null);
+    return NextResponse.redirect(new URL(destination, env.APP_BASE_URL), 303);
   });
 }

@@ -12,6 +12,8 @@ const MESSAGES: Record<string, string> = {
   invalid_code: 'Código incorreto ou expirado. Confira o aplicativo autenticador e tente de novo.',
   factor_not_found: 'Cadastro de verificação não encontrado. Comece de novo.',
   already_enrolled: 'A verificação em duas etapas já está ativa nesta conta.',
+  reauth_required:
+    'Por segurança, entre novamente e repita esta ação em até 10 minutos após o login.',
   mfa_unavailable: 'Verificação em duas etapas indisponível agora. Tente novamente em instantes.',
   forbidden: 'Seu papel não permite esta ação.',
   not_found: 'Organização não encontrada ou sem acesso.',

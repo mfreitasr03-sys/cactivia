@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AuthError } from '../lib/auth/errors';
 import { mfaRequired } from '../lib/auth/member';
-import { requireUser } from '../lib/auth/session';
+import { assertRecentAuthentication, requireUser } from '../lib/auth/session';
 import type { AuthClient } from '../lib/supabase/server';
 
 const ID = '7b1d3c4e-1111-4abc-8def-0123456789ab';
@@ -11,6 +11,8 @@ function fakeClient(opts: {
   claimsError?: boolean;
   user?: { id: string; email?: string; email_confirmed_at?: string | null } | null;
   userError?: boolean;
+  nextLevel?: 'aal1' | 'aal2';
+  aalError?: boolean;
 }) {
   const getClaims = vi.fn(async () => ({
     data: opts.claims ? { claims: opts.claims } : null,
@@ -20,7 +22,17 @@ function fakeClient(opts: {
     data: { user: opts.user ?? null },
     error: opts.userError ? new Error('session_not_found') : null,
   }));
-  return { client: { auth: { getClaims, getUser } } as unknown as AuthClient, getClaims, getUser };
+  const getAuthenticatorAssuranceLevel = vi.fn(async () => ({
+    data: opts.aalError ? null : { currentLevel: 'aal1', nextLevel: opts.nextLevel ?? 'aal1' },
+    error: opts.aalError ? new Error('mfa down') : null,
+  }));
+  return {
+    client: {
+      auth: { getClaims, getUser, mfa: { getAuthenticatorAssuranceLevel } },
+    } as unknown as AuthClient,
+    getClaims,
+    getUser,
+  };
 }
 
 const code = async (p: Promise<unknown>) =>
@@ -55,6 +67,7 @@ describe('requireUser', () => {
       aal: 'aal1',
       emailConfirmed: null,
       authenticatedAt: null,
+      stepUpRequired: false,
     });
     expect(f.getUser).not.toHaveBeenCalled();
   });
@@ -94,6 +107,7 @@ describe('requireUser', () => {
       aal: 'aal2',
       emailConfirmed: true,
       authenticatedAt: null,
+      stepUpRequired: false,
     });
   });
 });
@@ -114,6 +128,48 @@ describe('authenticatedAt (claim amr, Pacote B)', () => {
     expect((await requireUser(f.client)).authenticatedAt).toEqual(new Date((ts - 60) * 1000));
     const g = fakeClient({ claims: { sub: ID, email: 'a@x.test', amr: 'lixo' } });
     expect((await requireUser(g.client)).authenticatedAt).toBeNull();
+  });
+});
+
+describe('step-up obrigatório para quem tem fator (Pacote C)', () => {
+  const claims = { sub: ID, email: 'a@x.test', aal: 'aal1' };
+  it('aal1 com fator verificado não acessa (página/API de organização)', async () => {
+    const f = fakeClient({ claims, nextLevel: 'aal2' });
+    expect(await code(requireUser(f.client))).toBe('mfa_required');
+  });
+  it('exceção Conta/verify permite e marca stepUpRequired', async () => {
+    const f = fakeClient({ claims, nextLevel: 'aal2' });
+    const user = await requireUser(f.client, { allowMfaStepUp: true });
+    expect(user.stepUpRequired).toBe(true);
+  });
+  it('erro ao consultar o nível falha fechado', async () => {
+    const f = fakeClient({ claims, aalError: true });
+    expect(await code(requireUser(f.client))).toBe('mfa_required');
+  });
+  it('sessão aal2 não consulta o nível', async () => {
+    const f = fakeClient({ claims: { ...claims, aal: 'aal2' }, aalError: true });
+    expect((await requireUser(f.client)).stepUpRequired).toBe(false);
+  });
+});
+
+describe('autenticação recente (amr ≤ 10 min)', () => {
+  const base = {
+    id: ID,
+    email: 'a@x.test',
+    aal: 'aal2' as const,
+    emailConfirmed: true,
+    stepUpRequired: false,
+  };
+  it('recente passa; antiga, futura além da tolerância e ausente recusam', () => {
+    const now = Date.now();
+    expect(() =>
+      assertRecentAuthentication({ ...base, authenticatedAt: new Date(now - 9 * 60_000) }, now),
+    ).not.toThrow();
+    for (const at of [new Date(now - 11 * 60_000), new Date(now + 120_000), null]) {
+      expect(() => assertRecentAuthentication({ ...base, authenticatedAt: at }, now)).toThrow(
+        expect.objectContaining({ code: 'reauth_required' }),
+      );
+    }
   });
 });
 
