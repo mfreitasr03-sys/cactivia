@@ -16,7 +16,8 @@
     "./context": "./src/context/index.ts",
     "./ai": "./src/ai/index.ts",
     "./recovery": "./src/recovery/index.ts",
-    "./messaging": "./src/messaging/index.ts"
+    "./messaging": "./src/messaging/index.ts",
+    "./diagnosis": "./src/diagnosis/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

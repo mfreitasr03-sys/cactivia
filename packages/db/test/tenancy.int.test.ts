@@ -244,6 +244,14 @@ const rowFor: Record<string, (org: string, actor: string) => SQL> = {
     sql`insert into app.whatsapp_inbound_events
           (organization_id, provider, provider_message_id, phone, body)
         values (${org}, 'fake', ${randomUUID()}, '+5511999990000', 'oi')`,
+  // Diagnóstico + bot: plano nasce da lista da própria org sob RLS.
+  diagnosis_plans: (org, actor) =>
+    sql`with l as (insert into app.recovery_lists
+                     (organization_id, name, universe, purpose, channels, created_by)
+                   values (${org}, 'x', 'lead', 'commercial_reactivation', '{whatsapp}', ${actor})
+                   returning id)
+        insert into app.diagnosis_plans (organization_id, list_id, payload, created_by)
+        select ${org}, id, '{}'::jsonb, ${actor} from l`,
   // Etapa 2.8. Snapshot de contexto: web e worker gravam (INSERT sob RLS da
   // org); a cadeia contato → snapshot nasce na mesma instrução, então a
   // recusa vem da RLS. Sem UPDATE/DELETE para papéis de execução.
