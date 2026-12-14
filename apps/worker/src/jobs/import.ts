@@ -24,8 +24,6 @@ export type ImportJobData = z.infer<typeof importJobData>;
 export interface ImportHandlerOptions {
   /** Keyring de supressão (Etapa 2.7c-2): obrigatório — o gate falha fechado sem ele. */
   keyring: SuppressionKeyring;
-  /** Somente testes: segura a transação de consolidação (simula queda no meio). */
-  holdTransactionMs?: number;
 }
 
 export function importHandler(db: Database, opts: ImportHandlerOptions) {
@@ -47,7 +45,6 @@ export function importHandler(db: Database, opts: ImportHandlerOptions) {
       try {
         const outcome = await processImport(db, parsed.data, {
           isLastAttempt: job.retryCount >= retryLimit,
-          holdTransactionMs: opts.holdTransactionMs,
           keyring: opts.keyring,
         });
         if (outcome.status === 'failed' || outcome.status === 'job_not_found') {

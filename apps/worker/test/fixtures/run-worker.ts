@@ -20,7 +20,6 @@ const w = createWorker({
   // com cron curto e pausa entre jobs do sweep (testes L10/L11/L16).
   testQueueName: process.env.TEST_SWEEP ? undefined : process.env.TEST_QUEUE,
   testHoldTransactionMs: Number(process.env.TEST_HOLD_MS ?? 0) || undefined,
-  importHoldTransactionMs: Number(process.env.TEST_IMPORT_HOLD_MS ?? 0) || undefined,
   sweepCronOverride: process.env.TEST_SWEEP_CRON || undefined,
   sweepHoldBetweenJobsMs: Number(process.env.TEST_SWEEP_HOLD_MS ?? 0) || undefined,
   bossOverrides: {
