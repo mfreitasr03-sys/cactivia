@@ -40,7 +40,7 @@
 | D-4 | Rubrica da arquitetura §5 versionada; golden de 40 casos; gate ≥ 90% + zero fatos sem evidência. |
 | D-5 | Exclusão na projeção: sem `raw`, staging, `summary`/`body`/`author`, `loss_reason_raw`; eventos só `sensitivity='normal'`; marca sensível limita estratégia, exige revisão humana e omite fato/sinal de motivo de perda. |
 | D-6 | Função pura + fingerprint com dedupe; construção sob demanda (2.9/lote); sem fila/schedule; `asOf` injetado. |
-| D-7 | Só porta + fake vazio; extrator malicioso não produz fato (teste). |
+| D-7 | Só porta + fake vazio; a verificação de que o extrator malicioso não produz fato foi removida no SLOP-03 por ser tautológica (o resultado da extração era descartado e não comprovava a validação de evidências). |
 | D-8 | FK CASCADE + dedupe; **pré-contagem do teto de exclusão não soma snapshots — follow-up registrado** (cascata não contada, dedupe limita a cadeia). Nenhum expurgo automático (PD-13 pendente). |
 | D-9 | Nenhum check novo no monitor; benchmark abaixo. |
 
