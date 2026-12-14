@@ -2,12 +2,12 @@
  * Etapa 2.8 / D9 / D-7 — porta `LlmProvider` e `FakeLlm`, e nada além disso.
  *
  * Nenhum adapter real, chave, prompt ou `ai_invocations` nesta etapa:
- * provedor real só na 2.10, após PD-08/PD-15. Na v1 o pipeline aceita um
- * extrator opcional com padrão no-op e **descarta** qualquer item extraído
- * (fato/inferência de texto livre nasce na 2.10, após a verificação de
- * evidência do passo 4 de docs/architecture/context-engine.md §3). A porta
- * existe para provar a fronteira: extrator que devolve item sem evidência
- * ou de evento sensível não produz fato.
+ * provedor real só na 2.10, após PD-08/PD-15. Na v1 o pipeline **não
+ * chama** extrator algum (SLOP-03): a porta e o `FakeLlm` ficam
+ * preservados como contrato e fixture de teste da decisão D-7, sem uso
+ * operacional. Fato/inferência de texto livre nasce na 2.10, após a
+ * verificação de evidência do passo 4 de
+ * docs/architecture/context-engine.md §3.
  */
 
 export interface ExtractionEventRef {
@@ -36,6 +36,3 @@ export class FakeLlm implements LlmProvider {
     return this.items.map((i) => ({ ...i, evidenceEventIds: [...i.evidenceEventIds] }));
   }
 }
-
-/** Extrator padrão da v1: não extrai nada. */
-export const NOOP_EXTRACTOR: LlmProvider = new FakeLlm();

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createDatabase } from '@retorna/db';
-import { FakeLlm } from '../src/ai';
 import {
   ContextError,
   buildContextSnapshotForMember,
@@ -239,28 +238,6 @@ describe('Context Engine v1 (2.8)', () => {
       await client.query(`select set_config('app.organization_id', '', false)`).catch(() => null);
       client.release();
     }
-  });
-
-  it('extrator malicioso não produz fato (porta D9 não vaza)', async () => {
-    const { ctx } = await makeOrg();
-    const contactId = await seedComplete(ctx.organizationId);
-    const malicious = new FakeLlm([
-      { kind: 'objection', statement: 'Sem evidência', evidenceEventIds: [], confidence: 0.99 },
-      {
-        kind: 'objection',
-        statement: 'Evidência inventada',
-        evidenceEventIds: [randomUUID()],
-        confidence: 0.99,
-      },
-    ]);
-    const withExtractor = await buildContextSnapshotForMember(webDb, ctx, {
-      contactId,
-      asOf: AS_OF,
-      extractor: malicious,
-    });
-    expect(withExtractor.package.inferences).toEqual([]);
-    expect(withExtractor.package.facts.every((f) => f.origin === 'structured')).toBe(true);
-    expect(JSON.stringify(withExtractor.package)).not.toContain('objection');
   });
 
   it('lote sob demanda: constrói, reutiliza e isola falha por contato', async () => {

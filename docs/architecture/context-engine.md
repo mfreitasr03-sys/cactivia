@@ -2,7 +2,7 @@
 
 > Status: **proposta aprovada**; v1 definida para a Etapa 2 ([`../development/etapa-2.md`](../development/etapa-2.md)) · Componente central do produto.
 
-> **v1 (Etapa 2, D9):** apenas os passos determinísticos do pipeline (§3: passos 1, 2, 5, 6, 7 e 8). O passo 3 (extração de texto livre) usa a porta `LlmProvider` com `FakeLlm` nos testes; provedor real só no PR 2.10, após PD-08 e PD-15. Sem LLM, notas livres não geram fatos nem inferências.
+> **v1 (Etapa 2, D9):** apenas os passos determinísticos do pipeline (§3: passos 1, 2, 5, 6, 7 e 8). O passo 3 (extração de texto livre) não é executado na v1 (SLOP-03): a porta `LlmProvider` e o `FakeLlm` ficam preservados como contrato/fixture de teste; provedor real só no PR 2.10, após PD-08 e PD-15. Sem LLM, notas livres não geram fatos nem inferências.
 
 ## 1. Propósito
 

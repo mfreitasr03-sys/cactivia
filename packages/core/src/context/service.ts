@@ -1,6 +1,5 @@
 import { sql } from 'drizzle-orm';
 import { withMember, withTenant, type Database, type Tx } from '@retorna/db';
-import { NOOP_EXTRACTOR, type LlmProvider } from '../ai';
 import type { MemberCtx } from '../imports';
 import { buildContextPackage, validatePackageEvidence } from './package';
 import {
@@ -40,8 +39,6 @@ export interface ContextSnapshot {
 
 export interface BuildContextOptions {
   asOf: Date;
-  /** Porta D9: padrão no-op; itens extraídos são descartados na v1 (D-7). */
-  extractor?: LlmProvider;
 }
 
 /** Lista de uuids como array do Postgres (binding de array via drizzle). */
@@ -61,8 +58,8 @@ function iso(value: string | null): string | null {
  * Projeção recortada no `asOf` (endurecimento 3), mesma semântica da função
  * pura: eventos por `occurred_at`, deals por `coalesce(opened_at,
  * created_at)`, observações por `coalesce(observed_at, recorded_at)` —
- * sempre `<= asOf`. O extrator e a validação de evidência só veem o que já
- * existia no `asOf`.
+ * sempre `<= asOf`. A validação de evidência só vê o que já existia
+ * no `asOf`.
  */
 async function readProjection(tx: Tx, contactId: string, asOf: Date): Promise<ContextProjection> {
   const asOfIso = asOf.toISOString();
@@ -231,12 +228,8 @@ export async function buildContextSnapshot(
   const projection = await readProjection(tx, input.contactId, input.asOf);
   const pkg = buildContextPackage(projection, input.asOf);
 
-  // D-7: a porta é exercitada, mas nenhum item extraído vira fato na v1 —
-  // nem com evidência. Extração verificada é a 2.10.
-  const extractor = input.extractor ?? NOOP_EXTRACTOR;
-  await extractor.extract({
-    events: projection.events.map((e) => ({ id: e.id, type: e.type, occurredAt: e.occurredAt })),
-  });
+  // D-7: nenhum item de texto livre vira fato na v1 e a porta LlmProvider
+  // não é exercitada operacionalmente; extração verificada é a 2.10.
 
   const evidenceErrors = validatePackageEvidence(pkg, projection);
   if (evidenceErrors.length > 0) {
@@ -344,7 +337,7 @@ export const CONTEXT_BATCH_MAX = 5000;
 export async function buildContextSnapshotsForOrg(
   tx: Tx,
   organizationId: string,
-  input: { asOf: Date; contactIds?: string[]; limit?: number; extractor?: LlmProvider },
+  input: { asOf: Date; contactIds?: string[]; limit?: number },
 ): Promise<ContextBatchSummary> {
   const limit = Math.min(CONTEXT_BATCH_MAX, Math.max(1, Math.floor(input.limit ?? 1000)));
   // Lista explícita deduplicada (contadores honestos) e sob o mesmo teto:
@@ -374,7 +367,6 @@ export async function buildContextSnapshotsForOrg(
         buildContextSnapshot(sp as Tx, organizationId, {
           contactId,
           asOf: input.asOf,
-          extractor: input.extractor,
         }),
       );
       if (result.reused) summary.reused++;
