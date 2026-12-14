@@ -19,6 +19,8 @@ import { expect, test, type Page } from '@playwright/test';
  * cobertas pelos testes de integração existentes.
  */
 
+test.describe.configure({ mode: 'serial' });
+
 const OWNER = process.env.E2E_UI_OWNER_EMAIL!;
 // Mesma senha sintética do cadastro em telas.spec.ts (conta só do CI local).
 const PASSWORD = 'senha-telas-segura-123';
@@ -52,7 +54,27 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(overflow).toBeLessThanOrEqual(1);
 }
 
-test('entrar, Início e navegação principal', async ({ page }, testInfo) => {
+/**
+ * Sessão compartilhada por projeto: entrar uma vez e reutilizar a página.
+ * Além de rápido, respeita o rate limit real de login (10/e-mail/15 min em
+ * apps/web/lib/rate-limit.ts) — um login por teste estouraria o limite no
+ * segundo projeto e a suíte falharia pelo motivo certo.
+ */
+let page: Page;
+let orgId: string;
+
+test.beforeAll(async ({ browser }) => {
+  page = await browser.newPage();
+  orgId = await login(page);
+});
+
+test.afterAll(async () => {
+  await page.context().close();
+});
+
+test('entrar, Início e navegação principal', async ({ browser }, testInfo) => {
+  // Login pela interface em contexto novo (sem a sessão compartilhada).
+  const page = await (await browser.newContext()).newPage();
   await login(page);
   await expect(
     page.getByRole('heading', { name: 'Sua próxima venda pode estar parada no seu CRM.' }),
@@ -69,9 +91,10 @@ test('entrar, Início e navegação principal', async ({ page }, testInfo) => {
     await expect(navLink(page, 'Membros')).toBeVisible();
   }
   await expect(navLink(page, 'Início')).toHaveAttribute('aria-current', 'page');
+  await page.context().close();
 });
 
-test('temas claro/escuro: seletor persiste, sem erro de hidratação', async ({ page }) => {
+test('temas claro/escuro: seletor persiste, sem erro de hidratação', async () => {
   const hydrationErrors: string[] = [];
   page.on('console', (msg) => {
     if (/hydrat/i.test(msg.text())) hydrationErrors.push(msg.text());
@@ -80,7 +103,7 @@ test('temas claro/escuro: seletor persiste, sem erro de hidratação', async ({ 
     if (/hydrat/i.test(err.message)) hydrationErrors.push(err.message);
   });
 
-  await login(page);
+  await page.goto(`/o/${orgId}`);
   const html = page.locator('html');
   const claro = themeGroup(page).getByRole('button', { name: 'Claro' });
   const escuro = themeGroup(page).getByRole('button', { name: 'Escuro' });
@@ -127,8 +150,8 @@ test('tema da primeira visita segue o sistema (claro e escuro)', async ({ browse
   }
 });
 
-test('contatos: lista, busca sem resultado, limpar e detalhe inexistente', async ({ page }) => {
-  const orgId = await login(page);
+test('contatos: lista, busca sem resultado, limpar e detalhe inexistente', async () => {
+  await page.goto(`/o/${orgId}`);
   await navLink(page, 'Contatos').click();
   await expect(page).toHaveURL(new RegExp(`/o/${orgId}/contatos$`));
   await expect(page.getByRole('heading', { name: 'Contatos' })).toBeVisible();
@@ -151,8 +174,8 @@ test('contatos: lista, busca sem resultado, limpar e detalhe inexistente', async
   await expect(page).toHaveURL(new RegExp(`/o/${orgId}/contatos$`));
 });
 
-test('reativação: lista priorizada em rascunho e busca', async ({ page }) => {
-  const orgId = await login(page);
+test('reativação: lista priorizada em rascunho e busca', async () => {
+  await page.goto(`/o/${orgId}`);
   await navLink(page, 'Reativação').click();
   await expect(page).toHaveURL(new RegExp(`/o/${orgId}/reativacao$`));
   await expect(page.getByRole('heading', { name: 'Reativação' })).toBeVisible();
@@ -171,8 +194,8 @@ test('reativação: lista priorizada em rascunho e busca', async ({ page }) => {
   await expect(page.getByText('Nenhum contato encontrado para essa busca.')).toBeVisible();
 });
 
-test('importação: wizard até a declaração, sem enviar nada', async ({ page }) => {
-  const orgId = await login(page);
+test('importação: wizard até a declaração, sem enviar nada', async () => {
+  await page.goto(`/o/${orgId}`);
   const importPosts: string[] = [];
   page.on('request', (req) => {
     if (req.method() === 'POST' && req.url().includes('/imports')) importPosts.push(req.url());
@@ -209,8 +232,8 @@ test('importação: wizard até a declaração, sem enviar nada', async ({ page 
   expect(importPosts).toEqual([]);
 });
 
-test('abordagem WhatsApp: candidato inexistente não abre conversa nem envio', async ({ page }) => {
-  const orgId = await login(page);
+test('abordagem WhatsApp: candidato inexistente não abre conversa nem envio', async () => {
+  await page.goto(`/o/${orgId}`);
   await navLink(page, 'Reativação').click();
   await page
     .getByRole('link', { name: /Leads parados \(teste\)/ })
@@ -228,12 +251,12 @@ test('abordagem WhatsApp: candidato inexistente não abre conversa nem envio', a
   await expect(page.getByRole('button', { name: /Registrar tentativa/ })).toHaveCount(0);
 });
 
-test('conta e MFA: tela de verificação em duas etapas sem ativar', async ({ page }) => {
-  await login(page);
+test('conta e MFA: tela de verificação em duas etapas sem ativar', async () => {
+  await page.goto(`/o/${orgId}`);
   await navLink(page, 'Conta').click();
   await expect(page).toHaveURL(/\/conta$/);
   await expect(page.getByRole('heading', { name: 'Sua conta' })).toBeVisible();
-  await expect(page.getByText(OWNER)).toBeVisible();
+  await expect(page.locator('main').getByText(OWNER)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Verificação em duas etapas' })).toBeVisible();
   // Só a tela: ativar MFA mudaria a conta sintética compartilhada dos
   // projetos seguintes (login passaria a exigir código).
