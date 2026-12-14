@@ -21,8 +21,9 @@
   acesso (D-9). FK composta com ON DELETE CASCADE: a exclusão do contato
   (D12) remove os snapshots junto, sem tocar nas funções de exclusão.
 - **Porta `LlmProvider` + `FakeLlm`** (`packages/core/src/ai`, D9/D-7): sem
-  adapter real, chave, prompt ou `ai_invocations`. Na v1 qualquer item
-  extraído é descartado; fato/inferência de texto livre nasce na 2.10.
+  adapter real, chave, prompt ou `ai_invocations`. Na v1 o pipeline não
+  chama extrator algum (SLOP-03); a porta fica como contrato/fixture e
+  fato/inferência de texto livre nasce na 2.10.
 - **Rubrica `context@1.0.0`** (D-4): pesos da arquitetura §5 em
   configuração versionada (`config.ts`), com breakdown por sinal no pacote.
 - **Conjunto de referência** (`__eval__/cases.ts`): 40 casos sintéticos por
