@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { sql } from 'drizzle-orm';
-import { withMember, type Database, type Tx } from '@retorna/db';
+import { pgErrorCode, withMember, type Database, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
 import type { MemberCtx } from '../imports';
 import { normalizeEmail, normalizePhone, normalizeText } from '../ingestion';
@@ -268,16 +268,6 @@ export function tuplesOf(
     });
   }
   return tuples;
-}
-
-function pgCode(e: unknown): string | undefined {
-  let code = (e as { code?: string }).code;
-  let cause = (e as { cause?: unknown }).cause;
-  while (!code && cause && typeof cause === 'object') {
-    code = (cause as { code?: string }).code;
-    cause = (cause as { cause?: unknown }).cause;
-  }
-  return code;
 }
 
 type CancelClient = {
@@ -781,7 +771,7 @@ export async function attemptSynchronousFilePurge(
           event: 'erasure.synchronous_purge_failed',
           organizationId: ctx.organizationId,
           importJobId: job.importJobId,
-          code: pgCode(e),
+          code: pgErrorCode(e),
         }),
       );
       continue;
@@ -818,7 +808,7 @@ export async function attemptSynchronousFilePurge(
           event: 'erasure.erasure_purged_event_failed',
           organizationId: ctx.organizationId,
           importJobId: job.importJobId,
-          code: pgCode(e),
+          code: pgErrorCode(e),
         }),
       );
     }
@@ -1046,7 +1036,7 @@ export async function eraseContact(
       if (remainingMs() <= 0) throw new ErasureTimeoutError();
       continue;
     } catch (e) {
-      const code = pgCode(e);
+      const code = pgErrorCode(e);
       if (code === '55P03') return { status: 'erasure_busy' };
       if (code === '57014') throw new ErasureTimeoutError('erasure: statement canceled (57014)');
       if (code === '42501') throw new ErasureError('forbidden');

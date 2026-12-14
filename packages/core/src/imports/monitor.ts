@@ -40,7 +40,7 @@
  * staging/produção.
  */
 import { sql, TransactionRollbackError } from 'drizzle-orm';
-import { type Database, type Tx } from '@retorna/db';
+import { pgErrorCode, type Database, type Tx } from '@retorna/db';
 import { findErasedContactsWithoutIntent } from './purge';
 import {
   getLastSweepSuccess,
@@ -141,17 +141,6 @@ function logJson(event: string, fields: Record<string, unknown>): void {
   console.info(JSON.stringify({ event, ...fields }));
 }
 
-/** Extrai o SQLSTATE do erro (mesmo padrão de `pgCode` em policy/erasure.ts). */
-function pgCode(e: unknown): string | undefined {
-  let code = (e as { code?: string }).code;
-  let cause = (e as { cause?: unknown }).cause;
-  while (!code && cause && typeof cause === 'object') {
-    code = (cause as { code?: string }).code;
-    cause = (cause as { cause?: unknown }).cause;
-  }
-  return code;
-}
-
 /**
  * Resumo do erro para stderr: mensagem + SQLSTATE + mensagem da causa
  * raiz do driver (é ela que diz por que a consulta falhou — ex. 42501).
@@ -163,7 +152,7 @@ function errorSummary(e: unknown): string {
   while (root instanceof Error && (root as { cause?: unknown }).cause instanceof Error) {
     root = (root as { cause: Error }).cause;
   }
-  const code = pgCode(e);
+  const code = pgErrorCode(e);
   const rootMessage = root instanceof Error && root !== e ? root.message : undefined;
   const suffix = [code ? `code=${code}` : undefined, rootMessage].filter(Boolean).join(' ');
   return suffix ? `${base} (${suffix})` : base;
@@ -440,7 +429,7 @@ async function purgeRetention(db: Database): Promise<void> {
       delete from ops.monitor_check_runs
        where checked_at < now() - make_interval(days => ${RETENTION_DAYS})`);
   } catch (e) {
-    logJson('monitor_check_retention_purge_failed', { code: pgCode(e) });
+    logJson('monitor_check_retention_purge_failed', { code: pgErrorCode(e) });
   }
 }
 
@@ -593,7 +582,10 @@ export async function runMonitorCheck(
              where run_id = ${outcome.runId}`);
         } catch (e) {
           // O veredito já está determinado: falha do UPDATE só gera log.
-          logJson('monitor_check_ping_record_failed', { runId: outcome.runId, code: pgCode(e) });
+          logJson('monitor_check_ping_record_failed', {
+            runId: outcome.runId,
+            code: pgErrorCode(e),
+          });
         }
       } else {
         logJson('monitor_check_ping_skipped', {

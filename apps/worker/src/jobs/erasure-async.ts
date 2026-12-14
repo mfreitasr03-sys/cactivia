@@ -8,7 +8,7 @@ import {
   type ErasureAsyncLimits,
   type RetentionConfig,
 } from '@retorna/core/policy';
-import type { Database } from '@retorna/db';
+import { pgErrorCode, type Database } from '@retorna/db';
 
 /**
  * Handler da fila `retorna-erasure-async` (Etapa 2.7c-5, D-3): payload
@@ -25,16 +25,6 @@ export interface ErasureAsyncHandlerOptions {
   limits?: ErasureAsyncLimits;
   /** Retenção parametrizada (2.7c-4): sem prazo configurado, nada executa. */
   retention?: RetentionConfig;
-}
-
-function pgCode(e: unknown): string | undefined {
-  let code = (e as { code?: string }).code;
-  let cause = (e as { cause?: unknown }).cause;
-  while (!code && cause && typeof cause === 'object') {
-    code = (cause as { code?: string }).code;
-    cause = (cause as { cause?: unknown }).cause;
-  }
-  return code;
 }
 
 export function erasureAsyncHandler(db: Database, opts: ErasureAsyncHandlerOptions) {
@@ -82,7 +72,7 @@ export function erasureAsyncHandler(db: Database, opts: ErasureAsyncHandlerOptio
               JSON.stringify({
                 event: 'retention_sweep_failed',
                 tickJobId: job.id,
-                code: pgCode(e),
+                code: pgErrorCode(e),
               }),
             );
           }
@@ -111,7 +101,7 @@ export function erasureAsyncHandler(db: Database, opts: ErasureAsyncHandlerOptio
             tickJobId: job.id,
             startedAt: new Date(startedAt).toISOString(),
             ms: Date.now() - startedAt,
-            code: pgCode(e),
+            code: pgErrorCode(e),
           }),
         );
         throw e;

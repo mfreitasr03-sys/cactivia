@@ -1,3 +1,5 @@
+import { pgErrorCode } from '@retorna/db';
+
 export type TenancyErrorCode =
   | 'invalid_input'
   | 'forbidden'
@@ -20,11 +22,6 @@ export class TenancyError extends Error {
   }
 }
 
-function pgCode(e: unknown): string | undefined {
-  const err = e as { code?: string; cause?: { code?: string } };
-  return err?.cause?.code ?? err?.code;
-}
-
 /**
  * Converte conflitos de concorrência do Postgres em erros de domínio:
  * deadlock (40P01) → `concurrent_modification` (operação pode ser repetida);
@@ -34,7 +31,7 @@ export async function mapDbConflicts<T>(p: Promise<T>): Promise<T> {
   try {
     return await p;
   } catch (e) {
-    const code = pgCode(e);
+    const code = pgErrorCode(e);
     if (code === '40P01') throw new TenancyError('concurrent_modification');
     if (code === '23505') throw new TenancyError('already_member');
     throw e;

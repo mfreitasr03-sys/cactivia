@@ -1,3 +1,5 @@
+import { pgErrorCode } from '@retorna/db';
+
 export type ImportErrorCode =
   | 'invalid_input'
   | 'forbidden'
@@ -19,17 +21,12 @@ export class ImportError extends Error {
   }
 }
 
-function pgCode(e: unknown): string | undefined {
-  const err = e as { code?: string; cause?: { code?: string } };
-  return err?.cause?.code ?? err?.code;
-}
-
 /** Deadlock do Postgres (40P01) vira conflito de concorrência repetível. */
 export async function mapImportDbConflicts<T>(p: Promise<T>): Promise<T> {
   try {
     return await p;
   } catch (e) {
-    if (pgCode(e) === '40P01') throw new ImportError('concurrent_modification');
+    if (pgErrorCode(e) === '40P01') throw new ImportError('concurrent_modification');
     throw e;
   }
 }

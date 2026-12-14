@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { QUEUES } from '@retorna/config';
-import { withTenant, type Database, type DbOrTx } from '@retorna/db';
+import { pgErrorCode, withTenant, type Database, type DbOrTx } from '@retorna/db';
 import { recordPendingPurgeAudits } from './purge';
 
 // Uso aprovado de withTenant: contexto de SISTEMA do worker/CLI — não há
@@ -79,17 +79,6 @@ export interface SweepPendingPurgesResult {
 
 function rowsOf<T>(result: unknown): T[] {
   return (result as { rows?: T[] }).rows ?? [];
-}
-
-/** Extrai o SQLSTATE do erro (mesmo padrão de `pgCode` em policy/erasure.ts). */
-function pgCode(e: unknown): string | undefined {
-  let code = (e as { code?: string }).code;
-  let cause = (e as { cause?: unknown }).cause;
-  while (!code && cause && typeof cause === 'object') {
-    code = (cause as { code?: string }).code;
-    cause = (cause as { cause?: unknown }).cause;
-  }
-  return code;
 }
 
 function logJson(event: string, fields: Record<string, unknown>): void {
@@ -197,7 +186,7 @@ async function recordPurgeAttempt(
     logJson('file_purge_attempt_record_failed', {
       organizationId,
       importJobId,
-      code: pgCode(e),
+      code: pgErrorCode(e),
     });
     return null;
   }
@@ -265,7 +254,7 @@ export async function sweepPendingPurges(
       });
     } catch (e) {
       result.errors += 1;
-      const code = pgCode(e);
+      const code = pgErrorCode(e);
       // Registra a tentativa ANTES do log: o evento carrega o `attempts`
       // após esta falha (§9.3 [PROPOSTA] — BAIXO-2).
       const attempts = await recordPurgeAttempt(db, organizationId, candidate.importJobId, code);
@@ -318,7 +307,7 @@ export async function sweepPendingPurges(
           logJson('file_purge_sweep_audit_failed', {
             organizationId,
             importJobId: candidate.importJobId,
-            code: pgCode(e),
+            code: pgErrorCode(e),
           });
         }
         break;
@@ -374,7 +363,7 @@ export async function sweepPendingPurges(
   } catch (e) {
     logJson('file_purge_sweep_audit_failed', {
       organizationId,
-      code: pgCode(e),
+      code: pgErrorCode(e),
     });
   }
 

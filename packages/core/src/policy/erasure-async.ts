@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { withTenant, type Database, type DbOrTx, type Tx } from '@retorna/db';
+import { pgErrorCode, withTenant, type Database, type DbOrTx, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
 import { recordAudit } from '../audit';
 import {
@@ -135,16 +135,6 @@ export interface ErasureAsyncTickResult {
   closingDivergences: number;
   budgetExhausted: boolean;
   ms: number;
-}
-
-function pgCode(e: unknown): string | undefined {
-  let code = (e as { code?: string }).code;
-  let cause = (e as { cause?: unknown }).cause;
-  while (!code && cause && typeof cause === 'object') {
-    code = (cause as { code?: string }).code;
-    cause = (cause as { cause?: unknown }).cause;
-  }
-  return code;
 }
 
 function logJson(event: string, fields: Record<string, unknown>): void {
@@ -379,7 +369,7 @@ async function recordPhaseError(
     logJson('erasure_async_attempt_record_failed', {
       organizationId,
       requestId,
-      code: pgCode(e),
+      code: pgErrorCode(e),
     });
   }
 }
@@ -449,7 +439,7 @@ async function attemptAsyncSynchronousFilePurge(
         logJson('erasure_async_synchronous_purge_failed', {
           organizationId,
           importJobId: job.importJobId,
-          code: pgCode(e),
+          code: pgErrorCode(e),
         });
         continue;
       }
@@ -483,7 +473,7 @@ async function attemptAsyncSynchronousFilePurge(
         logJson('erasure_async_erasure_purged_event_failed', {
           organizationId,
           importJobId: job.importJobId,
-          code: pgCode(e),
+          code: pgErrorCode(e),
         });
       }
     }
@@ -491,7 +481,7 @@ async function attemptAsyncSynchronousFilePurge(
     logJson('erasure_async_synchronous_purge_failed', {
       organizationId,
       erasedContactId,
-      code: pgCode(e),
+      code: pgErrorCode(e),
     });
   }
   // Agregado das intenções persistidas (mesma regra de W1 §4.6).
@@ -559,7 +549,7 @@ export async function processErasureRequest(
     try {
       request = await readRequest(db, organizationId, requestId);
     } catch (e) {
-      const code = pgCode(e) ?? 'unknown';
+      const code = pgErrorCode(e) ?? 'unknown';
       await recordPhaseError(db, organizationId, requestId, code);
       logJson('erasure_async_phase_failed', { ...base, executor, code, phaseCalls });
       return { ...base, outcome: 'error', errorCode: code, phaseCalls };
@@ -652,7 +642,7 @@ export async function processErasureRequest(
           break;
       }
     } catch (e) {
-      const code = pgCode(e) ?? 'unknown';
+      const code = pgErrorCode(e) ?? 'unknown';
       await recordPhaseError(db, organizationId, requestId, code);
       logJson('erasure_async_phase_failed', {
         ...base,
