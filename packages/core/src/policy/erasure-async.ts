@@ -1,7 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { pgErrorCode, withTenant, type Database, type DbOrTx, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
-import { recordAudit } from '../audit';
 import {
   discoverRawMatchesWith,
   identitiesOf,
@@ -9,8 +8,13 @@ import {
   readIdentity,
   tuplesOf,
   type ErasureCounts,
-  type FilePurgeAggregate,
 } from './erasure';
+import {
+  attemptFilePurge,
+  computeFilePurgeAggregateWith,
+  FILE_PURGE_S1_LIMITS,
+  type FilePurgeAggregate,
+} from './file-purge';
 import { requireKeyring } from './suppression-hmac';
 
 /**
@@ -67,10 +71,6 @@ export const ERASURE_ASYNC_LIMITS = {
   maxRequestsPerTick: 100,
   /** Limite de voltas da re-contagem de fechamento (D-9). */
   maxClosingRounds: 3,
-  /** Tetos da tentativa síncrona S1 pós-fechamento (mesmos de W1/S1). */
-  s1TotalBudgetMs: 10_000,
-  s1PerJobStatementTimeoutMs: 10_000,
-  s1MaxJobsPerRequest: 10,
 } as const;
 
 export interface ErasureAsyncLimits {
@@ -374,109 +374,32 @@ async function recordPhaseError(
   }
 }
 
-const PURGE_PRESERVED = [
-  'import_jobs',
-  'import_declarations',
-  'permission_attestations',
-  'audit_log',
-  'canonicals',
-  'idempotency_keys',
-] as const;
-
 /**
- * S1 pós-fechamento (§2.7.2): tenta expurgar os jobs terminais com intenção
- * `pending` desta exclusão, com o mesmo orçamento do S1 síncrono. Variante
- * do worker: F1 via withTenant e evento `import.erasure_purged` com ator
- * `system` (a variante da web grava ator `user`). Nunca lança: o
- * fechamento já foi commitado e o varredor B1 é a recuperação durável.
+ * S1 pós-fechamento (§2.7.2): wrapper do worker sobre a lógica
+ * compartilhada (policy/file-purge.ts) — F1 via withTenant, ator `system`,
+ * logs `erasure_async_*`, mesmo orçamento do S1 síncrono. Nunca lança: o
+ * fechamento já foi commitado e o varredor B1 é a recuperação durável —
+ * falha da consulta inicial é engolida aqui, e erro ao ler o agregado
+ * devolve `not_applicable`, como sempre.
  */
 async function attemptAsyncSynchronousFilePurge(
   db: Database,
   organizationId: string,
   erasedContactId: string,
 ): Promise<FilePurgeAggregate> {
-  const startedAt = performance.now();
+  const run = <T>(fn: (tx: Tx) => Promise<T>) => withTenant(db, organizationId, fn);
   try {
-    const candidates = await withTenant(db, organizationId, async (tx) => {
-      const { rows } = await tx.execute<{
-        importJobId: string;
-        status: string;
-        completedAt: string | null;
-      }>(sql`
-        select i.import_job_id as "importJobId", j.status,
-               j.completed_at as "completedAt"
-          from app.file_purge_intents i
-          join app.import_jobs j on j.id = i.import_job_id
-         where i.organization_id = ${organizationId}
-           and i.erased_contact_id = ${erasedContactId}
-           and i.source = 'erasure' and i.status = 'pending'
-         order by i.import_job_id
-         limit ${ERASURE_ASYNC_LIMITS.s1MaxJobsPerRequest}`);
-      return rows;
+    await attemptFilePurge(run, {
+      organizationId,
+      actor: { type: 'system' },
+      erasedContactId,
+      limits: FILE_PURGE_S1_LIMITS,
+      logEvents: {
+        purgeFailed: 'erasure_async_synchronous_purge_failed',
+        eventFailed: 'erasure_async_erasure_purged_event_failed',
+      },
+      log: logJson,
     });
-    const terminal = candidates.filter(
-      (c) => c.status === 'completed' || (c.status === 'failed' && c.completedAt !== null),
-    );
-    for (const job of terminal) {
-      if (performance.now() - startedAt > ERASURE_ASYNC_LIMITS.s1TotalBudgetMs) break;
-      let outcome: {
-        outcome?: string;
-        filesDeleted?: number;
-        rowsDeleted?: number;
-        intentsCompleted?: number;
-        intentsNotApplicable?: number;
-      } | null = null;
-      try {
-        outcome = await withTenant(db, organizationId, async (tx) => {
-          await tx.execute(
-            sql`select set_config('statement_timeout', ${String(ERASURE_ASYNC_LIMITS.s1PerJobStatementTimeoutMs)}, true)`,
-          );
-          const { rows } = await tx.execute<{ outcome: unknown }>(sql`
-            select app.purge_import_job_files(${job.importJobId}::uuid) as outcome`);
-          return rows[0]?.outcome as typeof outcome;
-        });
-      } catch (e) {
-        logJson('erasure_async_synchronous_purge_failed', {
-          organizationId,
-          importJobId: job.importJobId,
-          code: pgErrorCode(e),
-        });
-        continue;
-      }
-      if (!outcome || outcome.outcome !== 'purged') continue;
-      const filesDeleted = outcome.filesDeleted ?? 0;
-      const rowsDeleted = outcome.rowsDeleted ?? 0;
-      const intentsCompleted = outcome.intentsCompleted ?? 0;
-      const nothingToPurge = filesDeleted === 0 && rowsDeleted === 0 && intentsCompleted === 0;
-      try {
-        await withTenant(db, organizationId, async (tx) => {
-          await recordAudit(tx, {
-            organizationId,
-            actor: { type: 'system' },
-            action: 'import.erasure_purged',
-            entityType: 'import_job',
-            entityId: job.importJobId,
-            metadata: {
-              filesDeleted,
-              rowsDeleted,
-              intentsCompleted,
-              intentsNotApplicable: outcome.intentsNotApplicable ?? 0,
-              purgedAt: new Date().toISOString(),
-              preserved: [...PURGE_PRESERVED],
-              justification: nothingToPurge
-                ? 'job sem partes nem staging no momento da execução (not_applicable): nada a eliminar; registros preservados'
-                : 'expurgo por exclusão (D12 §5): job terminal com intenção pending; bytes eliminados',
-            },
-          });
-        });
-      } catch (e) {
-        logJson('erasure_async_erasure_purged_event_failed', {
-          organizationId,
-          importJobId: job.importJobId,
-          code: pgErrorCode(e),
-        });
-      }
-    }
   } catch (e) {
     logJson('erasure_async_synchronous_purge_failed', {
       organizationId,
@@ -485,17 +408,9 @@ async function attemptAsyncSynchronousFilePurge(
     });
   }
   // Agregado das intenções persistidas (mesma regra de W1 §4.6).
-  const intents = await withTenant(db, organizationId, async (tx) => {
-    const { rows } = await tx.execute<{ status: string; inconclusive: boolean }>(sql`
-      select status, inconclusive from app.file_purge_intents
-       where organization_id = ${organizationId}
-         and erased_contact_id = ${erasedContactId} and source = 'erasure'`);
-    return rows;
-  }).catch(() => []);
-  if (intents.some((i) => i.status === 'pending')) return 'pending';
-  if (intents.some((i) => i.inconclusive)) return 'inconclusive';
-  if (intents.length > 0) return 'completed';
-  return 'not_applicable';
+  return computeFilePurgeAggregateWith(run, organizationId, erasedContactId).catch(
+    () => 'not_applicable' as const,
+  );
 }
 
 export interface ProcessErasureRequestOptions {

@@ -4,7 +4,15 @@ import { pgErrorCode, withMember, type Database, type Tx } from '@retorna/db';
 import type { SuppressionKeyring } from '@retorna/config';
 import type { MemberCtx } from '../imports';
 import { normalizeEmail, normalizePhone, normalizeText } from '../ingestion';
-import { recordAudit } from '../audit';
+import {
+  attemptFilePurge,
+  computeFilePurgeAggregateWith,
+  FILE_PURGE_S1_LIMITS,
+  type FilePurgeAggregate,
+  type FilePurgeS1Limits,
+  type SynchronousPurgeResult,
+} from './file-purge';
+
 import { SuppressionError, type ErasureIdentities } from './suppression';
 import {
   requireKeyring,
@@ -109,17 +117,6 @@ export interface ErasureCounts {
   dealsAnonymized: number;
   stagingRows: number;
 }
-
-/**
- * Agregado do expurgo de arquivos (2.7c-3b, W1 §4.6 do refinamento):
- * computado DAS INTENÇÕES PERSISTIDAS após S1, nunca do sinal transitório
- * v_files da 0019. Regras: ≥1 intenção `pending` ⇒ 'pending'; sem `pending`
- * mas ≥1 `inconclusive` ⇒ 'inconclusive'; sem `pending`/inconclusivo e ≥1
- * intenção (`completed` ou `not_applicable`) ⇒ 'completed'; nenhuma intenção
- * ⇒ 'not_applicable'. `not_applicable` conta como resolvido: F1 só marca
- * assim quando não havia nada a expurgar.
- */
-export type FilePurgeAggregate = 'completed' | 'pending' | 'not_applicable' | 'inconclusive';
 
 export type ErasureOutcome =
   | {
@@ -641,77 +638,11 @@ export async function preReadPurgeJobs(
 }
 
 /**
- * Tetos da tentativa síncrona S1 (plano §6.1; valores iniciais, a fixar
- * por medição no benchmark §9.4 — ver docs/development/etapa-2-7c-3.md).
- */
-export interface FilePurgeS1Limits {
-  /** Orçamento total da fase síncrona (ms). */
-  totalBudgetMs: number;
-  /** statement_timeout de cada chamada a F1 (ms). */
-  perJobStatementTimeoutMs: number;
-  /** Teto de jobs por requisição. */
-  maxJobsPerRequest: number;
-}
-
-export const FILE_PURGE_S1_LIMITS: FilePurgeS1Limits = {
-  totalBudgetMs: 10_000,
-  perJobStatementTimeoutMs: 10_000,
-  maxJobsPerRequest: 10,
-};
-
-export interface SynchronousPurgeResult {
-  attempted: number;
-  purged: { importJobId: string; filesDeleted: number; rowsDeleted: number }[];
-  leftPending: number;
-  eventsRecorded: number;
-}
-
-/** Registros que F1 nunca apaga (a operação preserva por desenho). */
-const PURGE_PRESERVED = [
-  'import_jobs',
-  'import_declarations',
-  'permission_attestations',
-  'audit_log',
-  'canonicals',
-  'idempotency_keys',
-] as const;
-
-/**
- * Metadados V4 do evento `import.erasure_purged` (plano §8; mesma forma em
- * S1 e no reconciliador — a duplicação é intencional: o construtor vive
- * aqui para o fluxo do usuário e em imports/purge.ts para o fluxo do
- * worker, sem ciclo entre os módulos policy/imports).
- */
-function erasurePurgedMetadata(input: {
-  filesDeleted: number;
-  rowsDeleted: number;
-  intentsCompleted: number;
-  intentsNotApplicable: number;
-  purgedAt: string;
-}): Record<string, unknown> {
-  const nothingToPurge =
-    input.filesDeleted === 0 && input.rowsDeleted === 0 && input.intentsCompleted === 0;
-  return {
-    filesDeleted: input.filesDeleted,
-    rowsDeleted: input.rowsDeleted,
-    intentsCompleted: input.intentsCompleted,
-    intentsNotApplicable: input.intentsNotApplicable,
-    purgedAt: input.purgedAt,
-    preserved: [...PURGE_PRESERVED],
-    justification: nothingToPurge
-      ? 'job sem partes nem staging no momento da execução (not_applicable): nada a eliminar; registros preservados'
-      : 'expurgo por exclusão (D12 §5): job terminal com intenção pending; bytes eliminados',
-  };
-}
-
-/**
- * Tentativa síncrona S1 (plano §6): expurga os jobs terminais com
- * intenção `pending` desta exclusão, com orçamento próprio. Cada job roda
- * em transação própria (F1 + registro do evento em transação SEPARADA: se
- * o evento falhar, o expurgo NÃO desfaz — o reconciliador completa
- * depois). Recusa/timeout ⇒ a intenção fica `pending` e a fase segue.
- * Nunca lança para o chamador: a exclusão já foi commitada e S1 não pode
- * desfazê-la. Log JSON por requisição (só ids/contagens, sem PII).
+ * Tentativa síncrona S1 (plano §6): wrapper do fluxo da web sobre a lógica
+ * compartilhada (policy/file-purge.ts) — withMember, ator `user`, logs
+ * `erasure.*` e resumo final. Nunca lança por falha de job/evento: a
+ * exclusão já foi commitada e S1 não pode desfazê-la. A falha da consulta
+ * inicial propaga para o chamador, como sempre.
  */
 export async function attemptSynchronousFilePurge(
   db: Database,
@@ -720,99 +651,17 @@ export async function attemptSynchronousFilePurge(
   limits: FilePurgeS1Limits = FILE_PURGE_S1_LIMITS,
 ): Promise<SynchronousPurgeResult> {
   const startedAt = performance.now();
-  const candidates = await withMember(db, ctx, async (tx) => {
-    const { rows } = await tx.execute<{
-      importJobId: string;
-      status: string;
-      completedAt: string | null;
-    }>(sql`
-      select i.import_job_id as "importJobId", j.status, j.completed_at as "completedAt"
-        from app.file_purge_intents i
-        join app.import_jobs j on j.id = i.import_job_id
-       where i.organization_id = ${ctx.organizationId}
-         and i.erased_contact_id = ${erasedContactId}
-         and i.source = 'erasure'
-         and i.status = 'pending'
-       order by i.import_job_id
-       limit ${limits.maxJobsPerRequest}`);
-    return rows;
+  const result = await attemptFilePurge((fn) => withMember(db, ctx, fn), {
+    organizationId: ctx.organizationId,
+    actor: { type: 'user', id: ctx.userId },
+    erasedContactId,
+    limits,
+    logEvents: {
+      purgeFailed: 'erasure.synchronous_purge_failed',
+      eventFailed: 'erasure.erasure_purged_event_failed',
+    },
+    log: (event, fields) => console.error(JSON.stringify({ event, ...fields })),
   });
-  const terminal = candidates.filter(
-    (c) => c.status === 'completed' || (c.status === 'failed' && c.completedAt !== null),
-  );
-  const result: SynchronousPurgeResult = {
-    attempted: 0,
-    purged: [],
-    leftPending: candidates.length,
-    eventsRecorded: 0,
-  };
-  for (const job of terminal) {
-    if (performance.now() - startedAt > limits.totalBudgetMs) break;
-    result.attempted += 1;
-    let outcome: {
-      outcome?: string;
-      filesDeleted?: number;
-      rowsDeleted?: number;
-      intentsCompleted?: number;
-      intentsNotApplicable?: number;
-    } | null = null;
-    try {
-      outcome = await withMember(db, ctx, async (tx) => {
-        await tx.execute(
-          sql`select set_config('statement_timeout', ${String(limits.perJobStatementTimeoutMs)}, true)`,
-        );
-        const { rows } = await tx.execute<{ outcome: unknown }>(sql`
-          select app.purge_import_job_files(${job.importJobId}::uuid) as outcome`);
-        return rows[0]?.outcome as typeof outcome;
-      });
-    } catch (e) {
-      console.error(
-        JSON.stringify({
-          event: 'erasure.synchronous_purge_failed',
-          organizationId: ctx.organizationId,
-          importJobId: job.importJobId,
-          code: pgErrorCode(e),
-        }),
-      );
-      continue;
-    }
-    if (!outcome || outcome.outcome !== 'purged') continue;
-    const purged = {
-      importJobId: job.importJobId,
-      filesDeleted: outcome.filesDeleted ?? 0,
-      rowsDeleted: outcome.rowsDeleted ?? 0,
-    };
-    result.purged.push(purged);
-    result.leftPending -= 1;
-    try {
-      await withMember(db, ctx, async (tx) => {
-        await recordAudit(tx, {
-          organizationId: ctx.organizationId,
-          actor: { type: 'user', id: ctx.userId },
-          action: 'import.erasure_purged',
-          entityType: 'import_job',
-          entityId: job.importJobId,
-          metadata: erasurePurgedMetadata({
-            filesDeleted: purged.filesDeleted,
-            rowsDeleted: purged.rowsDeleted,
-            intentsCompleted: outcome.intentsCompleted ?? 0,
-            intentsNotApplicable: outcome.intentsNotApplicable ?? 0,
-            purgedAt: new Date().toISOString(),
-          }),
-        });
-      });
-      result.eventsRecorded += 1;
-    } catch (e) {
-      console.error(
-        JSON.stringify({
-          event: 'erasure.erasure_purged_event_failed',
-          organizationId: ctx.organizationId,
-          importJobId: job.importJobId,
-          code: pgErrorCode(e),
-        }),
-      );
-    }
-  }
   console.info(
     JSON.stringify({
       event: 'erasure.synchronous_purge',
@@ -837,19 +686,11 @@ export async function computeFilePurgeAggregate(
   ctx: MemberCtx,
   erasedContactId: string,
 ): Promise<FilePurgeAggregate> {
-  const intents = await withMember(db, ctx, async (tx) => {
-    const { rows } = await tx.execute<{ status: string; inconclusive: boolean }>(sql`
-      select status, inconclusive
-        from app.file_purge_intents
-       where organization_id = ${ctx.organizationId}
-         and erased_contact_id = ${erasedContactId}
-         and source = 'erasure'`);
-    return rows;
-  });
-  if (intents.some((i) => i.status === 'pending')) return 'pending';
-  if (intents.some((i) => i.inconclusive)) return 'inconclusive';
-  if (intents.length > 0) return 'completed';
-  return 'not_applicable';
+  return computeFilePurgeAggregateWith(
+    (fn) => withMember(db, ctx, fn),
+    ctx.organizationId,
+    erasedContactId,
+  );
 }
 
 export async function eraseContact(

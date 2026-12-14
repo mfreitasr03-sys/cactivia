@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { withTenant, type Database, type DbOrTx } from '@retorna/db';
-import { recordAudit } from '../audit';
+import { erasurePurgedMetadata, recordAudit } from '../audit';
 
 /**
  * Expurgo administrativo da importação (§12.13, PR 2.5d).
@@ -131,44 +131,6 @@ export async function purgeExpiredImportData(
     ));
   }
   return { jobs, auditsRecorded, erasurePurgedAuditsRecorded };
-}
-
-/** Registros que F1 nunca apaga (a operação preserva por desenho). */
-const PURGE_PRESERVED = [
-  'import_jobs',
-  'import_declarations',
-  'permission_attestations',
-  'audit_log',
-  'canonicals',
-  'idempotency_keys',
-] as const;
-
-/**
- * Metadados V4 do evento `import.erasure_purged` (plano §8; mesma forma em
- * S1 e no reconciliador — a duplicação é intencional: o construtor vive
- * aqui para o fluxo do worker e em policy/erasure.ts para o fluxo do
- * usuário, sem ciclo entre os módulos policy/imports).
- */
-function erasurePurgedMetadata(input: {
-  filesDeleted: number;
-  rowsDeleted: number;
-  intentsCompleted: number;
-  intentsNotApplicable: number;
-  purgedAt: string;
-}): Record<string, unknown> {
-  const nothingToPurge =
-    input.filesDeleted === 0 && input.rowsDeleted === 0 && input.intentsCompleted === 0;
-  return {
-    filesDeleted: input.filesDeleted,
-    rowsDeleted: input.rowsDeleted,
-    intentsCompleted: input.intentsCompleted,
-    intentsNotApplicable: input.intentsNotApplicable,
-    purgedAt: input.purgedAt,
-    preserved: [...PURGE_PRESERVED],
-    justification: nothingToPurge
-      ? 'job sem partes nem staging no momento da execução (not_applicable): nada a eliminar; registros preservados'
-      : 'expurgo por exclusão (D12 §5): job terminal com intenção pending; bytes eliminados',
-  };
 }
 
 /**
