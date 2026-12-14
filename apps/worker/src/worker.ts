@@ -33,7 +33,10 @@ export interface WorkerOptions {
   /**
    * Configuração injetável do pg-boss: sobrescreve os padrões de
    * supervisão/conexão definidos em `createWorker`. Não é um hook
-   * exclusivo de teste.
+   * exclusivo de teste. Restrição: não deve ser usada para reativar
+   * `migrate` ou `createSchema`, nem para alterar `schema` — o worker
+   * deliberadamente não executa migrações nem cria o schema (isso é do
+   * papel de migração).
    */
   bossOverrides?: Partial<ConstructorOptions>;
   /**

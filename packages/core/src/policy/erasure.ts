@@ -278,7 +278,8 @@ export interface ErasureHooks {
   /**
    * Limite injetável: substitui o teto de registros afetados
    * (padrão: `ERASURE_LIMITS.maxAffectedRows`). Não é um hook
-   * exclusivo de teste.
+   * exclusivo de teste. O padrão corresponde aos limites D4;
+   * qualquer alteração fora de testes exige nova medição/benchmark.
    */
   maxAffectedRowsOverride?: number;
   /**
@@ -288,7 +289,9 @@ export interface ErasureHooks {
   monotonicNow?: () => number;
   /**
    * Limite injetável: substitui o prazo total padrão de 25 s do
-   * watchdog. Não é um hook exclusivo de teste.
+   * watchdog. Não é um hook exclusivo de teste. O padrão corresponde
+   * aos limites D4; qualquer alteração fora de testes exige nova
+   * medição/benchmark.
    */
   totalDeadlineMsOverride?: number;
   /**
@@ -305,7 +308,9 @@ export interface ErasureHooks {
   afterErasureCommit?: (attempt: number) => Promise<void>;
   /**
    * Limites injetáveis: substituem os tetos da tentativa síncrona S1.
-   * Não é um hook exclusivo de teste.
+   * Não é um hook exclusivo de teste. Os padrões correspondem aos
+   * limites D4; qualquer alteração fora de testes exige nova
+   * medição/benchmark.
    */
   s1LimitsOverride?: FilePurgeS1Limits;
   /**
