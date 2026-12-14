@@ -22,9 +22,6 @@
  * e o ping vivem em `packages/core/src/imports/monitor.ts`; aqui só há
  * parse de args, env, conexão e exit code.
  *
- * Hook de teste `MONITOR_CRASH_POINT` (`after-lock` | `after-commit`):
- * honrado SOMENTE com `APP_ENV === 'test'` (ver `monitor.ts`) — SÓ para
- * testes, nunca em staging/produção.
  */
 import { loadEnv, monitorEnvSchema } from '@retorna/config';
 import { createDatabase } from '@retorna/db';
@@ -116,8 +113,6 @@ async function main(): Promise<void> {
       maxErasureRequestAgeMinutes: args.maxErasureRequestAgeMinutes,
       dryRun: args.dryRun,
       heartbeatUrl: env.UPTIMEROBOT_HEARTBEAT_URL,
-      appEnv: env.APP_ENV,
-      crashPoint: process.env['MONITOR_CRASH_POINT'],
     });
     process.exitCode = outcome.exitCode;
   } finally {

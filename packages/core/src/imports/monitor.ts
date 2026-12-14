@@ -34,10 +34,12 @@
  * linha e o exit code — uma execução com `alert_due = true` nunca sai
  * com exit 0. Exit: `error` → 1; `breach` com `alertDue` → 2; senão 0.
  *
- * Hook de teste `MONITOR_CRASH_POINT` (`after-lock` | `after-commit`):
- * honrado SOMENTE com `APP_ENV === 'test'`; em qualquer outro ambiente
- * é ignorado com warning no log. SÓ para testes (T3/T4) — nunca em
- * staging/produção.
+ * Callback neutro `onCheckpoint` (`after-lock` | `after-commit`):
+ * notificação síncrona opcional nos dois pontos de fronteira da
+ * execução (SLOP-04b). Não é aguardado, não suporta callbacks
+ * assíncronos e uma exceção síncrona dele nunca altera o fluxo, o
+ * veredito ou o resultado. O CLI de produção não o injeta; os cenários
+ * de crash/recuperação (T3/T4) vivem no fixture de teste.
  */
 import { sql, TransactionRollbackError } from 'drizzle-orm';
 import { pgErrorCode, type Database, type Tx } from '@retorna/db';
@@ -67,6 +69,8 @@ const PING_BACKOFF_MS = [1_000, 2_000];
 const PING_ATTEMPT_TIMEOUT_MS = 10_000;
 
 export type MonitorVerdict = 'ok' | 'breach' | 'error';
+/** Pontos de fronteira notificáveis via `onCheckpoint` (SLOP-04b). */
+export type MonitorCheckpoint = 'after-lock' | 'after-commit';
 export type MonitorCheckStatus = 'ok' | 'breach';
 
 export interface MonitorChecks {
@@ -131,10 +135,14 @@ export interface RunMonitorCheckOptions {
   dryRun?: boolean;
   /** URL do heartbeat (UptimeRobot); sem ela, não há ping. */
   heartbeatUrl?: string;
-  /** APP_ENV do processo (o hook de teste só é honrado com 'test'). */
-  appEnv: string;
-  /** Hook de teste MONITOR_CRASH_POINT (`after-lock` | `after-commit`). */
-  crashPoint?: string;
+  /**
+   * Callback neutro de checkpoint (SLOP-04b): chamado sincronamente em
+   * `after-lock` (após o advisory lock, dentro da transação) e em
+   * `after-commit` (imediatamente após o COMMIT, antes do ping). NÃO é
+   * aguardado e NÃO suporta callbacks assíncronos; uma exceção síncrona
+   * é isolada e nunca altera o fluxo, o veredito ou o resultado.
+   */
+  onCheckpoint?: (point: MonitorCheckpoint) => void;
 }
 
 function logJson(event: string, fields: Record<string, unknown>): void {
@@ -185,30 +193,16 @@ function withGlobalTimeout<T>(promise: Promise<T>): Promise<T> {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Hook de teste MONITOR_CRASH_POINT — SÓ para testes (T3/T4). Honrado
- * somente com APP_ENV === 'test'; em qualquer outro ambiente é ignorado
- * com warning no log. `after-lock` mata o processo dentro da transação
- * (ROLLBACK); `after-commit` mata logo após o COMMIT, antes do ping.
+ * Notifica o checkpoint (SLOP-04b). O callback é síncrono e não é
+ * aguardado; a chamada é isolada em try/catch para que uma exceção
+ * síncrona nunca altere o fluxo, o veredito ou o resultado do monitor.
  */
-function crashPointHook(
-  options: RunMonitorCheckOptions,
-  point: 'after-lock' | 'after-commit',
-): void {
-  const requested = options.crashPoint;
-  if (!requested) return;
-  if (options.appEnv !== 'test') {
-    logJson('monitor_crash_point_ignored', {
-      requested,
-      appEnv: options.appEnv,
-      reason: 'hook de teste; honrado somente com APP_ENV=test',
-    });
-    return;
+function notifyCheckpoint(options: RunMonitorCheckOptions, point: MonitorCheckpoint): void {
+  try {
+    options.onCheckpoint?.(point);
+  } catch {
+    // Isolado por desenho: o callback não pode afetar a execução.
   }
-  if (requested !== 'after-lock' && requested !== 'after-commit') {
-    logJson('monitor_crash_point_ignored', { requested, reason: 'valor desconhecido' });
-    return;
-  }
-  if (requested === point) process.kill(process.pid, 'SIGKILL');
 }
 
 /**
@@ -470,7 +464,7 @@ async function runTransaction(
           outcome = { kind: 'skipped' };
           await tx.rollback();
         }
-        crashPointHook(options, 'after-lock');
+        notifyCheckpoint(options, 'after-lock');
         const prev = await readPreviousState(tx);
         const checks = await runChecks(tx, options, checkedAt);
         const { verdict, alertDue } = decideVerdict(checks, prev, checkedAt);
@@ -563,8 +557,8 @@ export async function runMonitorCheck(
       return result;
     }
 
-    // COMMIT retornou: a linha existe. Hook de teste (T4) antes do ping.
-    crashPointHook(options, 'after-commit');
+    // COMMIT retornou: a linha existe. Checkpoint antes do ping.
+    notifyCheckpoint(options, 'after-commit');
 
     // Ping SOMENTE com veredito `ok`. Em `breach` o ping é retido
     // deliberadamente (D-2, opção (b) — ver o cabeçalho do módulo):

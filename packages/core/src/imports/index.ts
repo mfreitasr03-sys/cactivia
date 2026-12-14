@@ -40,6 +40,7 @@ export {
 export {
   runMonitorCheck,
   type MonitorCheckOutcome,
+  type MonitorCheckpoint,
   type MonitorCheckStatus,
   type MonitorChecks,
   type MonitorEvent,
