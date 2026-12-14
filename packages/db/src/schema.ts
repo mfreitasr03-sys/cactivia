@@ -1745,3 +1745,44 @@ export const whatsappInboundEvents = appSchema.table(
     ),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// Plano de diagnóstico + bot: seleção dos melhores elegíveis e cadência de
+// 3 preparada a partir do contexto, aguardando aprovação humana da seleção
+// e das mensagens. Envio desligado nesta fatia — aprovado não dispara.
+// Payload guarda a foto (diagnóstico com evidência citada + mensagens);
+// RLS/grants na migration 0033: só retorna_app, sem DELETE.
+// ---------------------------------------------------------------------------
+
+export const DIAGNOSIS_PLAN_STATUSES = ['pending_approval', 'approved', 'rejected'] as const;
+
+export const diagnosisPlans = appSchema.table(
+  'diagnosis_plans',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    organizationId: orgRef(),
+    listId: uuid('list_id').notNull(),
+    status: text('status').notNull().default('pending_approval'),
+    payload: jsonb('payload').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    approvedBy: uuid('approved_by'),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
+    ...timestamps,
+  },
+  (t) => [
+    unique('diagnosis_plans_org_id').on(t.organizationId, t.id),
+    index('diagnosis_plans_list_idx').on(t.organizationId, t.listId, t.createdAt.desc()),
+    foreignKey({
+      name: 'diagnosis_plans_list_fk',
+      columns: [t.organizationId, t.listId],
+      foreignColumns: [recoveryLists.organizationId, recoveryLists.id],
+    }).onDelete('cascade'),
+    check('diagnosis_plans_status', sql`${t.status} in (${list(DIAGNOSIS_PLAN_STATUSES)})`),
+    check('diagnosis_plans_payload_object', sql`jsonb_typeof(${t.payload}) = 'object'`),
+    check(
+      'diagnosis_plans_approval_coherence',
+      sql`(${t.status} = 'approved') = (${t.approvedAt} is not null)
+        AND (${t.approvedAt} is null) = (${t.approvedBy} is null)`,
+    ),
+  ],
+);

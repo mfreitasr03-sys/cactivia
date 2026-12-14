@@ -82,6 +82,9 @@ export const AUDIT_METADATA_ALLOWLIST: Readonly<Record<string, readonly string[]
   'whatsapp_message.failed': ['cadenceStep', 'provider', 'failureReason'],
   'whatsapp_approach.handed_off': ['listId', 'contactId'],
   'whatsapp_message.received': ['provider', 'signal'],
+  'diagnosis_plan.prepared': ['listId', 'candidateCount'],
+  'diagnosis_plan.approved': ['listId', 'candidateCount'],
+  'diagnosis_plan.rejected': ['listId', 'candidateCount'],
 };
 
 export class AuditMetadataError extends Error {
