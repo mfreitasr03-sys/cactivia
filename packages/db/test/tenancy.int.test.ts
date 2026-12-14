@@ -407,6 +407,10 @@ beforeAll(async () => {
     },
     { userId: userB },
   );
+  // Diagnóstico + bot: um plano de B para o controle da matriz.
+  await withTenant(app, orgB, async (tx) => tx.execute(rowFor['diagnosis_plans']!(orgB, userB)), {
+    userId: userB,
+  });
 });
 
 afterAll(async () => {
