@@ -121,8 +121,9 @@ assim quando não havia nada a expurgar.
 
 ## S1 — tentativa síncrona (`attemptSynchronousFilePurge`, em `erasure.ts`)
 
-Após o COMMIT de D12 (hook de teste `afterErasureCommit` entre as fases,
-para simular a queda): lê as intenções `pending` desta exclusão
+Após o COMMIT de D12 (a queda entre as fases é simulada em teste por
+proxy de banco que falha a primeira leitura do S1 — SLOP-04c): lê as
+intenções `pending` desta exclusão
 (`source='erasure'`), filtra os jobs terminais em TS (`completed`, ou
 `failed` com `completed_at`) e, por job, em transação própria com
 `statement_timeout` próprio, chama F1. Sucesso ⇒ registra o evento
@@ -364,7 +365,8 @@ validados para produção.
   arquivos apagados, evento V4); sem staging ⇒ `not_applicable`;
   orçamento S1 zerado ⇒ `pending`; `statement_timeout` de S1 (job
   travado) ⇒ `pending` e S1 posterior completa; queda simulada entre D12
-  e S1 (hook `afterErasureCommit`) ⇒ intenções `pending` e S1 posterior
+  e S1 (proxy de banco falhando a primeira leitura do S1) ⇒ intenções
+  `pending` e S1 posterior
   completa; espelho das colunas de identidade com o catálogo.
 - **F5** (`packages/core/test/import-purge.int.test.ts`, 8 testes
   novos): G1 registra a intenção `gate`; sem supressão, nenhuma

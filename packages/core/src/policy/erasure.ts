@@ -301,12 +301,6 @@ export interface ErasureHooks {
    */
   onWatchdogCancel?: (info: { pid: number; canceled: boolean }) => void;
   /**
-   * Somente testes: chamado após o COMMIT de D12 e antes de S1 (simula a
-   * queda do processo entre as fases: lançar aqui aborta o fluxo como a
-   * morte do processo — as intenções ficam `pending` para o reconciliador).
-   */
-  afterErasureCommit?: (attempt: number) => Promise<void>;
-  /**
    * Limites injetáveis: substituem os tetos da tentativa síncrona S1.
    * Não é um hook exclusivo de teste. Os padrões
    * (`FILE_PURGE_S1_LIMITS`) são valores iniciais (§6.1/§9.4), ainda
@@ -314,13 +308,6 @@ export interface ErasureHooks {
    * exige nova medição.
    */
   s1LimitsOverride?: FilePurgeS1Limits;
-  /**
-   * Somente testes (2.7c-5, T3): chamado imediatamente antes da transação
-   * que registra a solicitação assíncrona; lançar aqui simula a falha da
-   * criação — a chamada deve falhar (fail-closed), nunca devolver
-   * `erasure_requires_async` sem solicitação.
-   */
-  beforeAsyncRequestCreate?: () => Promise<void>;
 }
 
 interface FunctionResult {
@@ -874,9 +861,7 @@ export async function eraseContact(
         return { result: fnResult, purgeJobs };
       });
       if (result.outcome === 'erased') {
-        // S1 roda APÓS o COMMIT de D12 (as intenções já são duráveis). O
-        // hook de teste simula a queda do processo entre as fases.
-        await hooks.afterErasureCommit?.(attempt);
+        // S1 roda APÓS o COMMIT de D12 (as intenções já são duráveis).
         await attemptSynchronousFilePurge(db, ctx, input.contactId, hooks.s1LimitsOverride);
         const filePurge = await computeFilePurgeAggregate(db, ctx, input.contactId);
         return {
@@ -914,7 +899,6 @@ export async function eraseContact(
     // apagado pelas fases e a descoberta não funcionaria mais (§2.2.3).
     // Falha na criação é exceção operacional (fail-closed): nunca devolver
     // requires_async sem solicitação registrada.
-    await hooks.beforeAsyncRequestCreate?.();
     const identities = {
       emails: asyncPending.ids.emails,
       phones: asyncPending.ids.phones,

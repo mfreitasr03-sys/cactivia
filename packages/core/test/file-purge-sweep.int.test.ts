@@ -18,6 +18,7 @@ import {
   sweepPendingPurges,
 } from '../src/imports';
 import { urls } from './env';
+import { dbFailingQueries, failFirstS1CandidateRead } from './db-proxy';
 
 /**
  * Etapa 2.7c-3, B1/X1: testes funcionais do varredor (especificação §11.1
@@ -610,26 +611,21 @@ describe('B1 — crash e recuperação T0–T9 (§11.3)', () => {
     const s = await seedJobWithContact(ctx, { files: 2, rows: 2 });
     const blocksBefore = await suppressionBlockCount(ctx.organizationId);
 
-    // Ato 1+2 — COMMIT de D12 confirmado, crash simulado pelo hook
-    // afterErasureCommit (padrão bench-erasure.ts:361): o hook lança APÓS
-    // o COMMIT e ANTES de S1 — a morte do processo, não a omissão de uma
+    // Ato 1+2 — COMMIT de D12 confirmado, crash simulado por proxy de
+    // banco (SLOP-04c): falha exclusivamente a primeira leitura de
+    // candidatos do S1 (erro sem código), APÓS o COMMIT de D12 e ANTES
+    // de qualquer expurgo — a morte do processo, não a omissão de uma
     // chamada. O eraseContact rejeita; o banco já tem tudo confirmado.
+    const failing = dbFailingQueries(webDb, [
+      failFirstS1CandidateRead('simulated crash after D12 commit'),
+    ]);
     await expect(
-      eraseContact(
-        webDb,
-        ctx,
-        ring,
-        {
-          contactId: s.contactId,
-          reasonCode: 'titular_request',
-        },
-        {
-          afterErasureCommit: async () => {
-            throw new Error('simulated crash after D12 commit');
-          },
-        },
-      ),
+      eraseContact(failing.db, ctx, ring, {
+        contactId: s.contactId,
+        reasonCode: 'titular_request',
+      }),
     ).rejects.toThrow('simulated crash after D12 commit');
+    expect(failing.failures()).toBe(1);
 
     // Ponto de sincronização (nada depois depende de memória de processo):
     // contato apagado, evento contact.erased presente, intenção pending,

@@ -28,6 +28,7 @@ import {
 } from '../src/policy/erasure';
 import { ACTIVITY_IDENTITY_FIELDS, CONTACT_IDENTITY_FIELDS } from '../src/ingestion/catalog';
 import { urls } from './env';
+import { dbFailingQueries, failFirstS1CandidateRead } from './db-proxy';
 
 /**
  * Etapa 2.7c-1 (D12): núcleo de exclusão. Semeadura direta via migrador
@@ -2188,19 +2189,17 @@ describe('Etapa 2.7c-3b — W1/S1: intenções de expurgo + tentativa síncrona'
     const s = await seedPerson(ctx.organizationId, { ctx, email });
     await insertFilePart(ctx.organizationId, s.jobId);
     await completeJob(ctx.organizationId, s.jobId);
+    // SLOP-04c: proxy de banco falha exclusivamente a primeira leitura
+    // de candidatos do S1 (erro sem código) — o INSERT de intenções do
+    // D12 não é interceptado e a queda entre D12 e S1 é preservada.
+    const failing = dbFailingQueries(webDb, [failFirstS1CandidateRead('crash simulado')]);
     await expect(
-      eraseContact(
-        webDb,
-        ctx,
-        ring,
-        { contactId: s.contactId, reasonCode: 'titular_request' },
-        {
-          afterErasureCommit: async () => {
-            throw new Error('crash simulado');
-          },
-        },
-      ),
+      eraseContact(failing.db, ctx, ring, {
+        contactId: s.contactId,
+        reasonCode: 'titular_request',
+      }),
     ).rejects.toThrow('crash simulado');
+    expect(failing.failures()).toBe(1);
     // A exclusão foi commitada e as intenções ficaram pending.
     await withOrg(ctx.organizationId, async (c) => {
       expect(
@@ -2213,6 +2212,41 @@ describe('Etapa 2.7c-3b — W1/S1: intenções de expurgo + tentativa síncrona'
     const result = await attemptSynchronousFilePurge(webDb, ctx, s.contactId);
     expect(result.purged).toHaveLength(1);
     expect(await computeFilePurgeAggregate(webDb, ctx, s.contactId)).toBe('completed');
+  });
+
+  it('SLOP-04c discriminante: COMMIT do D12 visível por outra conexão antes da falha do S1', async () => {
+    const { ctx } = await makeOrg();
+    const email = `w1-${randomUUID()}@x.test`;
+    const s = await seedPerson(ctx.organizationId, { ctx, email });
+    await insertFilePart(ctx.organizationId, s.jobId);
+    await completeJob(ctx.organizationId, s.jobId);
+    // No instante da falha do S1, outra conexão (migrador) já enxerga o
+    // contato apagado e a intenção pending: prova de que o D12 commitou
+    // ANTES da falha — se a interceptação atingisse o INSERT de
+    // intenções ou qualquer ponto pré-COMMIT, nada disso seria visível.
+    let observed: { contacts: number; intentsPending: number } | null = null;
+    const failing = dbFailingQueries(webDb, [
+      failFirstS1CandidateRead('crash simulado', async () => {
+        observed = await withOrg(ctx.organizationId, async (c) => ({
+          contacts: await count(c, `select count(*)::int n from app.contacts where id = $1`, [
+            s.contactId,
+          ]),
+          intentsPending: await count(
+            c,
+            `select count(*)::int n from app.file_purge_intents where status = 'pending'`,
+            [],
+          ),
+        }));
+      }),
+    ]);
+    await expect(
+      eraseContact(failing.db, ctx, ring, {
+        contactId: s.contactId,
+        reasonCode: 'titular_request',
+      }),
+    ).rejects.toThrow('crash simulado');
+    expect(failing.failures()).toBe(1);
+    expect(observed).toEqual({ contacts: 0, intentsPending: 1 });
   });
 
   it('L-2 (SLOP-02.1): falha da consulta inicial do S1 síncrono propaga, sem resumo', async () => {

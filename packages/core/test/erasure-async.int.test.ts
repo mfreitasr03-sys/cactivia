@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { createDatabase, withMember, withTenant, type Database } from '@retorna/db';
+import { createDatabase, withMember, withTenant } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
@@ -25,6 +25,7 @@ import {
   sweepPendingPurges,
 } from '../src/imports';
 import { urls } from './env';
+import { dbFailingQueries } from './db-proxy';
 
 /**
  * Etapa 2.7c-5 — exclusão assíncrona acima do teto (T1–T11 da
@@ -264,54 +265,6 @@ async function runProcess(orgId: string, requestId: string, extra: object = {}) 
   return processErasureRequest(workerDb, orgId, requestId, { keyring: ring, ...extra });
 }
 
-/**
- * L-2 (SLOP-02.1): envolve o Database para falhar (57014) só nas consultas
- * cujo texto menciona file_purge_intents — no executor assíncrono, só o S1
- * pós-fechamento consulta essa tabela em TS (consulta inicial e agregado);
- * as fases chamam funções SQL. Exercita o wrapper real pelo ponto de
- * entrada público, sem hook/export novo em produção.
- */
-function dbFailingPurgeIntents(db: Database): Database {
-  const wrapTx = (tx: object): object =>
-    new Proxy(tx, {
-      get(target, prop, receiver) {
-        if (prop === 'execute') {
-          return async (query: unknown) => {
-            if (JSON.stringify(query).includes('file_purge_intents')) {
-              throw Object.assign(new Error('falha simulada do S1 (teste L-2)'), {
-                code: '57014',
-              });
-            }
-            return (target as { execute: (q: unknown) => Promise<unknown> }).execute(query);
-          };
-        }
-        const value = Reflect.get(target, prop, receiver) as unknown;
-        return typeof value === 'function'
-          ? (value as (...args: unknown[]) => unknown).bind(target)
-          : value;
-      },
-    });
-  return new Proxy(db, {
-    get(target, prop, receiver) {
-      if (prop === 'transaction') {
-        return (fn: (tx: object) => Promise<unknown>, ...rest: unknown[]) =>
-          (
-            target as {
-              transaction: (
-                f: (tx: object) => Promise<unknown>,
-                ...r: unknown[]
-              ) => Promise<unknown>;
-            }
-          ).transaction((tx) => fn(wrapTx(tx)), ...rest);
-      }
-      const value = Reflect.get(target, prop, receiver) as unknown;
-      return typeof value === 'function'
-        ? (value as (...args: unknown[]) => unknown).bind(target)
-        : value;
-    },
-  }) as Database;
-}
-
 async function requestRow(orgId: string, requestId: string) {
   const rows = await listErasureRequests(workerDb, orgId, {
     includeTerminal: true,
@@ -382,20 +335,25 @@ describe('2.7c-5 — solicitação durável (T1–T3)', () => {
   it('T3: falha na criação da solicitação lança — nunca requires_async silencioso', async () => {
     const { ctx } = await makeOrg();
     const s = await seedPerson(ctx);
+    // SLOP-04c: proxy de banco falha exclusivamente o INSERT da
+    // solicitação (sem hook em produção) — fail-closed preservado.
+    const failing = dbFailingQueries(webDb, [
+      {
+        match: (text) => text.includes('insert into app.erasure_requests'),
+        error: () => new Error('falha forçada de criação'),
+        times: 1,
+      },
+    ]);
     await expect(
       eraseContact(
-        webDb,
+        failing.db,
         ctx,
         ring,
         { contactId: s.contactId, reasonCode: 'titular_request' },
-        {
-          maxAffectedRowsOverride: 3,
-          beforeAsyncRequestCreate: async () => {
-            throw new Error('falha forçada de criação');
-          },
-        },
+        { maxAffectedRowsOverride: 3 },
       ),
     ).rejects.toThrow('falha forçada de criação');
+    expect(failing.failures()).toBe(1);
     await withOrg(ctx.organizationId, async (c) => {
       expect(await count(c, `select count(*)::int n from app.erasure_requests`, [])).toBe(0);
       expect(await count(c, `select count(*)::int n from app.contacts`, [])).toBe(1);
@@ -716,7 +674,13 @@ describe('2.7c-5 — executor em fases (T4–T8, T11)', () => {
     // são exclusivas do S1 pós-fechamento (consulta inicial e agregado);
     // as fases chamam funções SQL e não passam por esse texto. Nenhum
     // hook/export novo em produção.
-    const failingDb = dbFailingPurgeIntents(workerDb);
+    const failingDb = dbFailingQueries(workerDb, [
+      {
+        match: (text) => text.includes('file_purge_intents'),
+        error: () =>
+          Object.assign(new Error('falha simulada do S1 (teste L-2)'), { code: '57014' }),
+      },
+    ]).db;
     const logs: Record<string, unknown>[] = [];
     const spy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
       try {
