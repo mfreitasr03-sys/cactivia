@@ -4,9 +4,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
-import { createDatabase, withMember, withTenant } from '@retorna/db';
+import { createDatabase, withMember, withTenant, type Database } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
@@ -262,6 +262,54 @@ async function requestAsync(
 
 async function runProcess(orgId: string, requestId: string, extra: object = {}) {
   return processErasureRequest(workerDb, orgId, requestId, { keyring: ring, ...extra });
+}
+
+/**
+ * L-2 (SLOP-02.1): envolve o Database para falhar (57014) só nas consultas
+ * cujo texto menciona file_purge_intents — no executor assíncrono, só o S1
+ * pós-fechamento consulta essa tabela em TS (consulta inicial e agregado);
+ * as fases chamam funções SQL. Exercita o wrapper real pelo ponto de
+ * entrada público, sem hook/export novo em produção.
+ */
+function dbFailingPurgeIntents(db: Database): Database {
+  const wrapTx = (tx: object): object =>
+    new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop === 'execute') {
+          return async (query: unknown) => {
+            if (JSON.stringify(query).includes('file_purge_intents')) {
+              throw Object.assign(new Error('falha simulada do S1 (teste L-2)'), {
+                code: '57014',
+              });
+            }
+            return (target as { execute: (q: unknown) => Promise<unknown> }).execute(query);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        return typeof value === 'function'
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+  return new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === 'transaction') {
+        return (fn: (tx: object) => Promise<unknown>, ...rest: unknown[]) =>
+          (
+            target as {
+              transaction: (
+                f: (tx: object) => Promise<unknown>,
+                ...r: unknown[]
+              ) => Promise<unknown>;
+            }
+          ).transaction((tx) => fn(wrapTx(tx)), ...rest);
+      }
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      return typeof value === 'function'
+        ? (value as (...args: unknown[]) => unknown).bind(target)
+        : value;
+    },
+  }) as Database;
 }
 
 async function requestRow(orgId: string, requestId: string) {
@@ -613,6 +661,96 @@ describe('2.7c-5 — executor em fases (T4–T8, T11)', () => {
     expect(sweep.purged).toBe(1);
     await withOrg(ctx2.organizationId, async (c) => {
       expect(await count(c, `select count(*)::int n from app.import_files`, [])).toBe(0);
+    });
+  });
+
+  it('L-1 (SLOP-02.1): S1 assíncrono registra import.erasure_purged com ator system e metadados V4', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx, { withFile: true });
+    const out = await requestAsync(ctx, s.contactId);
+    const done = await runProcess(ctx.organizationId, out.requestId);
+    expect(done.outcome).toBe('completed');
+    expect(done.filePurge).toBe('completed');
+    await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query(
+        `select actor_type, actor_id, entity_type, metadata
+           from app.audit_log
+          where action = 'import.erasure_purged' and entity_id = $1`,
+        [s.jobId],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].actor_type).toBe('system');
+      expect(rows[0].actor_id).toBeNull();
+      expect(rows[0].entity_type).toBe('import_job');
+      const metadata = rows[0].metadata as Record<string, unknown>;
+      expect(Object.keys(metadata).sort()).toEqual(
+        [
+          'filesDeleted',
+          'rowsDeleted',
+          'intentsCompleted',
+          'intentsNotApplicable',
+          'purgedAt',
+          'preserved',
+          'justification',
+        ].sort(),
+      );
+      expect(metadata['preserved']).toEqual([
+        'import_jobs',
+        'import_declarations',
+        'permission_attestations',
+        'audit_log',
+        'canonicals',
+        'idempotency_keys',
+      ]);
+      expect(typeof metadata['justification']).toBe('string');
+      expect(metadata['intentsCompleted']).toBe(1);
+    });
+  });
+
+  it('L-2 (SLOP-02.1): falha do S1 é absorvida pelo wrapper — log, not_applicable, solicitação completa', async () => {
+    const { ctx } = await makeOrg();
+    const s = await seedPerson(ctx, { withFile: true });
+    const out = await requestAsync(ctx, s.contactId);
+    // Ponto de entrada público (processErasureRequest) com o Database
+    // envolto em teste: só as consultas TS a file_purge_intents falham —
+    // são exclusivas do S1 pós-fechamento (consulta inicial e agregado);
+    // as fases chamam funções SQL e não passam por esse texto. Nenhum
+    // hook/export novo em produção.
+    const failingDb = dbFailingPurgeIntents(workerDb);
+    const logs: Record<string, unknown>[] = [];
+    const spy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      try {
+        logs.push(JSON.parse(String(args[0])) as Record<string, unknown>);
+      } catch {
+        /* log não-JSON de outro caminho: ignora */
+      }
+    });
+    let done: Awaited<ReturnType<typeof processErasureRequest>>;
+    try {
+      done = await processErasureRequest(failingDb, ctx.organizationId, out.requestId, {
+        keyring: ring,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    // Absorção: a solicitação conclui; o agregado ilegível vira
+    // not_applicable, como sempre.
+    expect(done.outcome).toBe('completed');
+    expect(done.filePurge).toBe('not_applicable');
+    const failed = logs.filter((l) => l['event'] === 'erasure_async_synchronous_purge_failed');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({
+      organizationId: ctx.organizationId,
+      erasedContactId: s.contactId,
+      code: '57014',
+    });
+    const completed = logs.filter((l) => l['event'] === 'erasure_async_request_completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({ filePurge: 'not_applicable' });
+    // A intenção continua pending para o varredor B1 (recuperação durável).
+    await withOrg(ctx.organizationId, async (c) => {
+      const { rows } = await c.query(`select status from app.file_purge_intents`);
+      expect(rows[0].status).toBe('pending');
     });
   });
 

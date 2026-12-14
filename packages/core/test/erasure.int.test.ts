@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, sign as edSign } from 'node:crypto';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { createDatabase, withMember } from '@retorna/db';
 import { parseSuppressionKeyring } from '@retorna/config';
@@ -2213,6 +2213,36 @@ describe('Etapa 2.7c-3b — W1/S1: intenções de expurgo + tentativa síncrona'
     const result = await attemptSynchronousFilePurge(webDb, ctx, s.contactId);
     expect(result.purged).toHaveLength(1);
     expect(await computeFilePurgeAggregate(webDb, ctx, s.contactId)).toBe('completed');
+  });
+
+  it('L-2 (SLOP-02.1): falha da consulta inicial do S1 síncrono propaga, sem resumo', async () => {
+    const { ctx } = await makeOrg();
+    const infos: string[] = [];
+    const spy = vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      infos.push(String(args[0]));
+    });
+    try {
+      // erased_contact_id inválido: a consulta inicial de candidatos falha
+      // no Postgres (22P02) e o wrapper síncrono PROPAGA — diferente do
+      // assíncrono, que engole. Sem hook novo: só o id inválido.
+      const error = await attemptSynchronousFilePurge(webDb, ctx, 'não-uuid').then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(Error);
+      // SQLSTATE 22P02 (invalid_text_representation) na cadeia de cause.
+      let code: unknown;
+      for (let cur: unknown = error; cur instanceof Error; cur = cur.cause) {
+        if ('code' in cur && typeof cur.code === 'string') {
+          code = cur.code;
+          break;
+        }
+      }
+      expect(code).toBe('22P02');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(infos.some((line) => line.includes('erasure.synchronous_purge'))).toBe(false);
   });
 
   it('listas de colunas de identidade espelham o catálogo da ingestão (deriva é detectada)', () => {

@@ -46,6 +46,18 @@ describe('allowlist de metadata de auditoria (Pacote B)', () => {
   });
 
   it('construtor de import.erasure_purged mantém a forma V4 e a justificativa condicional', () => {
+    // L-3 (SLOP-02.1): lista esperada literal, escrita no teste — se
+    // PURGE_PRESERVED mudar no código, este teste quebra de propósito e
+    // exige decisão consciente, em vez de acompanhar a constante.
+    const expectedPreserved = [
+      'import_jobs',
+      'import_declarations',
+      'permission_attestations',
+      'audit_log',
+      'canonicals',
+      'idempotency_keys',
+    ];
+    expect([...PURGE_PRESERVED]).toEqual(expectedPreserved);
     const purged = erasurePurgedMetadata({
       filesDeleted: 2,
       rowsDeleted: 5,
@@ -59,7 +71,7 @@ describe('allowlist de metadata de auditoria (Pacote B)', () => {
       intentsCompleted: 1,
       intentsNotApplicable: 0,
       purgedAt: '2026-12-14T00:00:00.000Z',
-      preserved: [...PURGE_PRESERVED],
+      preserved: expectedPreserved,
       justification:
         'expurgo por exclusão (D12 §5): job terminal com intenção pending; bytes eliminados',
     });

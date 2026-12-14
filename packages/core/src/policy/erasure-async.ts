@@ -71,10 +71,6 @@ export const ERASURE_ASYNC_LIMITS = {
   maxRequestsPerTick: 100,
   /** Limite de voltas da re-contagem de fechamento (D-9). */
   maxClosingRounds: 3,
-  /** Tetos da tentativa síncrona S1 pós-fechamento (canônicos de W1/S1). */
-  s1TotalBudgetMs: FILE_PURGE_S1_LIMITS.totalBudgetMs,
-  s1PerJobStatementTimeoutMs: FILE_PURGE_S1_LIMITS.perJobStatementTimeoutMs,
-  s1MaxJobsPerRequest: FILE_PURGE_S1_LIMITS.maxJobsPerRequest,
 } as const;
 
 export interface ErasureAsyncLimits {

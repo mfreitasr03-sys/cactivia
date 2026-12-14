@@ -13,12 +13,6 @@ import {
   type SynchronousPurgeResult,
 } from './file-purge';
 
-export {
-  FILE_PURGE_S1_LIMITS,
-  type FilePurgeAggregate,
-  type FilePurgeS1Limits,
-  type SynchronousPurgeResult,
-} from './file-purge';
 import { SuppressionError, type ErasureIdentities } from './suppression';
 import {
   requireKeyring,
