@@ -101,6 +101,8 @@ export async function getImportDiagnostics(
             fileSha256: stats.fileSha256,
             byteSize: stats.byteSize,
             limitations: stats.limitations ?? [],
+            ignoredColumns: stats.ignoredColumns ?? [],
+            discardedColumns: stats.discardedColumns ?? [],
             permissions: stats.permissions,
           }
         : null,

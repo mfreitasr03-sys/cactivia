@@ -75,6 +75,9 @@ export interface ImportJobStats {
   fileSha256: string | null;
   byteSize: number | null;
   limitations: string[];
+  /** Relatório da lista branca: colunas ignoradas/descartadas (só nomes). */
+  ignoredColumns: string[];
+  discardedColumns: { column: string; field: string | null; reason: string }[];
   /** Permissões derivadas na consolidação (§12.8, PR 2.5d). */
   permissions: { granted: number; alreadyReflected: number; blockedByRevocation: number };
 }
@@ -129,6 +132,10 @@ function statsFromCounts(
   counts: Record<string, number>,
   limitations: string[],
   permissions: ImportJobStats['permissions'] = NO_PERMISSIONS,
+  columns: Pick<ImportJobStats, 'ignoredColumns' | 'discardedColumns'> = {
+    ignoredColumns: [],
+    discardedColumns: [],
+  },
 ): ImportJobStats {
   const total = job.row_count ?? Object.values(counts).reduce((a, b) => a + b, 0);
   return {
@@ -143,6 +150,8 @@ function statsFromCounts(
     fileSha256: job.file_sha256,
     byteSize: job.byte_size,
     limitations,
+    ignoredColumns: columns.ignoredColumns,
+    discardedColumns: columns.discardedColumns,
     permissions,
   };
 }
@@ -189,7 +198,12 @@ async function markImportFailed(
 /* ------------------------------------------------------------------ */
 
 type StageOutcome =
-  | { kind: 'staged'; limitations: string[] }
+  | {
+      kind: 'staged';
+      limitations: string[];
+      ignoredColumns: string[];
+      discardedColumns: ImportJobStats['discardedColumns'];
+    }
   | { kind: 'structural_error'; code: string; limitations: string[] }
   | { kind: 'not_found' }
   | { kind: 'not_queued'; jobStatus: string }
@@ -236,7 +250,7 @@ async function stageImport(
     const counts = await countRowsByStatus(tx, jobId);
     const stagedTotal = Object.values(counts).reduce((a, b) => a + b, 0);
     if (job.row_count !== null && stagedTotal === job.row_count && stagedTotal > 0)
-      return { kind: 'staged', limitations: [] } as const;
+      return { kind: 'staged', limitations: [], ignoredColumns: [], discardedColumns: [] } as const;
 
     // [2.7c-3b] Chave persistida barra a reexecução mesmo sem as partes: o
     // expurgo (S1 após exclusão, ou retenção 2.5d) apaga as partes de um
@@ -344,9 +358,15 @@ async function stageImport(
       if (e instanceof IngestionError) structural = e.code;
       else throw e;
     }
-    const limitations = imp.coverage().limitations as unknown as string[];
+    const coverage = imp.coverage();
+    const limitations = coverage.limitations as unknown as string[];
     if (structural) return { kind: 'structural_error', code: structural, limitations } as const;
-    return { kind: 'staged', limitations } as const;
+    return {
+      kind: 'staged',
+      limitations,
+      ignoredColumns: coverage.ignoredColumns,
+      discardedColumns: coverage.discardedColumns,
+    } as const;
   });
 }
 
@@ -1181,7 +1201,10 @@ export async function processImport(
       const limitations = [...staged.limitations];
       if (permissionTotals.blockedByRevocation > 0)
         limitations.push('permission_blocked_by_revocation');
-      const stats = statsFromCounts(job, counts, limitations, permissionTotals);
+      const stats = statsFromCounts(job, counts, limitations, permissionTotals, {
+        ignoredColumns: staged.ignoredColumns,
+        discardedColumns: staged.discardedColumns,
+      });
       // `completed` é estrito (§12.11): qualquer pendência aborta tudo.
       if (stats.pending !== 0) throw new StaleJobStateError();
       await tx.execute(sql`

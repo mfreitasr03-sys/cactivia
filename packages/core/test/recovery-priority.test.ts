@@ -3,7 +3,9 @@ import type { EligibilityDecision } from '../src/policy';
 import {
   aggregateEligibility,
   compareCandidates,
+  completenessScore,
   computePriority,
+  followupContextScore,
   predominantCurrency,
   valuePercentiles,
   valuePercentilesByContact,
@@ -19,13 +21,9 @@ import {
 const AS_OF = new Date('2026-12-12T12:00:00.000Z');
 
 const baseInput: PriorityInput = {
-  universe: 'lead',
-  stage: 'proposal',
-  sufficiencyLevel: 'sufficient',
-  lastInteractionAt: '2026-11-22T00:00:00.000Z',
-  lastPurchaseAt: null,
-  valuePercentile: 80,
-  valueCurrency: 'BRL',
+  completenessScore: 100,
+  contextScore: 80,
+  lastFollowupAt: '2026-11-22T00:00:00.000Z',
 };
 
 function decision(
@@ -44,70 +42,81 @@ function decision(
   };
 }
 
-describe('computePriority (priority@1)', () => {
-  it('soma fatores com teto e detalhe em código, sem valor bruto', () => {
+describe('computePriority (priority@2)', () => {
+  it('soma completude, contexto e tempo desde o último follow-up', () => {
     const r = computePriority(baseInput, AS_OF);
-    // recência 20d → 24; estágio proposal → 25; valor p80 → 12; suficiência → 15.
-    expect(r.score).toBe(24 + 25 + 12 + 15);
-    expect(r.version).toBe('priority@1');
-    expect(r.factors.map((f) => f.code)).toEqual(['recency', 'stage', 'value', 'sufficiency']);
-    expect(r.factors.find((f) => f.code === 'value')!.detail).toBe('value_top_25pct:BRL');
+    // completude 100 → 35; contexto 80 → 28; follow-up há 20d → 12.
+    expect(r.score).toBe(35 + 28 + 12);
+    expect(r.version).toBe('priority@2');
+    expect(r.factors.map((f) => f.code)).toEqual(['completeness', 'context', 'followup_age']);
     expect(JSON.stringify(r.factors)).not.toMatch(/\d{4,}/);
   });
 
-  it('fator ausente vale 0 declarado, nunca estimado', () => {
+  it('sem valor, estágio ou recência de frescor na entrada', () => {
+    expect(Object.keys(baseInput)).toEqual(['completenessScore', 'contextScore', 'lastFollowupAt']);
+  });
+
+  it('sem follow-up registrado vale faixa intermediária declarada', () => {
     const r = computePriority(
-      {
-        universe: 'customer',
-        stage: 'unknown',
-        sufficiencyLevel: 'insufficient',
-        lastInteractionAt: null,
-        lastPurchaseAt: null,
-        valuePercentile: null,
-        valueCurrency: null,
-      },
+      { completenessScore: 0, contextScore: 0, lastFollowupAt: null },
       AS_OF,
     );
-    expect(r.factors).toContainEqual({ code: 'recency', points: 0, detail: 'recency_absent' });
-    expect(r.factors).toContainEqual({ code: 'value', points: 0, detail: 'value_absent' });
     expect(r.factors).toContainEqual({
-      code: 'purchase_recency',
-      points: 0,
-      detail: 'purchase_absent',
+      code: 'followup_age',
+      points: 15,
+      detail: 'followup_absent',
     });
-    expect(r.score).toBe(3);
+    expect(r.score).toBe(15);
   });
 
-  it('faixas de recência nas fronteiras (dia-calendário UTC)', () => {
+  it('lead parado há mais tempo pontua mais (fronteiras UTC)', () => {
     const at = (iso: string) =>
-      computePriority({ ...baseInput, lastInteractionAt: iso }, AS_OF).factors[0]!;
-    expect(at('2026-12-05T23:59:00.000Z').points).toBe(30); // 7 dias de calendário
-    expect(at('2026-12-04T00:00:00.000Z').points).toBe(24); // 8
-    expect(at('2026-11-12T00:00:00.000Z').points).toBe(24); // 30
-    expect(at('2026-11-11T00:00:00.000Z').points).toBe(18); // 31
-    expect(at('2025-12-11T00:00:00.000Z').points).toBe(2); // > 365
+      computePriority({ ...baseInput, lastFollowupAt: iso }, AS_OF).factors[2]!;
+    expect(at('2026-12-05T23:59:00.000Z').points).toBe(5); // 7 dias
+    expect(at('2026-12-04T00:00:00.000Z').points).toBe(12); // 8
+    expect(at('2026-11-11T00:00:00.000Z').points).toBe(20); // 31
+    expect(at('2026-06-01T00:00:00.000Z').points).toBe(30); // > 180
   });
 
-  it('cliente soma tempo desde a compra; lead não tem o fator', () => {
-    const customer = computePriority(
-      { ...baseInput, universe: 'customer', lastPurchaseAt: '2026-06-01T00:00:00.000Z' },
-      AS_OF,
-    );
-    // 2026-06-01 → 2026-12-12 = 194 dias de calendário: faixa 181–365.
-    expect(customer.factors.find((f) => f.code === 'purchase_recency')!.points).toBe(12);
-    const lead = computePriority(baseInput, AS_OF);
-    expect(lead.factors.some((f) => f.code === 'purchase_recency')).toBe(false);
+  it('contexto só de follow-up: legado de estágio/proposta não pontua', () => {
+    const legacyOnly = {
+      interaction_dated: 0,
+      last_interaction_content: 0,
+      opportunity_stage: 15,
+      product_interest: 15,
+      loss_or_outcome: 15,
+      proposal_or_purchase: 10,
+      owner: 5,
+      consistency: 5,
+    };
+    expect(followupContextScore(legacyOnly)).toBe(0);
+    // Renormalização sobre 20+15: só data → 57; só conteúdo → 43.
+    expect(followupContextScore({ interaction_dated: 20 })).toBe(57);
+    expect(followupContextScore({ last_interaction_content: 15 })).toBe(43);
+    // Follow-up completo vale 100 com ou sem legado ao lado.
+    expect(followupContextScore({ interaction_dated: 20, last_interaction_content: 15 })).toBe(100);
+    expect(
+      followupContextScore({ ...legacyOnly, interaction_dated: 20, last_interaction_content: 15 }),
+    ).toBe(100);
+    expect(followupContextScore({})).toBe(0);
   });
 
-  it('sensível fora por construção: a entrada não tem campo sensível', () => {
-    // A garantia é do tipo: PriorityInput não carrega hasSensitiveData,
-    // inferência nem texto livre. Dois contatos idênticos nos campos
-    // declarados têm o mesmo score, qualquer que seja a marca sensível —
-    // ela só aparece como requiresHumanReview/teto no snapshot.
-    const a = computePriority(baseInput, AS_OF);
-    const b = computePriority({ ...baseInput }, AS_OF);
-    expect(a).toEqual(b);
-    expect(Object.keys(baseInput)).not.toContain('hasSensitiveData');
+  it('completude só por presença declarada', () => {
+    expect(
+      completenessScore({
+        hasName: true,
+        hasCompany: true,
+        validChannelTypes: ['whatsapp', 'email'],
+      }),
+    ).toBe(100);
+    expect(completenessScore({ hasName: true, hasCompany: false, validChannelTypes: [] })).toBe(30);
+    expect(
+      completenessScore({
+        hasName: false,
+        hasCompany: false,
+        validChannelTypes: ['email', 'email'],
+      }),
+    ).toBe(25);
   });
 });
 

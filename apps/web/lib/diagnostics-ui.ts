@@ -240,6 +240,8 @@ export const LIMITATION_MESSAGES: Record<string, string> = {
     'Algumas datas de atividades não traziam fuso horário; o fuso da organização foi assumido e registrado.',
   no_external_id:
     'O arquivo não trazia identificador externo dos registros; a conferência de duplicados usou e-mail e telefone.',
+  columns_discarded_whitelist:
+    'Colunas fora da lista branca (nome, telefone, e-mail, empresa e contexto de follow-ups) não entraram nos registros importados e estão listadas no relatório de colunas ignoradas. O arquivo original enviado fica retido até o expurgo, 30 dias após a conclusão da importação (prazo provisório, PD-13), quando as partes do arquivo são apagadas.',
   no_reference_date:
     'O arquivo não trazia data de referência dos registros; em reimportações, a ordem de atualização pode ficar menos precisa.',
 };

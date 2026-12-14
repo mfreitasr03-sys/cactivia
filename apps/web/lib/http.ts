@@ -5,6 +5,7 @@ import { ImportError, type ImportErrorCode } from '@retorna/core/imports';
 import { RecordsError, type RecordsErrorCode } from '@retorna/core/records';
 import { RecoveryError, type RecoveryErrorCode } from '@retorna/core/recovery';
 import { WhatsAppError, type WhatsAppErrorCode } from '@retorna/core/messaging';
+import { DiagnosisError, type DiagnosisErrorCode } from '@retorna/core/diagnosis';
 import { getDb } from './db';
 import { getEnv } from './env';
 import { AuthError } from './auth/errors';
@@ -84,6 +85,16 @@ const WHATSAPP_STATUS: Record<WhatsAppErrorCode, number> = {
   handoff_not_allowed: 409,
 };
 
+const DIAGNOSIS_STATUS: Record<DiagnosisErrorCode, number> = {
+  invalid_input: 400,
+  forbidden: 403,
+  plan_not_found: 404,
+  list_not_found: 404,
+  sending_disabled: 409,
+  not_pending: 409,
+  eligibility_unverified: 409,
+};
+
 const RECOVERY_STATUS: Record<RecoveryErrorCode, number> = {
   invalid_input: 400,
   forbidden: 403,
@@ -100,6 +111,9 @@ export function toErrorResponse(e: unknown) {
   }
   if (e instanceof WhatsAppError) {
     return json({ error: e.code }, WHATSAPP_STATUS[e.code]);
+  }
+  if (e instanceof DiagnosisError) {
+    return json({ error: e.code }, DIAGNOSIS_STATUS[e.code]);
   }
   if (e instanceof RecoveryError) {
     return json({ error: e.code }, RECOVERY_STATUS[e.code]);

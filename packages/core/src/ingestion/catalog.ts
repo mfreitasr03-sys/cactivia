@@ -60,6 +60,56 @@ export const FIELDS: Record<ImportKind, readonly string[]> = {
   activities: ACTIVITY_FIELDS,
 };
 
+/**
+ * Lista branca da nova direção do produto: a importação só grava nome,
+ * telefone, e-mail, empresa e contexto de follow-ups. Os únicos campos fora
+ * desse desenho são o mínimo operacional sem o qual o produto não funciona
+ * com segurança: identificador externo (dedupe), universo (schema da lista)
+ * e evidência de permissão (elegibilidade fail-closed). Todo o resto —
+ * negócio, valor, estágio, documento/segmento da empresa, colunas restritas —
+ * é descartado na fronteira do mapeamento, antes de candidato/staging/raw,
+ * e entra no relatório de colunas ignoradas. O arquivo original enviado
+ * fica retido até o expurgo (30 dias após a conclusão, provisório PD-13). Dados legados já gravados não são
+ * apagados por esta fatia; eles só deixam de alimentar a prioridade.
+ */
+export const WHITELIST_FIELDS: Record<ImportKind, readonly string[]> = {
+  contacts: [
+    'external_id',
+    'full_name',
+    'first_name',
+    'email',
+    'email_secondary',
+    'phone',
+    'phone_secondary',
+    'whatsapp',
+    'universe',
+    'owner_name',
+    'last_interaction_at',
+    'updated_at',
+    'company_name',
+    'permission_purpose',
+    'permission_legal_basis',
+    'permission_captured_at',
+    'permission_evidence',
+  ],
+  activities: [
+    'contact_external_id',
+    'contact_email',
+    'contact_phone',
+    'activity_external_id',
+    'type',
+    'direction',
+    'occurred_at',
+    'author',
+    'summary',
+    'body',
+    'updated_at',
+  ],
+};
+
+export const isWhitelistedField = (kind: ImportKind, field: string) =>
+  WHITELIST_FIELDS[kind].includes(field);
+
 export const CONTACT_IDENTITY_FIELDS = [
   'external_id',
   'email',

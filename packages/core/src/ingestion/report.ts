@@ -1,4 +1,4 @@
-import { FIELDS } from './catalog';
+import { WHITELIST_FIELDS } from './catalog';
 import type { ResolvedMapping } from './mapping';
 import type { CanonicalCandidate } from './types';
 
@@ -16,7 +16,8 @@ export type Limitation =
   | 'no_reference_date'
   | 'no_external_id'
   | 'sensitive_alert_ignored'
-  | 'restricted_columns_present';
+  | 'restricted_columns_present'
+  | 'columns_discarded_whitelist';
 
 export interface CoverageReport {
   rows: number;
@@ -27,6 +28,8 @@ export interface CoverageReport {
   missingFields: string[];
   /** Só nomes: colunas `ignored` não têm conteúdo em nenhum relatório. */
   ignoredColumns: string[];
+  /** Colunas descartadas pela lista branca na fronteira (só nomes/motivo). */
+  discardedColumns: { column: string; field: string | null; reason: string }[];
   alerts: { sensitive: string[]; restricted: string[] };
   issues: Record<string, number>;
   assumptions: Record<string, number>;
@@ -52,8 +55,9 @@ export class CoverageAccumulator {
       rows: 0,
       byStatus: { valid: 0, invalid: 0, skipped: 0, duplicate_in_file: 0, conflict: 0 },
       filled: {},
-      missingFields: FIELDS[m.kind].filter((f) => !m.fieldColumn.has(f)),
+      missingFields: WHITELIST_FIELDS[m.kind].filter((f) => !m.fieldColumn.has(f)),
       ignoredColumns: m.ignoredColumns,
+      discardedColumns: m.discardedColumns,
       alerts: m.alerts,
       issues: {},
       assumptions: {},
@@ -102,18 +106,14 @@ export class CoverageAccumulator {
       ) {
         L.push('no_permission_evidence');
       }
-      if (
-        !['last_interaction_at', 'deal_title', 'deal_stage', 'deal_status', 'deal_closed_at'].some(
-          has,
-        )
-      ) {
+      if (!has('last_interaction_at')) {
         L.push('no_history_fields');
       }
       if (!has('external_id')) L.push('no_external_id');
     } else if (!has('activity_external_id')) L.push('no_external_id');
     if (!has('updated_at')) L.push('no_reference_date');
     if (this.m.alerts.sensitive.length) L.push('sensitive_alert_ignored');
-    if (this.m.restricted.length) L.push('restricted_columns_present');
+    if (this.m.discardedColumns.length) L.push('columns_discarded_whitelist');
     return { ...this.r, limitations: L };
   }
 }

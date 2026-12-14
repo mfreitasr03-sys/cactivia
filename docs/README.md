@@ -43,7 +43,9 @@
 - [Auditoria de telas — segurança e governança](development/auditoria-telas-seguranca.md) — máscara na API, rate limit de auth, pré-sequestro, sessão revalidada, UUID na borda.
 - [Batching da consolidação de importação](development/batching-consolidacao.md) — applyFields, canais, travas e estados finais em lote na mesma transação; benchmark de contagem de queries.
 - [Fase WhatsApp — abordagem, cadência e qualificação](development/whatsapp-abordagem.md) — tela de conversa, cadência de 3, sinais de interesse, handoff só com interesse, provedor Z-API substituível e envio desligado por padrão.
+- [Diagnóstico + bot + relatórios](development/diagnostico-bot-relatorios.md) — diagnóstico ancorado em evidência, bot seleciona e prepara cadência com aprovação humana, relatórios por data; envio desligado.
 - [Auditoria — Pacote C](development/auditoria-pacote-c.md) — MFA TOTP com enrollment e guard liberável, PII fora da fila inbound, segredo do webhook com mínimo de 32 caracteres e cadência por lead.
+- [Importação em lista branca e prioridade sem valor/estágio](development/importacao-lista-branca.md) — descarte na fronteira, relatório de colunas ignoradas e `priority@2`.
 
 ## Decisões abertas
 

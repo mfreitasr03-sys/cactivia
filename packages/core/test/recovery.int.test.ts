@@ -189,7 +189,7 @@ describe('lista de reativação (2.9)', () => {
 
     const detail = await getRecoveryList(webDb, ctx, list.id);
     expect(detail.list.lastCalculatedAt).toBe(AS_OF.toISOString());
-    expect(detail.list.calculationVersion).toContain('priority@1');
+    expect(detail.list.calculationVersion).toContain('priority@2');
     const order = detail.candidates.map((c) => c.contactId);
     expect(order.slice(0, 2)).toEqual([strong, weak]);
     const byId = new Map(detail.candidates.map((c) => [c.contactId, c]));

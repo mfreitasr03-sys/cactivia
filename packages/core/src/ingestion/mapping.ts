@@ -4,6 +4,8 @@ import {
   CONTACT_IDENTITY_FIELDS,
   DEFAULT_VALUE_MAPS,
   FIELDS,
+  WHITELIST_FIELDS,
+  isWhitelistedField,
   SYNONYMS,
   isRestrictedHeader,
   isSpecialCategoryHeader,
@@ -91,8 +93,10 @@ export interface ResolvedMapping {
   /** Colunas `restricted` (D13). */
   restricted: string[];
   options: ParsedMap['options'];
-  /** Colunas `ignored`: nunca alimentam candidato, original, restritos nem contagens. */
+  /** Colunas `ignored` + descartadas pela lista branca: nunca alimentam candidato nem gravação. */
   ignoredColumns: string[];
+  /** Descarte na fronteira (lista branca), só nomes/campo/motivo — nunca valores. */
+  discardedColumns: { column: string; field: string | null; reason: string }[];
   /** Alertas de cabeçalho (proteção adicional), sem valores de células. */
   alerts: { sensitive: string[]; restricted: string[] };
   /** Justificativas de colunas com alerta sensível classificadas como `ignored` (B2). */
@@ -134,8 +138,16 @@ export function resolveMapping(
     throw new IngestionError('sensitive_column_declared', { columns: sensitive });
 
   const fieldOf = new Map<string, string>();
+  const discardedColumns: ResolvedMapping['discardedColumns'] = [];
   for (const [field, column] of Object.entries(map.fields)) {
     if (!allowed.has(field)) throw new IngestionError('unknown_field', { field, kind });
+    // Lista branca: campo fora dela é descartado na fronteira — o valor nunca
+    // é lido para candidato, staging ou raw; só o nome entra no relatório.
+    if (!isWhitelistedField(kind, field)) {
+      if (!headerSet.has(column)) throw new IngestionError('missing_column', { field, column });
+      discardedColumns.push({ column, field, reason: 'outside_whitelist' });
+      continue;
+    }
     if (!headerSet.has(column)) throw new IngestionError('missing_column', { field, column });
     if (fieldOf.has(column)) throw new IngestionError('column_mapped_twice', { column });
     if (cls[column] !== 'standard') {
@@ -147,7 +159,10 @@ export function resolveMapping(
     }
     fieldOf.set(column, field);
   }
-  const unmappedStandard = headers.filter((h) => cls[h] === 'standard' && !fieldOf.has(h));
+  const discardedSet = new Set(discardedColumns.map((d) => d.column));
+  const unmappedStandard = headers.filter(
+    (h) => cls[h] === 'standard' && !fieldOf.has(h) && !discardedSet.has(h),
+  );
   if (unmappedStandard.length)
     throw new IngestionError('standard_column_unmapped', { columns: unmappedStandard });
 
@@ -171,7 +186,7 @@ export function resolveMapping(
       throw new IngestionError('restricted_column_unclassified', { column });
   }
 
-  const has = (f: string) => f in map.fields;
+  const has = (f: string) => [...fieldOf.values()].includes(f);
   if (kind === 'contacts') {
     if (!CONTACT_IDENTITY_FIELDS.some(has)) throw new IngestionError('identity_unmapped', { kind });
     if (!has('universe') && !map.options.universeDefault)
@@ -191,12 +206,21 @@ export function resolveMapping(
     valueMaps[name] = m;
   }
 
+  // Coluna restrita também está fora da lista branca: descartada na
+  // fronteira, sem gravar valor em staging (antes vivia separada, D13).
+  for (const column of headers.filter((h) => cls[h] === 'restricted')) {
+    discardedColumns.push({ column, field: null, reason: 'restricted_outside_whitelist' });
+  }
+  const ignoredColumns = headers.filter(
+    (h) => cls[h] === 'ignored' || discardedColumns.some((d) => d.column === h),
+  );
   return {
     kind,
-    fieldColumn: new Map(Object.entries(map.fields)),
-    restricted: headers.filter((h) => cls[h] === 'restricted'),
+    fieldColumn: new Map([...fieldOf.entries()].map(([column, field]) => [field, column])),
+    restricted: [],
     options: map.options,
-    ignoredColumns: headers.filter((h) => cls[h] === 'ignored'),
+    ignoredColumns,
+    discardedColumns,
     alerts,
     alertJustifications: map.alertJustifications,
     valueMaps,
@@ -228,10 +252,14 @@ export function suggestMapping(
       : isRestrictedHeader(h)
         ? 'restricted'
         : null;
-    out[h] = { suggestedClass: alert, suggestedField: null, alert };
+    out[h] = {
+      suggestedClass: alert === 'restricted' ? 'ignored' : alert,
+      suggestedField: null,
+      alert,
+    };
   }
   const taken = new Set<string>();
-  for (const field of FIELDS[kind] as readonly CanonicalField[]) {
+  for (const field of WHITELIST_FIELDS[kind] as readonly CanonicalField[]) {
     const keys = [field.replace(/_/g, ' '), ...(SYNONYMS[field] ?? [])].map(comparisonKey);
     const hit = headers.find(
       (h) => !taken.has(h) && out[h]!.alert === null && keys.includes(comparisonKey(h)),

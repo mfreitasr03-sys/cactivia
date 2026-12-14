@@ -9,7 +9,14 @@ export interface ShellOrg {
 }
 
 type ActiveKey =
-  'organizacoes' | 'inicio' | 'reativacao' | 'membros' | 'importacoes' | 'contatos' | 'conta';
+  | 'organizacoes'
+  | 'inicio'
+  | 'reativacao'
+  | 'relatorios'
+  | 'membros'
+  | 'importacoes'
+  | 'contatos'
+  | 'conta';
 
 interface NavItem {
   key: ActiveKey;
@@ -58,6 +65,11 @@ const ICONS: Record<ActiveKey, ReactNode> = {
     <svg {...iconProps}>
       <path d="M4 6.5h16M4 12h10M4 17.5h7" />
       <path d="m16.5 15.5 2 2 3.5-4" />
+    </svg>
+  ),
+  relatorios: (
+    <svg {...iconProps}>
+      <path d="M5 20V10M12 20V4M19 20v-7" />
     </svg>
   ),
   membros: (
@@ -109,6 +121,13 @@ function navItems(org?: ShellOrg): NavItem[] {
       label: 'Importações',
       href: `/o/${org.id}/importacoes`,
       icon: ICONS.importacoes,
+    },
+    {
+      key: 'relatorios',
+      label: 'Relatórios',
+      href: `/o/${org.id}/relatorios`,
+      icon: ICONS.relatorios,
+      hideOnMobile: true,
     },
     {
       key: 'membros',

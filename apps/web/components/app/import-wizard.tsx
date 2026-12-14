@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ACTIVITY_FIELDS, CONTACT_FIELDS, type ImportKind } from '@retorna/core/ingestion';
+import type { ImportKind } from '@retorna/core/ingestion';
 import { Alert } from '../ui/alert';
 import { Button } from '../ui/button';
 import { Field, Input, Select } from '../ui/field';
@@ -21,6 +21,7 @@ import {
   statusLabel,
   isTerminalStatus,
   WIZARD_STEPS,
+  wizardFieldOptions,
   wizardStep,
   type MappingDraft,
 } from '../../lib/imports-ui';
@@ -165,7 +166,7 @@ export function ImportWizard({
   const declarationBlocked = declarationVersions.length === 0;
 
   const base = `/api/organizations/${orgId}/imports`;
-  const fields = kind === 'contacts' ? CONTACT_FIELDS : ACTIVITY_FIELDS;
+  const fields = wizardFieldOptions(kind);
   const flow = flowRef.current;
 
   async function onFileChosen(chosen: File | null) {
