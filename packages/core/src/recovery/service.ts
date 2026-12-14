@@ -13,8 +13,9 @@ import {
   PRIORITY_VERSION,
   aggregateEligibility,
   compareCandidates,
+  completenessScore,
   computePriority,
-  valuePercentilesByContact,
+  followupContextScore,
   type PriorityFactor,
 } from './priority';
 
@@ -434,8 +435,14 @@ export async function calculateRecoveryList(
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`recovery_list:${listId}`}))`);
     const list = await readList(tx, listId);
 
-    const { rows: contacts } = await tx.execute<{ id: string; universe: 'customer' | 'lead' }>(
-      sql`select id, universe from app.contacts
+    const { rows: contacts } = await tx.execute<{
+      id: string;
+      universe: 'customer' | 'lead';
+      fullName: string | null;
+      companyId: string | null;
+    }>(
+      sql`select id, universe, full_name as "fullName", company_id as "companyId"
+            from app.contacts
            where universe = ${list.universe} order by id`,
     );
     if (contacts.length > RECOVERY_CALCULATION_MAX_CONTACTS) {
@@ -494,61 +501,10 @@ export async function calculateRecoveryList(
       decisionsByContact.set(d.contactId, listForContact);
     }
 
-    // Deal relevante por contato (valor da prioridade, D-4): aberto mais
-    // recente; sem aberto, o mais recente. Recorte no asOf como no contexto.
-    const { rows: dealRows } =
-      contactIds.length === 0
-        ? {
-            rows: [] as {
-              contactId: string;
-              amount: string | null;
-              currency: string | null;
-              status: string | null;
-              openedAt: string | null;
-              closedAt: string | null;
-              id: string;
-            }[],
-          }
-        : await tx.execute<{
-            contactId: string;
-            amount: string | null;
-            currency: string | null;
-            status: string | null;
-            openedAt: string | null;
-            closedAt: string | null;
-            id: string;
-          }>(sql`
-            select contact_id as "contactId", amount::text as amount, currency, status,
-                   opened_at::text as "openedAt", closed_at::text as "closedAt", id
-              from app.deals
-             where contact_id in (${sql.join(
-               contactIds.map((id) => sql`${id}`),
-               sql`, `,
-             )})
-               and coalesce(opened_at, created_at) <= ${asOf.toISOString()}::timestamptz`);
-    const relevantDeal = new Map<string, { amount: number | null; currency: string | null }>();
-    {
-      const byContact = new Map<string, typeof dealRows>();
-      for (const d of dealRows) {
-        const arr = byContact.get(d.contactId) ?? [];
-        arr.push(d);
-        byContact.set(d.contactId, arr);
-      }
-      for (const [contactId, deals] of byContact) {
-        const key = (d: (typeof dealRows)[number]) =>
-          `${d.status === 'open' ? '1' : '0'}|${d.closedAt ?? d.openedAt ?? ''}|${d.id}`;
-        const best = [...deals].sort((a, b) => (key(a) > key(b) ? -1 : 1))[0]!;
-        relevantDeal.set(contactId, {
-          amount: best.amount === null ? null : Number(best.amount),
-          currency: best.currency,
-        });
-      }
-    }
-
     // Contexto de todos (análise ≠ autorização), com dedupe da 2.8.
     interface Prepared {
       contactId: string;
-      universe: 'customer' | 'lead';
+      completeness: number;
       aggregated: ReturnType<typeof aggregateEligibility>;
       snapshotId: string;
       pkg: ContextPackage;
@@ -561,26 +517,18 @@ export async function calculateRecoveryList(
       });
       prepared.push({
         contactId: contact.id,
-        universe: contact.universe,
+        completeness: completenessScore({
+          hasName: Boolean(contact.fullName?.trim()),
+          hasCompany: contact.companyId !== null,
+          validChannelTypes: destinations
+            .filter((d) => d.contactId === contact.id && d.isValid)
+            .map((d) => d.channel),
+        }),
         aggregated: aggregateEligibility(decisionsByContact.get(contact.id) ?? [], list.channels),
         snapshotId: snapshot.snapshotId,
         pkg: snapshot.package,
       });
     }
-
-    // Valor relativo (D-4): percentil dentro da lista calculada, só entre
-    // elegíveis com valor positivo e moeda explícita na moeda predominante;
-    // valor sem moeda nunca ganha pontos (moeda nunca assumida) e o resto
-    // vale 0 declarado.
-    const { currency, percentileByContact } = valuePercentilesByContact(
-      prepared
-        .filter((p) => p.aggregated.result === 'eligible')
-        .map((p) => ({
-          contactId: p.contactId,
-          amount: relevantDeal.get(p.contactId)?.amount ?? null,
-          currency: relevantDeal.get(p.contactId)?.currency ?? null,
-        })),
-    );
 
     const counts = { total: 0, eligible: 0, blocked: 0, ineligible: 0, unknown: 0 };
     for (const p of prepared) {
@@ -591,13 +539,9 @@ export async function calculateRecoveryList(
         agg.result === 'eligible'
           ? computePriority(
               {
-                universe: p.universe,
-                stage: p.pkg.stage,
-                sufficiencyLevel: p.pkg.sufficiency.level,
-                lastInteractionAt: factDate(p.pkg, 'last_interaction'),
-                lastPurchaseAt: factDate(p.pkg, 'purchase'),
-                valuePercentile: percentileByContact.get(p.contactId) ?? null,
-                valueCurrency: percentileByContact.has(p.contactId) ? currency : null,
+                completenessScore: p.completeness,
+                contextScore: followupContextScore(p.pkg.sufficiency.breakdown),
+                lastFollowupAt: factDate(p.pkg, 'last_interaction'),
               },
               asOf,
             )

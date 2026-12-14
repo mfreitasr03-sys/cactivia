@@ -5,6 +5,7 @@ import {
   isTerminalStatus,
   parseHeaders,
   planParts,
+  wizardFieldOptions,
   statusCategory,
   statusLabel,
   PART_BYTES,
@@ -46,6 +47,29 @@ describe('imports-ui: cabeçalhos e mapeamento', () => {
     expect(parseHeaders('')).toEqual([]);
   });
 
+  it('opções do wizard são só a lista branca, sem negócio/valor/estágio', () => {
+    const contacts = wizardFieldOptions('contacts');
+    expect(contacts).toContain('full_name');
+    expect(contacts).toContain('whatsapp');
+    expect(contacts).toContain('company_name');
+    for (const fora of [
+      'deal_external_id',
+      'deal_title',
+      'deal_stage',
+      'deal_status',
+      'deal_amount',
+      'deal_currency',
+      'company_document',
+      'company_segment',
+      'lifecycle_stage',
+    ]) {
+      expect(contacts).not.toContain(fora);
+    }
+    const activities = wizardFieldOptions('activities');
+    expect(activities).toContain('summary');
+    expect(activities).not.toContain('deal_external_id');
+  });
+
   it('rascunho usa as sugestões da ingestão e o mapa final tem o formato v1', () => {
     const headers = ['nome', 'email', 'obs'];
     const draft = draftMapping('contacts', headers);
@@ -73,7 +97,7 @@ import {
 
 describe('imports-ui: apresentação F3', () => {
   it('tipo em linguagem simples; desconhecido como veio', () => {
-    expect(kindLabel('contacts')).toBe('Contatos e negócios');
+    expect(kindLabel('contacts')).toBe('Contatos');
     expect(kindLabel('activities')).toBe('Atividades e histórico');
     expect(kindLabel('outro')).toBe('outro');
   });

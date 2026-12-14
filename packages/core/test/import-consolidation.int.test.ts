@@ -277,8 +277,16 @@ describe('consolidação (PR 2.5c)', () => {
     expect(await countWhere(org.orgId, 'contacts')).toBe(2);
     expect(await countWhere(org.orgId, 'companies')).toBe(1);
     expect(await countWhere(org.orgId, 'contact_channels')).toBe(4);
-    expect(await countWhere(org.orgId, 'deals')).toBe(1);
-    expect(await countWhere(org.orgId, 'external_refs')).toBe(3);
+    // Lista branca: negócio/valor/etapa e documento da empresa são
+    // descartados na fronteira — nenhum deal nasce da importação e as
+    // colunas descartadas aparecem no relatório do job (só nomes/motivo).
+    expect(await countWhere(org.orgId, 'deals')).toBe(0);
+    expect(await countWhere(org.orgId, 'external_refs')).toBe(2);
+    if (outcome.status === 'completed') {
+      expect(outcome.stats.discardedColumns.map((d) => d.column)).toEqual(
+        expect.arrayContaining(['cnpj', 'negocio_id', 'negocio', 'valor', 'etapa']),
+      );
+    }
     expect(await countWhere(org.orgId, 'field_observations', 'and applied = true')).toBeGreaterThan(
       0,
     );

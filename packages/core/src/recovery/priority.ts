@@ -1,76 +1,40 @@
-import type { ContextPackage } from '../context';
 import type { EligibilityDecision, EligibilityReason, EligibilityResult } from '../policy';
 
 /**
- * Etapa 2.9 — prioridade determinística e explicável (D10, decisões D-4/D-5
- * aprovadas por Marlon em 2026-12-12).
+ * Prioridade determinística e explicável.
  *
- * Função pura sobre campos declarados do `ContextPackage` (2.8) e do deal
- * relevante: nunca texto livre, nunca inferência, nunca dado sensível
- * (D13). Dois contatos idênticos exceto `has_sensitive_data` têm o mesmo
- * score — a marca só liga revisão humana e o teto de estratégia já aplicado
- * no snapshot. Fator sem dado vale 0 e aparece como ausente; nada é
- * estimado. Pesos e faixas são PROPOSTA versionada (`priority@1`), a
- * calibrar com base real; mudança só com nova versão e registro.
+ * `priority@2` (nova direção do produto): sem valor de negócio, sem estágio
+ * e sem recência de interação como sinal de frescor. A ordem vem de três
+ * fatores declarados — completude do cadastro (nome/empresa/canais),
+ * contexto de follow-ups (suficiência do snapshot) e tempo desde o último
+ * follow-up (lead parado há mais tempo sobe). Listas já calculadas guardam
+ * fatores/versão próprios e não mudam até o recálculo explícito: a transição
+ * não quebra lista existente, e os rótulos antigos seguem legíveis na tela.
+ * Fator sem dado vale o declarado na faixa, nunca estimado.
  */
 
-export const PRIORITY_VERSION = 'priority@1';
+export const PRIORITY_VERSION = 'priority@2';
 
 export interface PriorityConfig {
   version: typeof PRIORITY_VERSION;
-  /** Tetos por fator: nenhum fator sozinho decide a lista (D-4). */
-  caps: {
-    recency: number;
-    stage: number;
-    value: number;
-    purchaseRecency: number;
-    sufficiency: number;
-  };
-  /** Faixas de dias (diferença de datas UTC, como o engine 1.1.0). */
-  recencyBands: { maxDays: number; points: number; code: string }[];
-  purchaseBands: { maxDays: number; points: number; code: string }[];
-  stagePoints: Record<string, number>;
-  sufficiencyPoints: Record<ContextPackage['sufficiency']['level'], number>;
-  /** Faixas de percentil do valor dentro da lista/moeda predominante. */
-  valueBands: { minPercentile: number; points: number; code: string }[];
+  caps: { completeness: number; context: number; followupAge: number };
+  /** Faixas de dias desde o último follow-up: mais tempo parado, mais pontos. */
+  followupAgeBands: { maxDays: number; points: number; code: string }[];
+  /** Sem follow-up registrado: parado sem data — faixa intermediária declarada. */
+  followupAbsentPoints: number;
 }
 
-export const PRIORITY_CONFIG_V1: PriorityConfig = {
+export const PRIORITY_CONFIG_V2: PriorityConfig = {
   version: PRIORITY_VERSION,
-  caps: { recency: 30, stage: 25, value: 15, purchaseRecency: 15, sufficiency: 15 },
-  recencyBands: [
-    { maxDays: 7, points: 30, code: 'recency_0_7d' },
-    { maxDays: 30, points: 24, code: 'recency_8_30d' },
-    { maxDays: 90, points: 18, code: 'recency_31_90d' },
-    { maxDays: 180, points: 12, code: 'recency_91_180d' },
-    { maxDays: 365, points: 6, code: 'recency_181_365d' },
-    { maxDays: Number.POSITIVE_INFINITY, points: 2, code: 'recency_over_365d' },
+  caps: { completeness: 35, context: 35, followupAge: 30 },
+  followupAgeBands: [
+    { maxDays: 7, points: 5, code: 'followup_0_7d' },
+    { maxDays: 30, points: 12, code: 'followup_8_30d' },
+    { maxDays: 90, points: 20, code: 'followup_31_90d' },
+    { maxDays: 180, points: 26, code: 'followup_91_180d' },
+    { maxDays: Number.POSITIVE_INFINITY, points: 30, code: 'followup_over_180d' },
   ],
-  purchaseBands: [
-    { maxDays: 180, points: 15, code: 'purchase_0_180d' },
-    { maxDays: 365, points: 12, code: 'purchase_181_365d' },
-    { maxDays: 730, points: 8, code: 'purchase_366_730d' },
-    { maxDays: Number.POSITIVE_INFINITY, points: 4, code: 'purchase_over_730d' },
-  ],
-  stagePoints: {
-    proposal: 25,
-    negotiating: 20,
-    customer_inactive: 18,
-    contacted: 12,
-    lost: 10,
-    customer_active: 8,
-    new: 5,
-    won: 0,
-    unknown: 0,
-  },
-  sufficiencyPoints: { sufficient: 15, partial: 9, insufficient: 3 },
-  valueBands: [
-    { minPercentile: 90, points: 15, code: 'value_top_10pct' },
-    { minPercentile: 75, points: 12, code: 'value_top_25pct' },
-    { minPercentile: 50, points: 9, code: 'value_top_50pct' },
-    { minPercentile: 25, points: 6, code: 'value_top_75pct' },
-    { minPercentile: 0, points: 3, code: 'value_present' },
-  ],
+  followupAbsentPoints: 15,
 };
 
 export interface PriorityFactor {
@@ -87,25 +51,33 @@ export interface PriorityResult {
 }
 
 /**
- * Entrada declarada da prioridade. Não há campo sensível, inferência ou
- * texto livre aqui — por construção, não por disciplina de quem chama.
+ * Entrada declarada da prioridade. Não há valor, estágio, texto livre nem
+ * dado sensível aqui — por construção, não por disciplina de quem chama.
  */
 export interface PriorityInput {
-  universe: 'customer' | 'lead';
-  stage: string;
-  sufficiencyLevel: ContextPackage['sufficiency']['level'];
-  /** Data do fato `last_interaction` do snapshot, se existir. */
-  lastInteractionAt: string | null;
-  /** Data do fato `purchase` do snapshot, se existir. */
-  lastPurchaseAt: string | null;
-  /**
-   * Percentil (0–100) do valor do deal relevante dentro da lista calculada,
-   * só na moeda predominante (D-4). `null` = sem valor comparável (deal sem
-   * amount, moeda minoritária ou sem deal): fator vale 0 declarado.
-   */
-  valuePercentile: number | null;
-  /** Moeda do deal relevante quando o percentil existe; só para o detalhe. */
-  valueCurrency: string | null;
+  /** Completude do cadastro 0–100 (nome, empresa, canais válidos). */
+  completenessScore: number;
+  /** Contexto só de follow-ups 0–100 (ver followupContextScore). */
+  contextScore: number;
+  /** Data do último follow-up/interação registrada, se existir. */
+  lastFollowupAt: string | null;
+}
+
+/**
+ * Contexto da prioridade: só follow-up, renormalizado para 0–100.
+ *
+ * A suficiência do snapshot (2.8) mistura componentes legados de negócio —
+ * estágio da oportunidade, produto, perda/desfecho, proposta/compra,
+ * responsável e consistência (que pode cair por divergência de estágio).
+ * Nada disso alimenta a `priority@2`: entram apenas interação datada
+ * (20 na rubrica) e conteúdo da última interação (15), renormalizados
+ * sobre o teto dos dois (35). Breakdown só com legado vale 0; follow-up
+ * completo vale 100 com ou sem legado ao lado.
+ */
+export function followupContextScore(breakdown: Record<string, number>): number {
+  const dated = Math.min(20, Math.max(0, breakdown.interaction_dated ?? 0));
+  const content = Math.min(15, Math.max(0, breakdown.last_interaction_content ?? 0));
+  return Math.round(((dated + content) / 35) * 100);
 }
 
 const DAY_MS = 86_400_000;
@@ -125,69 +97,61 @@ function bandPoints(
   return { points: 0, code: 'absent' };
 }
 
+const clampScore = (v: number) => Math.min(100, Math.max(0, Math.round(v)));
+
+function scaledFactor(code: string, score: number, cap: number): PriorityFactor {
+  const s = clampScore(score);
+  const detail = s >= 75 ? `${code}_high` : s >= 40 ? `${code}_medium` : `${code}_low`;
+  return { code, points: Math.round((s / 100) * cap), detail };
+}
+
 export function computePriority(
   input: PriorityInput,
   asOf: Date,
-  config: PriorityConfig = PRIORITY_CONFIG_V1,
+  config: PriorityConfig = PRIORITY_CONFIG_V2,
 ): PriorityResult {
-  const factors: PriorityFactor[] = [];
-
-  if (input.lastInteractionAt) {
-    const days = Math.max(0, daysBetweenUtc(input.lastInteractionAt, asOf));
-    const band = bandPoints(config.recencyBands, days);
+  const factors: PriorityFactor[] = [
+    scaledFactor('completeness', input.completenessScore, config.caps.completeness),
+    scaledFactor('context', input.contextScore, config.caps.context),
+  ];
+  if (input.lastFollowupAt) {
+    const days = Math.max(0, daysBetweenUtc(input.lastFollowupAt, asOf));
+    const band = bandPoints(config.followupAgeBands, days);
     factors.push({
-      code: 'recency',
-      points: Math.min(band.points, config.caps.recency),
+      code: 'followup_age',
+      points: Math.min(band.points, config.caps.followupAge),
       detail: band.code,
     });
   } else {
-    factors.push({ code: 'recency', points: 0, detail: 'recency_absent' });
-  }
-
-  factors.push({
-    code: 'stage',
-    points: Math.min(config.stagePoints[input.stage] ?? 0, config.caps.stage),
-    detail: `stage_${input.stage}`,
-  });
-
-  if (input.valuePercentile !== null) {
-    const band =
-      config.valueBands.find((b) => input.valuePercentile! >= b.minPercentile) ??
-      config.valueBands[config.valueBands.length - 1]!;
     factors.push({
-      code: 'value',
-      points: Math.min(band.points, config.caps.value),
-      detail: input.valueCurrency ? `${band.code}:${input.valueCurrency}` : band.code,
+      code: 'followup_age',
+      points: config.followupAbsentPoints,
+      detail: 'followup_absent',
     });
-  } else {
-    factors.push({ code: 'value', points: 0, detail: 'value_absent' });
   }
-
-  if (input.universe === 'customer') {
-    if (input.lastPurchaseAt) {
-      const days = Math.max(0, daysBetweenUtc(input.lastPurchaseAt, asOf));
-      const band = bandPoints(config.purchaseBands, days);
-      factors.push({
-        code: 'purchase_recency',
-        points: Math.min(band.points, config.caps.purchaseRecency),
-        detail: band.code,
-      });
-    } else {
-      factors.push({ code: 'purchase_recency', points: 0, detail: 'purchase_absent' });
-    }
-  }
-
-  factors.push({
-    code: 'sufficiency',
-    points: Math.min(config.sufficiencyPoints[input.sufficiencyLevel], config.caps.sufficiency),
-    detail: `sufficiency_${input.sufficiencyLevel}`,
-  });
-
   return {
     score: factors.reduce((sum, f) => sum + f.points, 0),
     factors,
     version: config.version,
   };
+}
+
+/**
+ * Completude do cadastro (0–100), só presença declarada: nome 30, empresa 25,
+ * canal válido abordável 25, segundo tipo de canal válido 20.
+ */
+export function completenessScore(input: {
+  hasName: boolean;
+  hasCompany: boolean;
+  validChannelTypes: readonly string[];
+}): number {
+  const types = new Set(input.validChannelTypes);
+  return (
+    (input.hasName ? 30 : 0) +
+    (input.hasCompany ? 25 : 0) +
+    (types.size >= 1 ? 25 : 0) +
+    (types.size >= 2 ? 20 : 0)
+  );
 }
 
 /**

@@ -2,6 +2,7 @@ import {
   detectDelimiter,
   isSpecialCategoryHeader,
   suggestMapping,
+  WHITELIST_FIELDS,
   type ColumnMap,
   type ImportKind,
 } from '@retorna/core/ingestion';
@@ -26,6 +27,15 @@ export function planParts(fileSize: number): number[] {
     remaining -= size;
   }
   return parts;
+}
+
+/**
+ * Opções de campo do wizard: só a lista branca do tipo de arquivo.
+ * Campo fora dela (negócio, valor, estágio, documento/segmento) nem é
+ * oferecido para mapeamento — a coluna fica ignorada/descartada.
+ */
+export function wizardFieldOptions(kind: ImportKind): readonly string[] {
+  return WHITELIST_FIELDS[kind];
 }
 
 const TERMINAL = new Set(['completed', 'failed', 'canceled']);
@@ -94,7 +104,8 @@ export function draftMapping(kind: ImportKind, headers: readonly string[]): Mapp
     } else if (s?.alert === 'sensitive') {
       classByHeader[h] = 'sensitive';
     } else if (s?.alert === 'restricted') {
-      classByHeader[h] = 'restricted';
+      // Lista branca: restrita é descartada na fronteira, não gravada.
+      classByHeader[h] = 'ignored';
     } else {
       classByHeader[h] = 'ignored';
     }
@@ -130,7 +141,7 @@ export function buildColumnMap(headers: readonly string[], draft: MappingDraft):
  */
 
 export const KIND_LABELS: Record<string, string> = {
-  contacts: 'Contatos e negócios',
+  contacts: 'Contatos',
   activities: 'Atividades e histórico',
 };
 
@@ -231,7 +242,7 @@ export function fieldLabel(field: string): string {
 
 export const CLASS_LABELS: Record<string, string> = {
   standard: 'Mapeada para um campo',
-  restricted: 'Restrita (uso interno, sem contato)',
+  restricted: 'Restrita (descartada na fronteira)',
   sensitive: 'Sensível (rejeita a importação)',
   ignored: 'Ignorar',
 };

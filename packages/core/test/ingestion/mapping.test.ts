@@ -36,8 +36,11 @@ const with_ = (over: (m: ReturnType<typeof base>) => void) => {
 describe('classificação explícita de todas as colunas (A9)', () => {
   it('válida: restritas, ignoradas e alertas resolvidos', () => {
     const m = resolveMapping('contacts', H, base());
-    expect(m.restricted).toEqual(['Reclamações']);
-    expect(m.ignoredColumns).toEqual(['Nome', 'Celular', 'Cidade', 'Saúde', 'Obs']);
+    expect(m.restricted).toEqual([]);
+    expect(m.discardedColumns).toEqual([
+      { column: 'Reclamações', field: null, reason: 'restricted_outside_whitelist' },
+    ]);
+    expect(m.ignoredColumns).toEqual(['Nome', 'Celular', 'Cidade', 'Saúde', 'Reclamações', 'Obs']);
     expect(m.alerts).toEqual({ sensitive: ['Saúde'], restricted: ['Reclamações'] });
     expect(m.alertJustifications).toEqual(JUST);
   });
@@ -237,14 +240,15 @@ describe('informação restrita (D13, regras anteriores)', () => {
       ).restricted,
     ).toEqual([]);
   });
-  it('qualquer coluna pode ser marcada como restrita', () => {
-    expect(
-      resolveMapping(
-        'contacts',
-        H,
-        with_((m) => (m.columns['Obs'] = 'restricted')),
-      ).restricted,
-    ).toEqual(['Reclamações', 'Obs']);
+  it('coluna restrita é descartada na fronteira e relatada', () => {
+    const m = resolveMapping(
+      'contacts',
+      H,
+      with_((m) => (m.columns['Obs'] = 'restricted')),
+    );
+    expect(m.restricted).toEqual([]);
+    expect(m.discardedColumns.map((d) => d.column)).toEqual(['Reclamações', 'Obs']);
+    expect(m.ignoredColumns).toContain('Obs');
   });
 });
 
@@ -345,7 +349,7 @@ describe('sugestões (pendentes de confirmação)', () => {
       Tipo: { suggestedClass: 'standard', suggestedField: 'universe', alert: null },
       Cidade: { suggestedClass: null, suggestedField: null, alert: null },
       Saúde: { suggestedClass: 'sensitive', suggestedField: null, alert: 'sensitive' },
-      Reclamações: { suggestedClass: 'restricted', suggestedField: null, alert: 'restricted' },
+      Reclamações: { suggestedClass: 'ignored', suggestedField: null, alert: 'restricted' },
       Obs: { suggestedClass: null, suggestedField: null, alert: null },
     });
   });

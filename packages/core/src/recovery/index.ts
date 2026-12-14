@@ -3,11 +3,13 @@
 // rascunho, sem ativação nem envio (D11); prioridade determinística e
 // explicada só para elegíveis (D10); sensível fora da prioridade (D13).
 export {
-  PRIORITY_CONFIG_V1,
+  PRIORITY_CONFIG_V2,
+  completenessScore,
   PRIORITY_VERSION,
   aggregateEligibility,
   compareCandidates,
   computePriority,
+  followupContextScore,
   daysBetweenUtc,
   predominantCurrency,
   valuePercentiles,
