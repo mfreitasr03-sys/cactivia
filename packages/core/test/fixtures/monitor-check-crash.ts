@@ -16,7 +16,7 @@ import { runMonitorCheck, type MonitorCheckpoint } from '../../src/imports/monit
 
 const requested = process.env['MONITOR_TEST_CRASH_CHECKPOINT'];
 
-function crashAt(point: MonitorCheckpoint): void {
+function crashAt(point: MonitorCheckpoint): undefined {
   if (requested === point) process.kill(process.pid, 'SIGKILL');
 }
 

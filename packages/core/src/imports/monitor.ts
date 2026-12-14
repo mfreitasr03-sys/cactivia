@@ -139,10 +139,11 @@ export interface RunMonitorCheckOptions {
    * Callback neutro de checkpoint (SLOP-04b): chamado sincronamente em
    * `after-lock` (após o advisory lock, dentro da transação) e em
    * `after-commit` (imediatamente após o COMMIT, antes do ping). NÃO é
-   * aguardado e NÃO suporta callbacks assíncronos; uma exceção síncrona
+   * aguardado e NÃO suporta callbacks assíncronos (o retorno `undefined`
+   * rejeita callback `async` em tempo de tipo); uma exceção síncrona
    * é isolada e nunca altera o fluxo, o veredito ou o resultado.
    */
-  onCheckpoint?: (point: MonitorCheckpoint) => void;
+  onCheckpoint?: (point: MonitorCheckpoint) => undefined;
 }
 
 function logJson(event: string, fields: Record<string, unknown>): void {

@@ -53,6 +53,21 @@ const BASE_OPTS = {
   maxErasureRequestAgeMinutes: 30,
 } as const;
 
+/**
+ * SLOP-04b R-1 — teste de tipos do `onCheckpoint`: callback síncrono que
+ * lança é aceito; callback `async` é rejeitado pelo TypeScript (retorno
+ * `undefined`). Se o `async` passar a ser aceito, o `@ts-expect-error`
+ * abaixo vira erro de compilação e o typecheck falha.
+ */
+type OnCheckpoint = NonNullable<Parameters<typeof runMonitorCheck>[1]['onCheckpoint']>;
+const syncThrowingCheckpoint: OnCheckpoint = (point) => {
+  if (point === 'after-lock') throw new Error('callback explodiu');
+};
+// @ts-expect-error callback async não é aceito: onCheckpoint retorna undefined
+const asyncCheckpoint: OnCheckpoint = async () => {};
+void syncThrowingCheckpoint;
+void asyncCheckpoint;
+
 const CLI_ARGS = [
   '--max-pending-age-minutes',
   '30',
@@ -761,6 +776,53 @@ describe('G-21/G-22 — T3/T4 crash', () => {
 });
 
 describe('G-21/G-22 — onCheckpoint que lança (SLOP-04b)', () => {
+  it('exceção síncrona em after-lock não vira error, não faz rollback e a recuperação segue correta', async () => {
+    await seedAllOkWorld();
+    const stub = await startStub({ status: 200 });
+    try {
+      const outcome = await runMonitorCheck(monitorDb, {
+        ...BASE_OPTS,
+        heartbeatUrl: stub.url,
+        onCheckpoint: (point) => {
+          if (point === 'after-lock') throw new Error('callback explodiu');
+        },
+      });
+      // Fluxo normal continua: sem error, sem rollback indevido da
+      // transação (a linha é persistida) e com ping.
+      expect(outcome).toMatchObject({
+        event: 'monitor_check_completed',
+        verdict: 'ok',
+        heartbeatPinged: true,
+        alertDue: false,
+        exitCode: 0,
+      });
+      expect(stub.hits()).toBe(1);
+      const runs = await listMonitorRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ verdict: 'ok', alertDue: false, heartbeatPinged: true });
+
+      // Recuperação: a execução seguinte, sem callback, conclui normal e
+      // persiste a segunda linha sem duplicar alerta.
+      const next = await runMonitorCheck(monitorDb, {
+        ...BASE_OPTS,
+        heartbeatUrl: stub.url,
+      });
+      expect(next).toMatchObject({
+        event: 'monitor_check_completed',
+        verdict: 'ok',
+        heartbeatPinged: true,
+        alertDue: false,
+        exitCode: 0,
+      });
+      expect(stub.hits()).toBe(2);
+      const runsAfter = await listMonitorRuns();
+      expect(runsAfter).toHaveLength(2);
+      expect(runsAfter[1]).toMatchObject({ verdict: 'ok', alertDue: false, heartbeatPinged: true });
+    } finally {
+      await stub.close();
+    }
+  });
+
   it('exceção síncrona em after-commit não altera veredito, exit code nem linha persistida', async () => {
     await seedAllOkWorld();
     const stub = await startStub({ status: 200 });
