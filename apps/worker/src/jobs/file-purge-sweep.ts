@@ -8,7 +8,7 @@ import {
   type ImportPublisher,
 } from '@retorna/core/imports';
 import { purgeStaleWhatsAppInboundEvents } from '@retorna/core/messaging';
-import type { Database } from '@retorna/db';
+import { pgErrorCode, type Database } from '@retorna/db';
 
 /**
  * Handler da fila `retorna-file-purge-sweep` (Etapa 2.7c-3, B1 — §5.4).
@@ -33,16 +33,6 @@ export interface FilePurgeSweepHandlerOptions {
    * (testes unitários do sweep), o reconciliador não roda.
    */
   importPublisher?: ImportPublisher;
-}
-
-function pgCode(e: unknown): string | undefined {
-  let code = (e as { code?: string }).code;
-  let cause = (e as { cause?: unknown }).cause;
-  while (!code && cause && typeof cause === 'object') {
-    code = (cause as { code?: string }).code;
-    cause = (cause as { cause?: unknown }).cause;
-  }
-  return code;
 }
 
 export function filePurgeSweepHandler(db: Database, opts: FilePurgeSweepHandlerOptions = {}) {
@@ -108,7 +98,7 @@ export function filePurgeSweepHandler(db: Database, opts: FilePurgeSweepHandlerO
               JSON.stringify({
                 event: 'import_reconcile_failed',
                 sweepJobId,
-                code: pgCode(e),
+                code: pgErrorCode(e),
               }),
             );
           }
@@ -128,7 +118,7 @@ export function filePurgeSweepHandler(db: Database, opts: FilePurgeSweepHandlerO
             JSON.stringify({
               event: 'whatsapp_inbound_stale_purge_failed',
               sweepJobId,
-              code: pgCode(e),
+              code: pgErrorCode(e),
             }),
           );
         }
@@ -159,7 +149,7 @@ export function filePurgeSweepHandler(db: Database, opts: FilePurgeSweepHandlerO
             sweepJobId,
             startedAt: new Date(startedAt).toISOString(),
             ms: Date.now() - startedAt,
-            code: pgCode(e),
+            code: pgErrorCode(e),
           }),
         );
         throw e;

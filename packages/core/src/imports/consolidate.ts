@@ -4,7 +4,7 @@
 // docs/development/etapa-2.md §12.10).
 import { sql } from 'drizzle-orm';
 import { QUEUES, type SuppressionKeyring } from '@retorna/config';
-import { runIdempotent, withTenant, type Database, type Tx } from '@retorna/db';
+import { pgErrorCode, runIdempotent, withTenant, type Database, type Tx } from '@retorna/db';
 import { recordAudit } from '../audit';
 import {
   IngestionError,
@@ -951,11 +951,6 @@ class StaleJobStateError extends Error {
   }
 }
 
-function pgCode(e: unknown): string | undefined {
-  const err = e as { code?: string; cause?: { code?: string } };
-  return err?.cause?.code ?? err?.code;
-}
-
 export interface ProcessImportOptions {
   /** Última tentativa da fila: esgotadas as retentativas, falha vira definitiva. */
   isLastAttempt?: boolean;
@@ -1239,7 +1234,7 @@ export async function processImport(
     return { status: 'completed', stats: idem.result.stats };
   } catch (e) {
     if (e instanceof StaleJobStateError) throw new ImportError('concurrent_modification');
-    const code = pgCode(e);
+    const code = pgErrorCode(e);
     if (code === '23505' || code === '40P01' || code === '40001')
       throw new ImportError('concurrent_modification');
     if (opts.isLastAttempt) {
