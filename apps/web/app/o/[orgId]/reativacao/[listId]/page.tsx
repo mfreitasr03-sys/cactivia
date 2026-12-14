@@ -184,6 +184,12 @@ export default async function ReativacaoListaPage({
             bloqueado(s) · {counts.ineligible} sem permissão · {counts.unknown} não confirmado(s).
           </p>
           {canWrite ? <RecalculateButton orgId={orgId} listId={listId} /> : null}
+          <PendingLink
+            href={`/o/${orgId}/reativacao/${listId}/diagnostico`}
+            className="inline-flex min-h-12 items-center rounded-full border border-linha bg-superficie px-4 text-sm font-semibold"
+          >
+            Diagnóstico e bot
+          </PendingLink>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <PendingLink className={chip(!filter)} href={hrefFor({ filtro: '' })}>

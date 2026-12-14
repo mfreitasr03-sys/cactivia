@@ -232,6 +232,13 @@
       "when": 1797264227000,
       "tag": "0032_etapa2_titular_retencao",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797350000000,
+      "tag": "0033_diagnostico_bot_relatorios",
+      "breakpoints": true
     }
   ]
 }
