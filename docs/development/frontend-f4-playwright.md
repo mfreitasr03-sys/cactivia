@@ -66,3 +66,8 @@ Mesmos requisitos de `pnpm test:browser` (Supabase local + web no ar +
 `playwright install chromium`), ver README. Para um projeto só:
 `pnpm --filter @retorna/web exec playwright test --project=mobile`
 (a dependência `desktop` roda antes, por desenho).
+
+Os projetos de fluxos compartilham uma sessão por projeto (login único no
+`beforeAll`, mais o login pela interface do primeiro teste): o rate limit
+real de login é 10 por e-mail em 15 minutos, e um login por teste
+estouraria o limite no segundo projeto.
