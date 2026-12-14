@@ -806,7 +806,6 @@ describe('2.7c-5 — M8 e tenancy/privilégios (T9–T10)', () => {
       skewWindowMinutes: 60,
       maxErasureRequestAgeMinutes: 30,
       dryRun: true,
-      appEnv: 'test',
     };
     const breach = await runMonitorCheck(monitorDb, opts);
     expect(breach.checks!.m8.status).toBe('breach');

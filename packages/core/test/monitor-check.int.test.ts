@@ -19,7 +19,9 @@ import { urls } from './env';
  * O executor roda de duas formas: em processo, via `runMonitorCheck` com o
  * papel real `retorna_monitor` (DATABASE_URL_MONITOR), e como subprocesso,
  * via o CLI `scripts/monitor-check.ts` (tsx) — o CLI é o caminho que
- * exercita exit code, sinais de kill e os hooks MONITOR_CRASH_POINT.
+ * exercita exit code e sinais de kill. Os cenários de crash T3/T4 rodam
+ * no fixture `test/fixtures/monitor-check-crash.ts` (SLOP-04b), que
+ * injeta `onCheckpoint`; o CLI de produção não injeta callback.
  *
  * Isolamento: `beforeEach` restaura o "mundo do monitor" (TRUNCATE das
  * tabelas de expurgo + DELETE de jobs/warnings/instâncias/linhas de
@@ -49,8 +51,22 @@ const BASE_OPTS = {
   maxHeartbeatAgeSeconds: 90,
   skewWindowMinutes: 60,
   maxErasureRequestAgeMinutes: 30,
-  appEnv: 'test',
 } as const;
+
+/**
+ * SLOP-04b R-1 — teste de tipos do `onCheckpoint`: callback síncrono que
+ * lança é aceito; callback `async` é rejeitado pelo TypeScript (retorno
+ * `undefined`). Se o `async` passar a ser aceito, o `@ts-expect-error`
+ * abaixo vira erro de compilação e o typecheck falha.
+ */
+type OnCheckpoint = NonNullable<Parameters<typeof runMonitorCheck>[1]['onCheckpoint']>;
+const syncThrowingCheckpoint: OnCheckpoint = (point) => {
+  if (point === 'after-lock') throw new Error('callback explodiu');
+};
+// @ts-expect-error callback async não é aceito: onCheckpoint retorna undefined
+const asyncCheckpoint: OnCheckpoint = async () => {};
+void syncThrowingCheckpoint;
+void asyncCheckpoint;
 
 const CLI_ARGS = [
   '--max-pending-age-minutes',
@@ -109,7 +125,10 @@ interface CliResult {
   stderr: string;
 }
 
-function spawnCli(envOverride: Record<string, string | undefined> = {}): {
+function spawnCli(
+  envOverride: Record<string, string | undefined> = {},
+  script: string = 'scripts/monitor-check.ts',
+): {
   child: ChildProcess;
   done: Promise<CliResult>;
 } {
@@ -118,7 +137,7 @@ function spawnCli(envOverride: Record<string, string | undefined> = {}): {
     if (v === undefined) delete env[k];
     else env[k] = v;
   }
-  const child = spawn(tsx, ['scripts/monitor-check.ts', ...CLI_ARGS], {
+  const child = spawn(tsx, [script, ...(script === 'scripts/monitor-check.ts' ? CLI_ARGS : [])], {
     cwd: join(repoRoot, 'packages/core'),
     env,
     // Grupo próprio: o tsx executa o script num processo-filho node; matar
@@ -139,9 +158,14 @@ function spawnCli(envOverride: Record<string, string | undefined> = {}): {
   return { child, done };
 }
 
-async function runCli(envOverride: Record<string, string | undefined> = {}): Promise<CliResult> {
-  return spawnCli(envOverride).done;
+async function runCli(
+  envOverride: Record<string, string | undefined> = {},
+  script?: string,
+): Promise<CliResult> {
+  return spawnCli(envOverride, script).done;
 }
+
+const CRASH_FIXTURE = 'test/fixtures/monitor-check-crash.ts';
 
 /** Mata o grupo inteiro do CLI (tsx + o node-filho que roda o script). */
 function killProcessGroup(child: ChildProcess): void {
@@ -154,7 +178,7 @@ function killProcessGroup(child: ChildProcess): void {
 }
 
 /**
- * O hook de crash mata o processo com SIGKILL, mas o tsx executa o script
+ * O fixture de crash mata o processo com SIGKILL, mas o tsx executa o script
  * num processo-filho node: o filho morre por sinal e o tsx sai com 137
  * (128+9). Aceita as duas superfícies do mesmo fato.
  */
@@ -661,10 +685,13 @@ describe('G-21/G-22 — T3/T4 crash', () => {
     await seedAllOkWorld();
     const stub = await startStub({ status: 200 });
     try {
-      const r = await runCli({
-        UPTIMEROBOT_HEARTBEAT_URL: stub.url,
-        MONITOR_CRASH_POINT: 'after-lock',
-      });
+      const r = await runCli(
+        {
+          UPTIMEROBOT_HEARTBEAT_URL: stub.url,
+          MONITOR_TEST_CRASH_CHECKPOINT: 'after-lock',
+        },
+        CRASH_FIXTURE,
+      );
       expectKilled(r);
       expect(await listMonitorRuns()).toHaveLength(0);
       expect(stub.hits()).toBe(0);
@@ -686,10 +713,13 @@ describe('G-21/G-22 — T3/T4 crash', () => {
     await seedPendingBreach(ctx, 90);
     const stub = await startStub({ status: 200 });
     try {
-      const r = await runCli({
-        UPTIMEROBOT_HEARTBEAT_URL: stub.url,
-        MONITOR_CRASH_POINT: 'after-commit',
-      });
+      const r = await runCli(
+        {
+          UPTIMEROBOT_HEARTBEAT_URL: stub.url,
+          MONITOR_TEST_CRASH_CHECKPOINT: 'after-commit',
+        },
+        CRASH_FIXTURE,
+      );
       expectKilled(r);
       const runs = await listMonitorRuns();
       expect(runs).toHaveLength(1);
@@ -743,6 +773,82 @@ describe('G-21/G-22 — T3/T4 crash', () => {
       await stub.close();
     }
   }, 60_000);
+});
+
+describe('G-21/G-22 — onCheckpoint que lança (SLOP-04b)', () => {
+  it('exceção síncrona em after-lock não vira error, não faz rollback e a recuperação segue correta', async () => {
+    await seedAllOkWorld();
+    const stub = await startStub({ status: 200 });
+    try {
+      const outcome = await runMonitorCheck(monitorDb, {
+        ...BASE_OPTS,
+        heartbeatUrl: stub.url,
+        onCheckpoint: (point) => {
+          if (point === 'after-lock') throw new Error('callback explodiu');
+        },
+      });
+      // Fluxo normal continua: sem error, sem rollback indevido da
+      // transação (a linha é persistida) e com ping.
+      expect(outcome).toMatchObject({
+        event: 'monitor_check_completed',
+        verdict: 'ok',
+        heartbeatPinged: true,
+        alertDue: false,
+        exitCode: 0,
+      });
+      expect(stub.hits()).toBe(1);
+      const runs = await listMonitorRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ verdict: 'ok', alertDue: false, heartbeatPinged: true });
+
+      // Recuperação: a execução seguinte, sem callback, conclui normal e
+      // persiste a segunda linha sem duplicar alerta.
+      const next = await runMonitorCheck(monitorDb, {
+        ...BASE_OPTS,
+        heartbeatUrl: stub.url,
+      });
+      expect(next).toMatchObject({
+        event: 'monitor_check_completed',
+        verdict: 'ok',
+        heartbeatPinged: true,
+        alertDue: false,
+        exitCode: 0,
+      });
+      expect(stub.hits()).toBe(2);
+      const runsAfter = await listMonitorRuns();
+      expect(runsAfter).toHaveLength(2);
+      expect(runsAfter[1]).toMatchObject({ verdict: 'ok', alertDue: false, heartbeatPinged: true });
+    } finally {
+      await stub.close();
+    }
+  });
+
+  it('exceção síncrona em after-commit não altera veredito, exit code nem linha persistida', async () => {
+    await seedAllOkWorld();
+    const stub = await startStub({ status: 200 });
+    try {
+      const outcome = await runMonitorCheck(monitorDb, {
+        ...BASE_OPTS,
+        heartbeatUrl: stub.url,
+        onCheckpoint: (point) => {
+          if (point === 'after-commit') throw new Error('callback explodiu');
+        },
+      });
+      expect(outcome).toMatchObject({
+        event: 'monitor_check_completed',
+        verdict: 'ok',
+        heartbeatPinged: true,
+        alertDue: false,
+        exitCode: 0,
+      });
+      expect(stub.hits()).toBe(1);
+      const runs = await listMonitorRuns();
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({ verdict: 'ok', alertDue: false, heartbeatPinged: true });
+    } finally {
+      await stub.close();
+    }
+  });
 });
 
 describe('G-21/G-22 — T5/T6 ping', () => {
