@@ -418,7 +418,10 @@ export interface ProcessErasureRequestOptions {
   limits?: ErasureAsyncLimits;
   /** Orçamento restante do tique (ms); sem ele, o orçamento próprio. */
   timeBudgetMs?: number;
-  /** Somente testes: para após N chamadas de fase (crash entre fases). */
+  /**
+   * Limite injetável: para após N chamadas de fase. Não é um hook
+   * exclusivo de teste.
+   */
   maxPhaseCalls?: number;
   executor?: 'tick' | 'manual';
 }

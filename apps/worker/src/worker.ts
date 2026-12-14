@@ -30,20 +30,29 @@ export interface WorkerOptions {
   /** Keyring de supressão (Etapa 2.7c-2): obrigatório — o gate falha fechado sem ele. */
   suppressionKeyring: SuppressionKeyring;
   name?: string;
-  /** Somente para testes (intervalos curtos de supervisão). */
+  /**
+   * Configuração injetável do pg-boss: sobrescreve os padrões de
+   * supervisão/conexão definidos em `createWorker`. Não é um hook
+   * exclusivo de teste.
+   */
   bossOverrides?: Partial<ConstructorOptions>;
+  /**
+   * Configuração: intervalo de polling das filas, em segundos
+   * (padrão: 2). Não é um hook exclusivo de teste.
+   */
   pollingIntervalSeconds?: number;
   /** Somente testes: fila alternativa e simulação de processamento longo. */
   testQueueName?: string;
   testHoldTransactionMs?: number;
   /** Somente testes: segura a transação de consolidação da importação. */
   importHoldTransactionMs?: number;
-  /** Somente testes: expressão cron do sweep (ex.: `* * * * *`); o padrão é G-20. */
+  /**
+   * Configuração: expressão cron do sweep; o padrão é G-20
+   * (`FILE_PURGE_SWEEP_CRON`). Não é um hook exclusivo de teste.
+   */
   sweepCronOverride?: string;
   /** Somente testes: pausa entre jobs do sweep (simula tique longo). */
   sweepHoldBetweenJobsMs?: number;
-  /** Somente testes: expressão cron do executor assíncrono. */
-  erasureCronOverride?: string;
   /**
    * Retenção parametrizada (2.7c-4): prazos em dias definidos por env.
    * Ausente/vazio = nenhum expurgo executa (fail-closed, PD-13 aberto).
@@ -108,7 +117,7 @@ export function createWorker(opts: WorkerOptions) {
       },
       {
         queue: QUEUES.erasureAsync.name,
-        cron: opts.erasureCronOverride ?? ERASURE_ASYNC_CRON,
+        cron: ERASURE_ASYNC_CRON,
         options: ERASURE_ASYNC_SCHEDULE_OPTIONS,
         failedEvent: 'worker.erasure_async_schedule_failed',
       },
