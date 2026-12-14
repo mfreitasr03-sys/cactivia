@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { approveDiagnosisPlan } from '@retorna/core/diagnosis';
 import { requireUser } from '../../../../../../../lib/auth/session';
 import { assertUuidParams, handle, json, readJson } from '../../../../../../../lib/http';
+import { getSuppressionKeyring } from '../../../../../../../lib/suppression';
 
 /** Aprovação humana da seleção e das mensagens. Envio continua desligado. */
 export async function POST(
@@ -21,6 +22,7 @@ export async function POST(
         contactIds: Array.isArray(body.contactIds) ? (body.contactIds as string[]) : [],
         messagesApproved: body.messagesApproved === true,
       },
+      getSuppressionKeyring(),
     );
     return json({ plan });
   });

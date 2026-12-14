@@ -2,9 +2,12 @@ import { sql } from 'drizzle-orm';
 import { withMember, type Database, type MemberRole } from '@retorna/db';
 import { recordAudit } from '../audit';
 import type { EvidenceRef } from '../context';
+import type { SuppressionKeyring } from '@retorna/config';
+import { evaluateContactEligibilityInTx } from '../policy';
 import {
   getRecoveryCandidate,
   getRecoveryList,
+  RECOVERY_PURPOSE,
   RecoveryError,
   type RecoveryCandidateDetail,
   type RecoveryCandidateView,
@@ -26,7 +29,8 @@ export type DiagnosisErrorCode =
   | 'plan_not_found'
   | 'list_not_found'
   | 'sending_disabled'
-  | 'not_pending';
+  | 'not_pending'
+  | 'eligibility_unverified';
 
 export class DiagnosisError extends Error {
   constructor(
@@ -71,11 +75,92 @@ export interface DiagnosisPlanPayload {
   selectionApproved?: string[];
 }
 
+/**
+ * Payload persistido SEM PII duplicada: só ids e metadados. Nome, fato e
+ * corpo da mensagem NÃO são copiados para `diagnosis_plans` — a tela
+ * reconstrói do candidato/contexto atuais na leitura; contato excluído
+ * vira candidato indisponível, sem resíduo de nome/fato/corpo no plano.
+ */
+export interface StoredPlanCandidate {
+  contactId: string;
+  priorityScore: number | null;
+  factIds: string[];
+  insufficiency: { level: string; score: number };
+}
+
+export interface StoredDiagnosisPlanPayload {
+  candidates: StoredPlanCandidate[];
+  excludedForReview: number;
+  sendingEnabled: false;
+  selectionApproved?: string[];
+}
+
+export function toStoredPlanCandidate(c: PlanCandidate): StoredPlanCandidate {
+  return {
+    contactId: c.contactId,
+    priorityScore: c.priorityScore,
+    factIds: [...new Set(c.messages.flatMap((m) => m.factIds))],
+    insufficiency: {
+      level: c.diagnosis.insufficiency.level,
+      score: c.diagnosis.insufficiency.score,
+    },
+  };
+}
+
+/** Normaliza payload novo ou legado (legado tinha PII; aqui ela é descartada). */
+export function normalizeStoredPayload(raw: unknown): StoredDiagnosisPlanPayload {
+  const obj = (raw ?? {}) as Record<string, unknown>;
+  const list = Array.isArray(obj.candidates) ? obj.candidates : [];
+  const candidates: StoredPlanCandidate[] = list.flatMap((item) => {
+    const c = (item ?? {}) as Record<string, unknown>;
+    if (typeof c.contactId !== 'string') return [];
+    const messages = Array.isArray(c.messages) ? c.messages : [];
+    const factIds = Array.isArray(c.factIds)
+      ? c.factIds.filter((x): x is string => typeof x === 'string')
+      : [
+          ...new Set(
+            messages.flatMap((m) => {
+              const ids = (m as Record<string, unknown>)?.factIds;
+              return Array.isArray(ids)
+                ? ids.filter((x): x is string => typeof x === 'string')
+                : [];
+            }),
+          ),
+        ];
+    const ins = (c.diagnosis as Record<string, unknown>)?.insufficiency as
+      Record<string, unknown> | undefined;
+    const storedIns = c.insufficiency as Record<string, unknown> | undefined;
+    return [
+      {
+        contactId: c.contactId,
+        priorityScore: typeof c.priorityScore === 'number' ? c.priorityScore : null,
+        factIds,
+        insufficiency: {
+          level: String(storedIns?.level ?? ins?.level ?? 'insufficient'),
+          score: Number(storedIns?.score ?? ins?.score ?? 0) || 0,
+        },
+      },
+    ];
+  });
+  return {
+    candidates,
+    excludedForReview: Number(obj.excludedForReview ?? 0) || 0,
+    sendingEnabled: false,
+    ...(Array.isArray(obj.selectionApproved)
+      ? {
+          selectionApproved: obj.selectionApproved.filter(
+            (x): x is string => typeof x === 'string',
+          ),
+        }
+      : {}),
+  };
+}
+
 export interface DiagnosisPlanView {
   id: string;
   listId: string;
   status: 'pending_approval' | 'approved' | 'rejected';
-  payload: DiagnosisPlanPayload;
+  payload: unknown;
   createdBy: string;
   approvedBy: string | null;
   approvedAt: string | null;
@@ -191,7 +276,7 @@ type PlanRow = {
   id: string;
   listId: string;
   status: DiagnosisPlanView['status'];
-  payload: DiagnosisPlanPayload;
+  payload: unknown;
   createdBy: string;
   approvedBy: string | null;
   approvedAt: string | null;
@@ -204,15 +289,59 @@ const PLAN_COLUMNS = sql`
   approved_by as "approvedBy", approved_at::text as "approvedAt",
   created_at::text as "createdAt", updated_at::text as "updatedAt"`;
 
-function toView(row: PlanRow): DiagnosisPlanView {
+function toView(row: PlanRow, candidates: PlanCandidate[]): DiagnosisPlanView {
+  const stored = normalizeStoredPayload(row.payload);
   return {
-    ...row,
+    id: row.id,
+    listId: row.listId,
+    status: row.status,
+    createdBy: row.createdBy,
+    approvedBy: row.approvedBy,
     approvedAt: row.approvedAt ? new Date(row.approvedAt).toISOString() : null,
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
-    payload: { ...row.payload, sendingEnabled: false },
+    payload: {
+      candidates,
+      excludedForReview: stored.excludedForReview,
+      sendingEnabled: false,
+      ...(stored.selectionApproved ? { selectionApproved: stored.selectionApproved } : {}),
+    },
     sendingEnabled: false,
   };
+}
+
+function unavailableCandidate(stored: StoredPlanCandidate): PlanCandidate {
+  return {
+    contactId: stored.contactId,
+    fullName: null,
+    priorityScore: stored.priorityScore,
+    diagnosis: {
+      summary: 'Contato não está mais disponível na lista; diagnóstico não reconstruído.',
+      followups: [],
+      insufficiency: {
+        level: stored.insufficiency.level,
+        score: stored.insufficiency.score,
+        unknowns: [],
+        declared: 'Candidato indisponível (excluído ou fora da lista): nada é afirmado.',
+      },
+    },
+    messages: [],
+  };
+}
+
+/** Reconstrói nome/fato/corpo do estado atual; nada disso vive no payload. */
+async function hydratePlan(db: Database, ctx: Ctx, row: PlanRow): Promise<DiagnosisPlanView> {
+  const stored = normalizeStoredPayload(row.payload);
+  const candidates: PlanCandidate[] = [];
+  for (const item of stored.candidates) {
+    try {
+      const detail = await getRecoveryCandidate(db, ctx, row.listId, item.contactId);
+      candidates.push(buildCandidateDiagnosis(detail));
+    } catch {
+      candidates.push(unavailableCandidate(item));
+    }
+  }
+  return toView(row, candidates);
 }
 
 export async function prepareDiagnosisPlan(
@@ -240,7 +369,11 @@ export async function prepareDiagnosisPlan(
     const candidateDetail = await getRecoveryCandidate(db, ctx, listId, candidate.contactId);
     candidates.push(buildCandidateDiagnosis(candidateDetail));
   }
-  const payload: DiagnosisPlanPayload = { candidates, excludedForReview, sendingEnabled: false };
+  const payload: StoredDiagnosisPlanPayload = {
+    candidates: candidates.map(toStoredPlanCandidate),
+    excludedForReview,
+    sendingEnabled: false,
+  };
   return withMember(db, ctx, async (tx, member) => {
     assertWriteRole(member.role);
     const { rows } = await tx.execute<PlanRow>(sql`
@@ -248,7 +381,7 @@ export async function prepareDiagnosisPlan(
       values (${ctx.organizationId}, ${listId}, 'pending_approval',
               ${JSON.stringify(payload)}::jsonb, ${ctx.userId})
       returning ${PLAN_COLUMNS}`);
-    const plan = toView(rows[0]!);
+    const plan = toView(rows[0]!, candidates);
     await recordAudit(tx, {
       organizationId: ctx.organizationId,
       actor: { type: 'user', id: ctx.userId },
@@ -266,12 +399,15 @@ export async function listDiagnosisPlans(
   ctx: Ctx,
   listId: string,
 ): Promise<DiagnosisPlanView[]> {
-  return withMember(db, ctx, async (tx) => {
+  const rows = await withMember(db, ctx, async (tx) => {
     const { rows } = await tx.execute<PlanRow>(sql`
       select ${PLAN_COLUMNS} from app.diagnosis_plans
        where list_id = ${listId} order by created_at desc limit 20`);
-    return rows.map(toView);
+    return rows;
   });
+  const plans: DiagnosisPlanView[] = [];
+  for (const row of rows) plans.push(await hydratePlan(db, ctx, row));
+  return plans;
 }
 
 export async function getDiagnosisPlan(
@@ -279,12 +415,13 @@ export async function getDiagnosisPlan(
   ctx: Ctx,
   planId: string,
 ): Promise<DiagnosisPlanView> {
-  return withMember(db, ctx, async (tx) => {
+  const row = await withMember(db, ctx, async (tx) => {
     const { rows } = await tx.execute<PlanRow>(sql`
       select ${PLAN_COLUMNS} from app.diagnosis_plans where id = ${planId}`);
     if (!rows[0]) throw new DiagnosisError('plan_not_found', 'Plano não encontrado.');
-    return toView(rows[0]);
+    return rows[0];
   });
+  return hydratePlan(db, ctx, row);
 }
 
 export async function approveDiagnosisPlan(
@@ -292,6 +429,7 @@ export async function approveDiagnosisPlan(
   ctx: Ctx,
   planId: string,
   input: { contactIds: string[]; messagesApproved: boolean },
+  keyring: SuppressionKeyring | null = null,
 ): Promise<DiagnosisPlanView> {
   if (!input.messagesApproved || input.contactIds.length === 0) {
     throw new DiagnosisError(
@@ -299,7 +437,7 @@ export async function approveDiagnosisPlan(
       'Aprovação exige seleção não vazia e confirmação das mensagens.',
     );
   }
-  return withMember(db, ctx, async (tx, member) => {
+  const updatedRow = await withMember(db, ctx, async (tx, member) => {
     assertWriteRole(member.role);
     const { rows } = await tx.execute<PlanRow>(sql`
       select ${PLAN_COLUMNS} from app.diagnosis_plans where id = ${planId} for update`);
@@ -308,13 +446,71 @@ export async function approveDiagnosisPlan(
     if (row.status !== 'pending_approval') {
       throw new DiagnosisError('not_pending', 'Plano já foi decidido.');
     }
-    const allowed = new Set(row.payload.candidates.map((c) => c.contactId));
+    const stored = normalizeStoredPayload(row.payload);
+    const allowed = new Set(stored.candidates.map((c) => c.contactId));
     const selection = [...new Set(input.contactIds)];
     if (selection.some((id) => !allowed.has(id))) {
       throw new DiagnosisError('invalid_input', 'Seleção fora do plano preparado.');
     }
-    const payload: DiagnosisPlanPayload = {
-      ...row.payload,
+    // Revalidação fail-closed no ato da aprovação: candidato atual,
+    // canal WhatsApp escolhido, sem revisão humana, sem abordagem
+    // terminal e elegibilidade vigente (permissão + supressão via
+    // keyring). Qualquer dúvida recusa a aprovação inteira.
+    if (!keyring) {
+      throw new DiagnosisError(
+        'eligibility_unverified',
+        'Elegibilidade não verificável agora (supressão indisponível); aprovação recusada.',
+      );
+    }
+    for (const contactId of selection) {
+      const { rows: cand } = await tx.execute<{
+        chosenChannelId: string | null;
+        chosenChannel: string | null;
+        requiresHumanReview: boolean;
+      }>(sql`
+        select chosen_channel_id as "chosenChannelId", chosen_channel as "chosenChannel",
+               requires_human_review as "requiresHumanReview"
+          from app.recovery_candidates
+         where list_id = ${row.listId} and contact_id = ${contactId}`);
+      const candidate = cand[0];
+      if (
+        !candidate?.chosenChannelId ||
+        candidate.chosenChannel !== 'whatsapp' ||
+        candidate.requiresHumanReview
+      ) {
+        throw new DiagnosisError(
+          'eligibility_unverified',
+          'Candidato não está mais elegível para aprovação; prepare um novo plano.',
+        );
+      }
+      const { rows: approaches } = await tx.execute<{ status: string }>(sql`
+        select status from app.whatsapp_approaches
+         where contact_id = ${contactId}
+           and contact_channel_id = ${candidate.chosenChannelId}`);
+      if (
+        approaches[0] &&
+        ['opted_out', 'not_interested', 'handed_off', 'cadence_exhausted'].includes(
+          approaches[0].status,
+        )
+      ) {
+        throw new DiagnosisError(
+          'eligibility_unverified',
+          'Abordagem já encerrada para um contato selecionado; aprovação recusada.',
+        );
+      }
+      const eligibility = await evaluateContactEligibilityInTx(tx, ctx.organizationId, keyring, {
+        contactChannelId: candidate.chosenChannelId,
+        purpose: RECOVERY_PURPOSE,
+      });
+      if (eligibility.result !== 'eligible') {
+        throw new DiagnosisError(
+          'eligibility_unverified',
+          'Elegibilidade não confirmada para um contato selecionado; aprovação recusada.',
+        );
+      }
+    }
+    const payload: StoredDiagnosisPlanPayload = {
+      ...stored,
       selectionApproved: selection,
       sendingEnabled: false,
     };
@@ -332,8 +528,9 @@ export async function approveDiagnosisPlan(
       entityId: planId,
       metadata: { listId: row.listId, candidateCount: selection.length },
     });
-    return toView(updated[0]!);
+    return updated[0]!;
   });
+  return hydratePlan(db, ctx, updatedRow);
 }
 
 export async function rejectDiagnosisPlan(
@@ -341,7 +538,7 @@ export async function rejectDiagnosisPlan(
   ctx: Ctx,
   planId: string,
 ): Promise<DiagnosisPlanView> {
-  return withMember(db, ctx, async (tx, member) => {
+  const updatedRow = await withMember(db, ctx, async (tx, member) => {
     assertWriteRole(member.role);
     const { rows } = await tx.execute<PlanRow>(sql`
       select ${PLAN_COLUMNS} from app.diagnosis_plans where id = ${planId} for update`);
@@ -361,10 +558,14 @@ export async function rejectDiagnosisPlan(
       action: 'diagnosis_plan.rejected',
       entityType: 'diagnosis_plan',
       entityId: planId,
-      metadata: { listId: row.listId, candidateCount: row.payload.candidates.length },
+      metadata: {
+        listId: row.listId,
+        candidateCount: normalizeStoredPayload(row.payload).candidates.length,
+      },
     });
-    return toView(updated[0]!);
+    return updated[0]!;
   });
+  return hydratePlan(db, ctx, updatedRow);
 }
 
 /** Disparo não existe nesta fatia — aprovado ou não, nada sai. */
@@ -397,6 +598,8 @@ export interface PipelineSnapshot {
 export interface ApproachReport {
   from: string;
   to: string;
+  /** Dias são dias UTC, explicitamente — não o fuso da organização. */
+  timezone: 'UTC';
   definitions: Record<
     | 'contacted'
     | 'replies'
@@ -414,14 +617,14 @@ export interface ApproachReport {
 }
 
 export const REPORT_DEFINITIONS: ApproachReport['definitions'] = {
-  contacted: 'Abordagens distintas com mensagem de saída aceita pelo provedor no dia.',
+  contacted: 'Contato feito = 1ª mensagem da cadência enviada no dia (UTC), por abordagem.',
   replies: 'Mensagens recebidas no dia.',
   handedOff: 'Abordagens entregues ao vendedor no dia (handoff após interesse).',
-  lostExplicit: 'Perda declarada: recusa explícita ou opt-out registrados no dia.',
-  lostExhausted: 'Silêncio: cadência de 3 mensagens esgotada sem resposta no dia.',
+  lostExplicit: 'Perda declarada: recusa explícita ou opt-out recebidos no dia (UTC).',
+  lostExhausted: 'Silêncio: 3ª mensagem enviada no dia (UTC) e cadência esgotada sem resposta.',
   optOuts: 'Pedidos de saída (opt-out) registrados no dia.',
   pipeline:
-    'Pipeline por contagem de estado interno (selecionado → aprovado → abordado → respondeu → qualificado), sem valor em R$ até integrar o CRM.',
+    'Pipeline é foto do estado interno atual (não é do período): selecionado → aprovado (seleção aprovada) → abordado → respondeu → qualificado, sem valor em R$ até integrar o CRM.',
 };
 
 export interface ApproachReportRow {
@@ -447,6 +650,15 @@ function parseDay(value: string): number {
   return ms;
 }
 
+/** Valida formato e período ANTES de qualquer query. */
+export function validateReportPeriod(from: string, to: string): void {
+  const fromMs = parseDay(from);
+  const toMs = parseDay(to);
+  if (toMs < fromMs || (toMs - fromMs) / DAY_MS > 365) {
+    throw new DiagnosisError('invalid_input', 'Período inválido (máximo de 366 dias).');
+  }
+}
+
 /** Agregação pura: dias sem movimento entram com zero (vazio honesto). */
 export function aggregateApproachReport(
   rows: ApproachReportRow[],
@@ -460,11 +672,9 @@ export function aggregateApproachReport(
     qualified: 0,
   },
 ): ApproachReport {
+  validateReportPeriod(from, to);
   const fromMs = parseDay(from);
   const toMs = parseDay(to);
-  if (toMs < fromMs || (toMs - fromMs) / DAY_MS > 365) {
-    throw new DiagnosisError('invalid_input', 'Período inválido (máximo de 366 dias).');
-  }
   const byDate = new Map(rows.map((r) => [r.date, r]));
   const days: ApproachReportDay[] = [];
   for (let ms = fromMs; ms <= toMs; ms += DAY_MS) {
@@ -492,7 +702,16 @@ export function aggregateApproachReport(
     { contacted: 0, replies: 0, handedOff: 0, lostExplicit: 0, lostExhausted: 0, optOuts: 0 },
   );
   const empty = Object.values(totals).every((n) => n === 0);
-  return { from, to, definitions: REPORT_DEFINITIONS, days, totals, pipeline, empty };
+  return {
+    from,
+    to,
+    timezone: 'UTC',
+    definitions: REPORT_DEFINITIONS,
+    days,
+    totals,
+    pipeline,
+    empty,
+  };
 }
 
 export async function getApproachReport(
@@ -500,8 +719,7 @@ export async function getApproachReport(
   ctx: Ctx,
   input: { from: string; to: string },
 ): Promise<ApproachReport> {
-  parseDay(input.from);
-  parseDay(input.to);
+  validateReportPeriod(input.from, input.to);
   const { rows, pipeline } = await withMember(db, ctx, async (tx) => {
     const { rows } = await tx.execute<ApproachReportRow & Record<string, unknown>>(sql`
       with days as (
@@ -509,30 +727,47 @@ export async function getApproachReport(
       )
       select to_char(d.day, 'YYYY-MM-DD') as date,
         (select count(distinct m.approach_id)::int from app.whatsapp_messages m
-          where m.direction = 'outbound' and m.status in ('sent', 'delivered', 'read')
-            and coalesce(m.sent_at, m.created_at) >= d.day
-            and coalesce(m.sent_at, m.created_at) < d.day + interval '1 day') as contacted,
+          where m.direction = 'outbound' and m.cadence_step = 1
+            and m.status in ('sent', 'delivered', 'read')
+            and coalesce(m.sent_at, m.created_at) >= (d.day::timestamp at time zone 'UTC')
+            and coalesce(m.sent_at, m.created_at)
+                  < ((d.day + interval '1 day')::timestamp at time zone 'UTC')) as contacted,
         (select count(*)::int from app.whatsapp_messages m
           where m.direction = 'inbound'
-            and m.received_at >= d.day and m.received_at < d.day + interval '1 day') as replies,
+            and m.received_at >= (d.day::timestamp at time zone 'UTC')
+            and m.received_at < ((d.day + interval '1 day')::timestamp at time zone 'UTC'))
+          as replies,
         (select count(*)::int from app.whatsapp_approaches a
-          where a.handed_off_at >= d.day and a.handed_off_at < d.day + interval '1 day')
+          where a.handed_off_at >= (d.day::timestamp at time zone 'UTC')
+            and a.handed_off_at < ((d.day + interval '1 day')::timestamp at time zone 'UTC'))
           as "handedOff",
-        (select count(*)::int from app.whatsapp_approaches a
-          where a.status in ('not_interested', 'opted_out')
-            and a.updated_at >= d.day and a.updated_at < d.day + interval '1 day') as "lostExplicit",
-        (select count(*)::int from app.whatsapp_approaches a
+        (select count(distinct m.approach_id)::int from app.whatsapp_messages m
+          where m.direction = 'inbound'
+            and m.interest_signal in ('not_interested', 'opted_out')
+            and m.received_at >= (d.day::timestamp at time zone 'UTC')
+            and m.received_at < ((d.day + interval '1 day')::timestamp at time zone 'UTC'))
+          as "lostExplicit",
+        (select count(distinct a.id)::int from app.whatsapp_approaches a
+           join app.whatsapp_messages m on m.approach_id = a.id
           where a.status = 'cadence_exhausted'
-            and a.updated_at >= d.day and a.updated_at < d.day + interval '1 day') as "lostExhausted",
+            and m.direction = 'outbound' and m.cadence_step = 3
+            and m.status in ('sent', 'delivered', 'read')
+            and coalesce(m.sent_at, m.created_at) >= (d.day::timestamp at time zone 'UTC')
+            and coalesce(m.sent_at, m.created_at)
+                  < ((d.day + interval '1 day')::timestamp at time zone 'UTC'))
+          as "lostExhausted",
         (select count(*)::int from app.whatsapp_messages m
           where m.direction = 'inbound' and m.interest_signal = 'opted_out'
-            and m.received_at >= d.day and m.received_at < d.day + interval '1 day') as "optOuts"
+            and m.received_at >= (d.day::timestamp at time zone 'UTC')
+            and m.received_at < ((d.day + interval '1 day')::timestamp at time zone 'UTC'))
+          as "optOuts"
       from days d order by d.day`);
     const { rows: pipe } = await tx.execute<PipelineSnapshot & Record<string, unknown>>(sql`
       select
         (select coalesce(sum(jsonb_array_length(payload -> 'candidates')), 0)::int
            from app.diagnosis_plans where status = 'pending_approval') as selected,
-        (select coalesce(sum(jsonb_array_length(payload -> 'candidates')), 0)::int
+        (select coalesce(sum(jsonb_array_length(
+                  coalesce(payload -> 'selectionApproved', '[]'::jsonb))), 0)::int
            from app.diagnosis_plans where status = 'approved') as approved,
         (select count(*)::int from app.whatsapp_approaches
            where cadence_step > 0 or status in ('sending', 'reply_received', 'handoff_ready', 'handed_off'))

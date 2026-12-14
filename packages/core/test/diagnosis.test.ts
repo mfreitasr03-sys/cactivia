@@ -3,7 +3,10 @@ import {
   aggregateApproachReport,
   buildCandidateDiagnosis,
   dispatchDiagnosisPlan,
+  normalizeStoredPayload,
   selectBestCandidates,
+  toStoredPlanCandidate,
+  validateReportPeriod,
 } from '../src/diagnosis';
 import type { ContextPackage } from '../src/context';
 import type { RecoveryCandidateDetail, RecoveryCandidateView } from '../src/recovery';
@@ -99,6 +102,36 @@ describe('diagnóstico ancorado', () => {
   });
 });
 
+describe('payload sem PII duplicada', () => {
+  it('persistido guarda só ids/metadados, sem nome/fato/corpo', () => {
+    const stored = toStoredPlanCandidate(buildCandidateDiagnosis(detail()));
+    const json = JSON.stringify(stored);
+    expect(json).not.toContain('Maria');
+    expect(json).not.toContain('Proposta enviada');
+    expect(json).not.toContain('PARAR');
+    expect(stored).toEqual({
+      contactId: CONTACT,
+      priorityScore: 80,
+      factIds: ['fact-proposal'],
+      insufficiency: { level: 'partial', score: 60 },
+    });
+  });
+
+  it('payload legado com PII é normalizado descartando nome/fato/corpo', () => {
+    const legacy = {
+      candidates: [buildCandidateDiagnosis(detail())],
+      excludedForReview: 2,
+      selectionApproved: [CONTACT],
+    };
+    const normalized = normalizeStoredPayload(legacy);
+    const json = JSON.stringify(normalized);
+    expect(json).not.toContain('Maria');
+    expect(json).not.toContain('Proposta enviada');
+    expect(normalized.candidates[0]!.factIds).toEqual(['fact-proposal']);
+    expect(normalized.selectionApproved).toEqual([CONTACT]);
+  });
+});
+
 describe('bot seleciona melhores', () => {
   it('só elegíveis, por prioridade, revisão humana fora', () => {
     const base = detail();
@@ -159,8 +192,19 @@ describe('relatórios por data', () => {
     expect(report.definitions.pipeline).toContain('sem valor em R$');
   });
 
-  it('período inválido recusa', () => {
+  it('período inválido recusa antes de query (validação pura)', () => {
+    expect(() => validateReportPeriod('2026-12-03', '2026-12-01')).toThrow();
+    expect(() => validateReportPeriod('01/12/2026', '2026-12-01')).toThrow();
+    expect(() => validateReportPeriod('2026-02-30', '2026-03-01')).toThrow();
+    expect(() => validateReportPeriod('2025-01-01', '2026-12-31')).toThrow();
     expect(() => aggregateApproachReport([], '2026-12-03', '2026-12-01')).toThrow();
-    expect(() => aggregateApproachReport([], '01/12/2026', '2026-12-01')).toThrow();
+  });
+
+  it('definições validadas: primeira mensagem, UTC explícito, pipeline foto', () => {
+    const report = aggregateApproachReport([], '2026-12-01', '2026-12-01');
+    expect(report.timezone).toBe('UTC');
+    expect(report.definitions.contacted).toContain('1ª mensagem');
+    expect(report.definitions.pipeline).toContain('foto');
+    expect(report.definitions.pipeline).toContain('seleção aprovada');
   });
 });

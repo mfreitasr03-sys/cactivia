@@ -1,4 +1,4 @@
-import { getApproachReport } from '@retorna/core/diagnosis';
+import { DiagnosisError, getApproachReport, type ApproachReport } from '@retorna/core/diagnosis';
 import { AppShell, PageTitle } from '../../../../components/app/app-shell';
 import { requireMemberPage } from '../../../../lib/auth/page';
 import { getDb } from '../../../../lib/db';
@@ -26,14 +26,33 @@ export default async function RelatoriosPage({
   const from = sp.de ?? isoDay(new Date(today.getTime() - 29 * 86_400_000));
   const to = sp.ate ?? isoDay(today);
   const { user, organization } = await requireMemberPage(orgId, `/o/${orgId}/relatorios`);
-  const report = await getApproachReport(
-    getDb(),
-    { organizationId: orgId, userId: user.id },
-    {
-      from,
-      to,
-    },
-  );
+  let report: ApproachReport;
+  try {
+    report = await getApproachReport(
+      getDb(),
+      { organizationId: orgId, userId: user.id },
+      { from, to },
+    );
+  } catch (e) {
+    if (e instanceof DiagnosisError && e.code === 'invalid_input') {
+      return (
+        <AppShell email={user.email} org={organization} active="relatorios">
+          <PageTitle title="Relatórios" intro="Números reais das abordagens por data (UTC)." />
+          <section className="rounded-[var(--radius-painel)] border border-linha bg-superficie p-6">
+            <p className="font-semibold">Período inválido.</p>
+            <p className="mt-2 text-sm text-tinta-suave">
+              Use datas válidas, início até o fim, no máximo 366 dias.{' '}
+              <a className="underline" href={`/o/${orgId}/relatorios`}>
+                Ver os últimos 30 dias
+              </a>
+              .
+            </p>
+          </section>
+        </AppShell>
+      );
+    }
+    throw e;
+  }
 
   const tiles = [
     { label: 'Contatos feitos', value: report.totals.contacted, def: report.definitions.contacted },
@@ -56,7 +75,7 @@ export default async function RelatoriosPage({
     <AppShell email={user.email} org={organization} active="relatorios">
       <PageTitle
         title="Relatórios"
-        intro="Números reais das abordagens por data. Sem estimativa: período sem movimento mostra zero."
+        intro="Números reais das abordagens por data (dias em UTC). Sem estimativa: período sem movimento mostra zero."
       />
       <div className="grid gap-5">
         <form className="flex flex-wrap items-end gap-3" method="get">
@@ -110,7 +129,7 @@ export default async function RelatoriosPage({
         </section>
 
         <section className="rounded-[var(--radius-painel)] border border-linha bg-superficie p-4">
-          <h2 className="mb-1 text-lg font-bold">Pipeline (estado interno)</h2>
+          <h2 className="mb-1 text-lg font-bold">Pipeline — foto do estado atual</h2>
           <p className="mb-3 text-sm text-tinta-suave">{report.definitions.pipeline}</p>
           <ol className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             {(
@@ -131,7 +150,7 @@ export default async function RelatoriosPage({
         </section>
 
         <section className="overflow-x-auto rounded-[var(--radius-painel)] border border-linha bg-superficie p-4">
-          <h2 className="mb-3 text-lg font-bold">Por dia</h2>
+          <h2 className="mb-3 text-lg font-bold">Por dia (UTC)</h2>
           <table className="w-full min-w-[560px] text-left text-sm">
             <thead>
               <tr className="border-b border-linha text-tinta-suave">

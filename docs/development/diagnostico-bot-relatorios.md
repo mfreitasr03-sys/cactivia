@@ -21,6 +21,12 @@ abordagem WhatsApp. Demonstração com dado sintético; **envio desligado**.
   `pending_approval`.
 - Aprovar exige seleção não vazia (subconjunto do plano) e confirmação
   explícita das mensagens. Aprovação e rejeição são auditadas.
+- O payload persistido guarda só ids/metadados — nome, fato e corpo da
+  mensagem não são duplicados no plano; a tela reconstrói do estado
+  atual e contato excluído vira candidato indisponível, sem resíduo.
+- Aprovar revalida elegibilidade no ato (candidato atual, canal,
+  revisão humana, abordagem terminal, permissão + supressão) e falha
+  fechado: qualquer dúvida recusa a aprovação inteira.
 - **Disparo não existe nesta fatia**: mesmo aprovado, o plano retorna
   `sendingEnabled: false` e `dispatchDiagnosisPlan` recusa com
   `sending_disabled`. Ligar envio é decisão separada (conta, número,
@@ -32,15 +38,16 @@ Números reais de `whatsapp_messages`/`whatsapp_approaches` por dia (UTC),
 período de até 366 dias, dias sem movimento incluídos com zero e estado
 vazio declarado. Definições exibidas na tela:
 
-- **Contato feito**: abordagem distinta com mensagem de saída aceita
-  pelo provedor no dia.
+- **Contato feito**: 1ª mensagem da cadência enviada no dia (UTC),
+  por abordagem — definição validada.
 - **Resposta**: mensagem recebida no dia.
 - **Handoff**: abordagem entregue ao vendedor no dia.
-- **Perdida (recusa/opt-out)**: perda declarada — recusa explícita ou
-  opt-out no dia. **Perdida (silêncio)**: cadência esgotada sem resposta.
-  As duas linhas ficam separadas para não inflar a perda.
-- **Pipeline**: contagem por estado interno (selecionado → aprovado →
-  abordado → respondeu → qualificado), sem R$ até integrar o CRM.
+- **Perdida (recusa/opt-out)**: perda declarada — sinal de recusa ou
+  opt-out recebido no dia (UTC). **Perdida (silêncio)**: 3ª mensagem
+  enviada no dia e cadência esgotada sem resposta. Linhas separadas.
+- **Pipeline**: foto do estado interno atual (não é do período):
+  selecionado → aprovado (conta a seleção aprovada) → abordado →
+  respondeu → qualificado, sem R$ até integrar o CRM.
   Definições validadas por Marlon em 2026-12-14.
 - **Opt-out**: pedido de saída registrado no dia.
 
@@ -49,5 +56,5 @@ vazio declarado. Definições exibidas na tela:
 - Sem edição de mensagem na aprovação (aprova como está ou rejeita).
 - Sem agendamento de intervalos da cadência.
 - Relatório em UTC; fuso da organização é refinamento futuro.
-- Plano guarda a foto do diagnóstico/mensagens; recalcular a lista não
-  atualiza plano antigo — preparar um novo.
+- Plano guarda só ids; nome/fato/corpo são reconstruídos do estado
+  atual na leitura — recalcular a lista pode mudar o que a tela mostra.

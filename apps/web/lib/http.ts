@@ -92,6 +92,7 @@ const DIAGNOSIS_STATUS: Record<DiagnosisErrorCode, number> = {
   list_not_found: 404,
   sending_disabled: 409,
   not_pending: 409,
+  eligibility_unverified: 409,
 };
 
 const RECOVERY_STATUS: Record<RecoveryErrorCode, number> = {
