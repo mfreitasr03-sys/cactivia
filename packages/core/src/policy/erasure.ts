@@ -308,9 +308,10 @@ export interface ErasureHooks {
   afterErasureCommit?: (attempt: number) => Promise<void>;
   /**
    * Limites injetáveis: substituem os tetos da tentativa síncrona S1.
-   * Não é um hook exclusivo de teste. Os padrões correspondem aos
-   * limites D4; qualquer alteração fora de testes exige nova
-   * medição/benchmark.
+   * Não é um hook exclusivo de teste. Os padrões
+   * (`FILE_PURGE_S1_LIMITS`) são valores iniciais (§6.1/§9.4), ainda
+   * pendentes de validação (M-2); qualquer alteração fora de testes
+   * exige nova medição.
    */
   s1LimitsOverride?: FilePurgeS1Limits;
   /**
