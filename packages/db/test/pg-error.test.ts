@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { pgErrorCode } from '../src/pg-error';
 
@@ -10,6 +11,21 @@ describe('pgErrorCode (SLOP-01)', () => {
   it('lê o código da cause (invólucro do Drizzle sem code próprio)', () => {
     const err = new Error('query failed', { cause: { code: '42501' } });
     expect(pgErrorCode(err)).toBe('42501');
+  });
+
+  it('recupera o SQLSTATE da cause de um DrizzleQueryError real', () => {
+    // Instância real do drizzle-orm instalado: o invólucro não tem `code`
+    // próprio; o SQLSTATE vive no erro do driver `pg` passado como cause.
+    const pgError = Object.assign(new Error('deadlock detected'), {
+      code: '40P01',
+      severity: 'ERROR',
+      detail: 'Process 123 waits for ShareLock on transaction 456; blocked by process 789.',
+      hint: 'See server log for query details.',
+    });
+    const err = new DrizzleQueryError('update "app"."contacts" set "name" = $1', ['x'], pgError);
+    expect(err).toBeInstanceOf(DrizzleQueryError);
+    expect('code' in err).toBe(false);
+    expect(pgErrorCode(err)).toBe('40P01');
   });
 
   it('percorre cadeia de cause com múltiplos níveis', () => {

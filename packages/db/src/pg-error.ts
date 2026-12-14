@@ -1,5 +1,5 @@
 /**
- * Identificação do código de erro do PostgreSQL (SQLSTATE) — SLOP-01.
+ * Identificação do código de erro na cadeia de `cause` — SLOP-01.
  *
  * Antes existiam nove cópias locais de `pgCode()` divergentes: seis
  * recursivas priorizando `error.code` e três rasas priorizando
@@ -8,13 +8,18 @@
  * dois níveis escapava do mapeamento para `concurrent_modification`.
  *
  * Regra canônica: percorre a cadeia `cause` do erro externo para dentro e
- * devolve o primeiro `code` textual encontrado. O invólucro do Drizzle
- * (`DrizzleQueryError`) não carrega `code` — o SQLSTATE vive na `cause` do
- * driver `pg` —, então a precedência externa não muda o formato real dos
- * erros; ela só decide o caso raro em que externo e causa têm códigos
- * distintos, valendo o erro que a operação efetivamente levantou. Sem
- * código textual na cadeia, devolve `undefined`. Seguro para `null`,
- * primitivos, estruturas inesperadas e ciclos de `cause`.
+ * devolve o primeiro `code` textual não vazio encontrado, seja ele qual
+ * for — não há validação de formato. No caminho real esse código é o
+ * SQLSTATE do PostgreSQL (ex.: `40P01`, `23505`) carregado pelo erro do
+ * driver `pg`, mas, se a cadeia só tiver outro código textual (ex.: código
+ * de rede do driver), é esse que volta; quem chama decide o que o código
+ * significa. O invólucro do Drizzle (`DrizzleQueryError`) não carrega
+ * `code` próprio — o código vive na `cause` —, então a precedência externa
+ * não muda o formato real dos erros; ela só decide o caso raro em que
+ * externo e causa têm códigos distintos, valendo o erro que a operação
+ * efetivamente levantou. Sem código textual na cadeia, devolve
+ * `undefined`. Seguro para `null`, primitivos, estruturas inesperadas e
+ * ciclos de `cause`.
  */
 export function pgErrorCode(error: unknown): string | undefined {
   let current: unknown = error;
