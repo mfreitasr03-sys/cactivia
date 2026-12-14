@@ -217,6 +217,16 @@ export default async function ImportDiagnosticsPage({
           </section>
         ) : null}
 
+        {showDiag && stats && stats.ignoredColumns.length > 0 ? (
+          <section aria-label="Colunas ignoradas" className="mt-5 grid gap-2">
+            <h2 className="text-base font-bold">Colunas ignoradas</h2>
+            <p className="text-sm text-tinta-suave">
+              Fora da lista branca ou marcadas para ignorar — descartadas antes de gravar, sem
+              valores registrados: {stats.ignoredColumns.join(', ')}.
+            </p>
+          </section>
+        ) : null}
+
         {showDiag && diag.issues.length > 0 ? (
           <section aria-label="Problemas por tipo" className="mt-6 grid gap-5">
             <h2 className="text-base font-bold">Diagnóstico de qualidade</h2>

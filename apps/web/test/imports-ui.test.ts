@@ -73,7 +73,7 @@ import {
 
 describe('imports-ui: apresentação F3', () => {
   it('tipo em linguagem simples; desconhecido como veio', () => {
-    expect(kindLabel('contacts')).toBe('Contatos e negócios');
+    expect(kindLabel('contacts')).toBe('Contatos');
     expect(kindLabel('activities')).toBe('Atividades e histórico');
     expect(kindLabel('outro')).toBe('outro');
   });

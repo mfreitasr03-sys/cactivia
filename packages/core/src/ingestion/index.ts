@@ -4,6 +4,8 @@ export { LIMITS } from './limits';
 export {
   ACTIVITY_FIELDS,
   CONTACT_FIELDS,
+  WHITELIST_FIELDS,
+  isWhitelistedField,
   isRestrictedHeader,
   isSpecialCategoryHeader,
   type CanonicalField,

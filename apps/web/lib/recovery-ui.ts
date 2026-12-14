@@ -19,6 +19,10 @@ export const STRATEGY_LABELS: Record<string, string> = {
 };
 
 export const FACTOR_LABELS: Record<string, string> = {
+  completeness: 'Completude do cadastro',
+  context: 'Contexto de follow-ups',
+  followup_age: 'Tempo desde o último follow-up',
+  // Fatores da priority@1: listas já calculadas seguem legíveis até recalcular.
   recency: 'Recência da última interação',
   stage: 'Estágio alcançado',
   value: 'Valor da oportunidade',
@@ -27,6 +31,18 @@ export const FACTOR_LABELS: Record<string, string> = {
 };
 
 const FACTOR_DETAIL_LABELS: Record<string, string> = {
+  completeness_high: 'Cadastro completo (nome, empresa e canais)',
+  completeness_medium: 'Cadastro parcialmente completo',
+  completeness_low: 'Cadastro com poucos dados',
+  context_high: 'Contexto de follow-ups rico',
+  context_medium: 'Contexto de follow-ups parcial',
+  context_low: 'Pouco contexto de follow-ups',
+  followup_0_7d: 'Follow-up na última semana',
+  followup_8_30d: 'Sem follow-up há 1–4 semanas',
+  followup_31_90d: 'Sem follow-up há 1–3 meses',
+  followup_91_180d: 'Sem follow-up há 3–6 meses',
+  followup_over_180d: 'Sem follow-up há mais de 6 meses',
+  followup_absent: 'Sem follow-up registrado',
   recency_0_7d: 'Interagiu na última semana',
   recency_8_30d: 'Interagiu no último mês',
   recency_31_90d: 'Interagiu há 1–3 meses',

@@ -5,18 +5,10 @@
  * em bench:recovery-full, não aqui.
  * Uso: pnpm --filter @retorna/core bench:recovery
  */
-import {
-  aggregateEligibility,
-  compareCandidates,
-  computePriority,
-  predominantCurrency,
-  valuePercentiles,
-} from '../src/recovery/priority';
+import { aggregateEligibility, compareCandidates, computePriority } from '../src/recovery/priority';
 import type { EligibilityDecision } from '../src/policy/eligibility';
 
 const AS_OF = new Date('2026-12-12T12:00:00.000Z');
-const STAGES = ['proposal', 'negotiating', 'contacted', 'lost', 'new', 'customer_inactive'];
-const SUFFICIENCY = ['sufficient', 'partial', 'insufficient'] as const;
 
 function decision(i: number, eligible: boolean): EligibilityDecision {
   return {
@@ -33,16 +25,6 @@ function decision(i: number, eligible: boolean): EligibilityDecision {
 }
 
 function run(size: number) {
-  const values: number[] = [];
-  const currencies: (string | null)[] = [];
-  for (let i = 0; i < size; i++) {
-    values.push((i * 37) % 20000);
-    currencies.push(i % 10 === 0 ? 'USD' : 'BRL');
-  }
-  const start = performance.now();
-  const currency = predominantCurrency(currencies);
-  const percentiles = valuePercentiles(values.filter((_, i) => currencies[i] === currency));
-  let p = 0;
   const scored: { contactId: string; eligibilityResult: string; priorityScore: number | null }[] =
     [];
   for (let i = 0; i < size; i++) {
@@ -54,13 +36,9 @@ function run(size: number) {
     }
     const result = computePriority(
       {
-        universe: i % 2 === 0 ? 'lead' : 'customer',
-        stage: STAGES[i % STAGES.length]!,
-        sufficiencyLevel: SUFFICIENCY[i % SUFFICIENCY.length]!,
-        lastInteractionAt: new Date(AS_OF.getTime() - (i % 400) * 86_400_000).toISOString(),
-        lastPurchaseAt: new Date(AS_OF.getTime() - (i % 900) * 86_400_000).toISOString(),
-        valuePercentile: currencies[i] === currency ? (percentiles[p++] ?? null) : null,
-        valueCurrency: currencies[i] === currency ? currency : null,
+        completenessScore: (i * 37) % 101,
+        contextScore: (i * 53) % 101,
+        lastFollowupAt: new Date(AS_OF.getTime() - (i % 400) * 86_400_000).toISOString(),
       },
       AS_OF,
     );

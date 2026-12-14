@@ -64,9 +64,9 @@ describe('contatos', () => {
       company: {
         name: 'Comércio Silva Ltda',
         nameNormalized: 'comercio silva ltda',
-        document: '11222333000181',
+        document: null,
       },
-      deal: { title: 'Renovação', status: 'lost', amount: '1500.00', currency: 'BRL' },
+      deal: null,
       permissionEvidence: null,
     });
     expect(c.observedAt).toBe('2026-02-05T03:00:00.000Z');
@@ -79,13 +79,15 @@ describe('contatos', () => {
     expect(Object.keys(c.raw)).not.toContain('Obs interna'); // minimização
     expect(JSON.stringify(c)).not.toContain('nota interna'); // `ignored` não alimenta o candidato
     expect(c.raw['Nome']).toBe('  Ana  Souza '); // original preservado
-    // D13: restrito separado, fora dos dados do contato — e fora do `raw`
-    // (2.7c-4: `raw` persiste no canônico, valor restrito não pode ir junto).
-    expect(c.restricted).toEqual({ Reclamações: 'Reclamou no Procon' });
-    expect(Object.keys(c.raw)).not.toContain('Reclamações');
-    expect(JSON.stringify(c.raw)).not.toContain('Procon');
-    expect(c.hasRestrictedData).toBe(true);
-    expect(JSON.stringify(c.contact)).not.toContain('Procon');
+    // Lista branca: negócio, CNPJ e coluna restrita são descartados na
+    // fronteira — nenhum valor deles aparece no candidato nem no raw.
+    expect(c.restricted).toEqual({});
+    expect(c.hasRestrictedData).toBe(false);
+    for (const col of ['CNPJ', 'Negócio', 'Status', 'Valor', 'Moeda', 'Reclamações'])
+      expect(Object.keys(c.raw)).not.toContain(col);
+    expect(JSON.stringify(c)).not.toContain('Procon');
+    expect(JSON.stringify(c)).not.toContain('Renovação');
+    expect(JSON.stringify(c)).not.toContain('11222333000181');
   });
 
   it('Latin-1 com ";" gera os mesmos candidatos que UTF-8', async () => {
@@ -124,45 +126,25 @@ describe('contatos', () => {
     ).toBe('lead');
   });
 
-  it('status sem correspondência fica nulo (nunca `open`); valor original guardado', async () => {
-    const c = C((await run(HEAD + 'c4;X;x@exemplo.test;;Lead;;;Projeto;Pausado;;;;;;\n')).out[0]!);
-    expect(c.contact.deal).toMatchObject({ status: null, statusRaw: 'Pausado' });
-    expect(c.issues).toContainEqual({
-      level: 'field',
-      code: 'unmapped_value',
-      field: 'deal_status',
-    });
-    const noStatus = C((await run(HEAD + 'c5;X;y@exemplo.test;;Lead;;;Projeto;;;;;;;\n')).out[0]!);
-    expect(noStatus.contact.deal?.status).toBeNull();
-  });
-
-  it('moeda (C3): sem moeda o valor é descartado; símbolo vale; padrão só por regra explícita', async () => {
-    const semMoeda = C((await run(HEAD + 'c6;X;a@exemplo.test;;Lead;;;N;;100,00;;;;;\n')).out[0]!);
-    expect(semMoeda.contact.deal).toMatchObject({ amount: null, currency: null });
-    expect(semMoeda.issues).toContainEqual({
-      level: 'field',
-      code: 'currency_missing',
-      field: 'deal_amount',
-    });
-    const simbolo = C(
-      (await run(HEAD + 'c7;X;b@exemplo.test;;Lead;;;N;;R$ 100,00;;;;;\n')).out[0]!,
+  it('lista branca: valor/estágio mapeados são descartados e relatados, sem erro', async () => {
+    const { out, report } = await run(
+      HEAD + 'c4;X;x@exemplo.test;;Lead;;;Projeto;Pausado;100,00;;;;;\n',
     );
-    expect(simbolo.contact.deal).toMatchObject({ amount: '100.00', currency: 'BRL' });
-    expect(simbolo.assumptions.some((a) => a.kind === 'currency')).toBe(false);
-    const regra = C(
-      (
-        await run(HEAD + 'c8;X;c@exemplo.test;;Lead;;;N;;100,00;;;;;\n', {
-          ...MAP,
-          options: { defaultCurrency: 'BRL' },
-        })
-      ).out[0]!,
+    const c = C(out[0]!);
+    expect(c.status).toBe('valid');
+    expect(c.contact.deal).toBeNull();
+    expect(c.issues).toEqual([]);
+    expect(report.discardedColumns).toEqual(
+      expect.arrayContaining([
+        { column: 'Valor', field: 'deal_amount', reason: 'outside_whitelist' },
+        { column: 'Status', field: 'deal_status', reason: 'outside_whitelist' },
+        { column: 'Reclamações', field: null, reason: 'restricted_outside_whitelist' },
+      ]),
     );
-    expect(regra.contact.deal).toMatchObject({ amount: '100.00', currency: 'BRL' });
-    expect(regra.assumptions).toContainEqual({
-      field: 'deal_currency',
-      kind: 'currency',
-      value: 'BRL',
-    });
+    expect(report.ignoredColumns).toEqual(
+      expect.arrayContaining(['Valor', 'Status', 'Reclamações', 'Obs interna']),
+    );
+    expect(JSON.stringify(report)).not.toContain('100,00');
   });
 
   it('evidência de permissão: só normalizada; incompleta é descartada', async () => {
@@ -206,13 +188,13 @@ describe('D4 dentro do arquivo', () => {
       email: 'E-mail',
       whatsapp: 'Celular',
       universe: 'Tipo',
-      deal_title: 'Negócio',
+      company_name: 'Negócio',
     },
     columns: {} as Record<string, string>,
   };
   M3.columns = classify(H3.trim().split(';'), M3.fields);
 
-  it('mesma identidade em outra linha (outro negócio) é permitida; linha idêntica é duplicada', async () => {
+  it('mesma identidade em outra linha (outra empresa) é permitida; linha idêntica é duplicada', async () => {
     const { out } = await run(
       H3 +
         'x1;ana@exemplo.test;11987654321;Lead;Projeto A\n' +
@@ -281,7 +263,8 @@ describe('atividades', () => {
       occurredAtAssumedTz: true,
     });
     expect(a[1]).toMatchObject({ type: 'other', typeRaw: 'Webinar', direction: null });
-    expect(out[2]!.hasRestrictedData).toBe(true);
+    expect(out[2]!.hasRestrictedData).toBe(false);
+    expect(JSON.stringify(out[2])).not.toContain('Cliente reclamou');
     expect(out[3]!.status).toBe('invalid');
     expect(out[3]!.issues.map((i) => i.code)).toContain('occurred_at_missing');
   });
@@ -326,8 +309,8 @@ describe('determinismo, diagnóstico e relatório', () => {
       max: '2026-01-10T03:00:00.000Z',
     });
     // Sem colunas de evidência: os contatos entram sem permissão (não autoriza contato).
-    expect(report.limitations).toEqual(['no_permission_evidence', 'restricted_columns_present']);
-    expect(report.ignoredColumns).toEqual(['Obs interna']); // só o nome, nunca o conteúdo
+    expect(report.limitations).toEqual(['no_permission_evidence', 'columns_discarded_whitelist']);
+    expect(report.ignoredColumns).toContain('Obs interna'); // só nomes, nunca conteúdo
     expect(JSON.stringify(report)).not.toContain('nota interna');
   });
 
@@ -356,10 +339,8 @@ describe('compatibilidade com os CHECKs do banco (PR 2.2), sem banco', () => {
         }
       }
       expect(['customer', 'lead']).toContain(c.contact.universe);
-      const d = c.contact.deal!;
-      expect([null, 'open', 'won', 'lost']).toContain(d.status);
-      if (d.amount !== null) expect(d.currency).toMatch(/^[A-Z]{3}$/);
-      if (c.contact.company?.document) expect(c.contact.company.document).toMatch(/^[0-9]{14}$/);
+      expect(c.contact.deal).toBeNull(); // lista branca: negócio não é gravado
+      expect(c.contact.company?.document ?? null).toBeNull();
       expect((c.identity.externalId ?? '').length).toBeLessThanOrEqual(500);
     }
   });
