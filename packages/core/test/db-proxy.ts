@@ -90,12 +90,16 @@ export function dbFailingQueries(db: Database, rules: QueryFailureRule[]): Faili
 }
 
 /**
- * Regra do S1 (SLOP-04c): falha exclusivamente a primeira consulta de
- * leitura de candidatos do S1 (`from app.file_purge_intents i` + join) —
- * o INSERT de intenções dentro do D12 (`insert into
+ * Regra usada para a falha do S1 no fluxo eraseContact (SLOP-04c):
+ * intercepta a primeira leitura correspondente a
+ * `from app.file_purge_intents i` nesse contexto — ali, é a primeira
+ * leitura de candidatos do S1. O filtro, isoladamente, não garante
+ * exclusividade do S1 em todo o repositório: ele casa pelo texto da
+ * consulta, e a correspondência com o S1 vem do fluxo exercitado pelo
+ * teste. O INSERT de intenções dentro do D12 (`insert into
  * app.file_purge_intents`) e o agregado (`from app.file_purge_intents`
- * sem alias/join) NÃO são interceptados. Erro sem código: o catch de
- * eraseContact mapeia 55P03/57014/42501 e um código aqui mudaria o
+ * sem alias/join) não casam com esse texto. Erro sem código: o catch
+ * de eraseContact mapeia 55P03/57014/42501 e um código aqui mudaria o
  * desfecho; sem código, a falha propaga como a queda entre D12 e S1.
  */
 export function failFirstS1CandidateRead(
