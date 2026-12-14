@@ -1,0 +1,115 @@
+import type { Database } from '@retorna/db';
+
+/**
+ * SLOP-04c — proxy de banco para testes de integração (derivado do
+ * dbFailingPurgeIntents do SLOP-02.1): envolve o Database e falha
+ * exclusivamente nas consultas que casam com uma regra, pelo ponto de
+ * entrada público — sem hook nem export novo em produção.
+ *
+ * O texto da consulta é a serialização do objeto SQL do drizzle (mesma
+ * técnica do precedente): os fragmentos literais do SQL aparecem nele,
+ * então `match` discrimina pelo texto (ex.: `insert into
+ * app.erasure_requests`, `from app.file_purge_intents i`).
+ */
+export interface QueryFailureRule {
+  /** Casa pelo texto serializado da consulta. */
+  match: (queryText: string) => boolean;
+  /** Erro lançado no lugar da consulta (sem código, salvo decisão do teste). */
+  error: () => Error;
+  /** Quantas consultas casadas falham antes de voltar ao normal (padrão: todas). */
+  times?: number;
+  /**
+   * Executado (e aguardado) imediatamente antes de lançar — permite ao
+   * teste observar o banco por outra conexão no instante da falha
+   * (ex.: comprovar que uma transação anterior já commitou).
+   */
+  beforeFail?: () => Promise<void>;
+}
+
+export interface FailingDb {
+  db: Database;
+  /** Quantas consultas foram interceptadas e falharam até aqui. */
+  failures: () => number;
+}
+
+export function dbFailingQueries(db: Database, rules: QueryFailureRule[]): FailingDb {
+  const remaining = rules.map((r) => r.times ?? Number.POSITIVE_INFINITY);
+  let failures = 0;
+  const maybeFail = async (query: unknown): Promise<void> => {
+    const text = JSON.stringify(query);
+    for (let i = 0; i < rules.length; i++) {
+      if (remaining[i]! > 0 && rules[i]!.match(text)) {
+        remaining[i]!--;
+        failures++;
+        await rules[i]!.beforeFail?.();
+        throw rules[i]!.error();
+      }
+    }
+  };
+  const wrapTx = (tx: object): object =>
+    new Proxy(tx, {
+      get(target, prop, receiver) {
+        if (prop === 'execute') {
+          return async (query: unknown) => {
+            await maybeFail(query);
+            return (target as { execute: (q: unknown) => Promise<unknown> }).execute(query);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        return typeof value === 'function'
+          ? (value as (...args: unknown[]) => unknown).bind(target)
+          : value;
+      },
+    });
+  const wrapped = new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === 'transaction') {
+        return (fn: (tx: object) => Promise<unknown>, ...rest: unknown[]) =>
+          (
+            target as {
+              transaction: (
+                f: (tx: object) => Promise<unknown>,
+                ...r: unknown[]
+              ) => Promise<unknown>;
+            }
+          ).transaction((tx) => fn(wrapTx(tx)), ...rest);
+      }
+      if (prop === 'execute') {
+        return async (query: unknown) => {
+          await maybeFail(query);
+          return (target as { execute: (q: unknown) => Promise<unknown> }).execute(query);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver) as unknown;
+      return typeof value === 'function'
+        ? (value as (...args: unknown[]) => unknown).bind(target)
+        : value;
+    },
+  }) as Database;
+  return { db: wrapped, failures: () => failures };
+}
+
+/**
+ * Regra usada para a falha do S1 no fluxo eraseContact (SLOP-04c):
+ * intercepta a primeira leitura correspondente a
+ * `from app.file_purge_intents i` nesse contexto — ali, é a primeira
+ * leitura de candidatos do S1. O filtro, isoladamente, não garante
+ * exclusividade do S1 em todo o repositório: ele casa pelo texto da
+ * consulta, e a correspondência com o S1 vem do fluxo exercitado pelo
+ * teste. O INSERT de intenções dentro do D12 (`insert into
+ * app.file_purge_intents`) e o agregado (`from app.file_purge_intents`
+ * sem alias/join) não casam com esse texto. Erro sem código: o catch
+ * de eraseContact mapeia 55P03/57014/42501 e um código aqui mudaria o
+ * desfecho; sem código, a falha propaga como a queda entre D12 e S1.
+ */
+export function failFirstS1CandidateRead(
+  message: string,
+  beforeFail?: () => Promise<void>,
+): QueryFailureRule {
+  return {
+    match: (text) => text.includes('from app.file_purge_intents i'),
+    error: () => new Error(message),
+    times: 1,
+    beforeFail,
+  };
+}
