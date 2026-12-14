@@ -57,10 +57,27 @@ export interface PriorityResult {
 export interface PriorityInput {
   /** Completude do cadastro 0–100 (nome, empresa, canais válidos). */
   completenessScore: number;
-  /** Suficiência do contexto de follow-ups 0–100 (snapshot 2.8). */
+  /** Contexto só de follow-ups 0–100 (ver followupContextScore). */
   contextScore: number;
   /** Data do último follow-up/interação registrada, se existir. */
   lastFollowupAt: string | null;
+}
+
+/**
+ * Contexto da prioridade: só follow-up, renormalizado para 0–100.
+ *
+ * A suficiência do snapshot (2.8) mistura componentes legados de negócio —
+ * estágio da oportunidade, produto, perda/desfecho, proposta/compra,
+ * responsável e consistência (que pode cair por divergência de estágio).
+ * Nada disso alimenta a `priority@2`: entram apenas interação datada
+ * (20 na rubrica) e conteúdo da última interação (15), renormalizados
+ * sobre o teto dos dois (35). Breakdown só com legado vale 0; follow-up
+ * completo vale 100 com ou sem legado ao lado.
+ */
+export function followupContextScore(breakdown: Record<string, number>): number {
+  const dated = Math.min(20, Math.max(0, breakdown.interaction_dated ?? 0));
+  const content = Math.min(15, Math.max(0, breakdown.last_interaction_content ?? 0));
+  return Math.round(((dated + content) / 35) * 100);
 }
 
 const DAY_MS = 86_400_000;

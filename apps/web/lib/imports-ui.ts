@@ -2,6 +2,7 @@ import {
   detectDelimiter,
   isSpecialCategoryHeader,
   suggestMapping,
+  WHITELIST_FIELDS,
   type ColumnMap,
   type ImportKind,
 } from '@retorna/core/ingestion';
@@ -26,6 +27,15 @@ export function planParts(fileSize: number): number[] {
     remaining -= size;
   }
   return parts;
+}
+
+/**
+ * Opções de campo do wizard: só a lista branca do tipo de arquivo.
+ * Campo fora dela (negócio, valor, estágio, documento/segmento) nem é
+ * oferecido para mapeamento — a coluna fica ignorada/descartada.
+ */
+export function wizardFieldOptions(kind: ImportKind): readonly string[] {
+  return WHITELIST_FIELDS[kind];
 }
 
 const TERMINAL = new Set(['completed', 'failed', 'canceled']);

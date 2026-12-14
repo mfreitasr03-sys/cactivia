@@ -67,8 +67,9 @@ export const FIELDS: Record<ImportKind, readonly string[]> = {
  * com segurança: identificador externo (dedupe), universo (schema da lista)
  * e evidência de permissão (elegibilidade fail-closed). Todo o resto —
  * negócio, valor, estágio, documento/segmento da empresa, colunas restritas —
- * é descartado na fronteira do mapeamento, antes de qualquer gravação, e
- * entra no relatório de colunas ignoradas. Dados legados já gravados não são
+ * é descartado na fronteira do mapeamento, antes de candidato/staging/raw,
+ * e entra no relatório de colunas ignoradas. O arquivo original enviado
+ * fica retido até o expurgo (30 dias após a conclusão, provisório PD-13). Dados legados já gravados não são
  * apagados por esta fatia; eles só deixam de alimentar a prioridade.
  */
 export const WHITELIST_FIELDS: Record<ImportKind, readonly string[]> = {

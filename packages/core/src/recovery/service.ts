@@ -15,6 +15,7 @@ import {
   compareCandidates,
   completenessScore,
   computePriority,
+  followupContextScore,
   type PriorityFactor,
 } from './priority';
 
@@ -539,7 +540,7 @@ export async function calculateRecoveryList(
           ? computePriority(
               {
                 completenessScore: p.completeness,
-                contextScore: p.pkg.sufficiency.score,
+                contextScore: followupContextScore(p.pkg.sufficiency.breakdown),
                 lastFollowupAt: factDate(p.pkg, 'last_interaction'),
               },
               asOf,

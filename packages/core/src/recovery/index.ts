@@ -9,6 +9,7 @@ export {
   aggregateEligibility,
   compareCandidates,
   computePriority,
+  followupContextScore,
   daysBetweenUtc,
   predominantCurrency,
   valuePercentiles,

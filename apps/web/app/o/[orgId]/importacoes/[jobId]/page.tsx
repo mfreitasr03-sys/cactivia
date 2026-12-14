@@ -221,8 +221,11 @@ export default async function ImportDiagnosticsPage({
           <section aria-label="Colunas ignoradas" className="mt-5 grid gap-2">
             <h2 className="text-base font-bold">Colunas ignoradas</h2>
             <p className="text-sm text-tinta-suave">
-              Fora da lista branca ou marcadas para ignorar — descartadas antes de gravar, sem
-              valores registrados: {stats.ignoredColumns.join(', ')}.
+              Fora da lista branca ou marcadas para ignorar — não entram nos registros importados e
+              nenhum valor delas é registrado no diagnóstico:
+              {stats.ignoredColumns.join(', ')}. O arquivo original enviado fica retido até o
+              expurgo, 30 dias após a conclusão da importação (prazo provisório, PD-13), quando as
+              partes do arquivo são apagadas.
             </p>
           </section>
         ) : null}

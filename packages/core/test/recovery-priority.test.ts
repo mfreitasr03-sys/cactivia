@@ -5,6 +5,7 @@ import {
   compareCandidates,
   completenessScore,
   computePriority,
+  followupContextScore,
   predominantCurrency,
   valuePercentiles,
   valuePercentilesByContact,
@@ -75,6 +76,29 @@ describe('computePriority (priority@2)', () => {
     expect(at('2026-12-04T00:00:00.000Z').points).toBe(12); // 8
     expect(at('2026-11-11T00:00:00.000Z').points).toBe(20); // 31
     expect(at('2026-06-01T00:00:00.000Z').points).toBe(30); // > 180
+  });
+
+  it('contexto só de follow-up: legado de estágio/proposta não pontua', () => {
+    const legacyOnly = {
+      interaction_dated: 0,
+      last_interaction_content: 0,
+      opportunity_stage: 15,
+      product_interest: 15,
+      loss_or_outcome: 15,
+      proposal_or_purchase: 10,
+      owner: 5,
+      consistency: 5,
+    };
+    expect(followupContextScore(legacyOnly)).toBe(0);
+    // Renormalização sobre 20+15: só data → 57; só conteúdo → 43.
+    expect(followupContextScore({ interaction_dated: 20 })).toBe(57);
+    expect(followupContextScore({ last_interaction_content: 15 })).toBe(43);
+    // Follow-up completo vale 100 com ou sem legado ao lado.
+    expect(followupContextScore({ interaction_dated: 20, last_interaction_content: 15 })).toBe(100);
+    expect(
+      followupContextScore({ ...legacyOnly, interaction_dated: 20, last_interaction_content: 15 }),
+    ).toBe(100);
+    expect(followupContextScore({})).toBe(0);
   });
 
   it('completude só por presença declarada', () => {
