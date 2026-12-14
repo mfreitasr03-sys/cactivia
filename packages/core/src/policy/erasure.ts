@@ -275,11 +275,24 @@ type CancelClient = {
 export interface ErasureHooks {
   /** Somente testes: executado após cada pré-leitura, fora de transação. */
   afterPreRead?: (attempt: number) => Promise<void>;
-  /** Somente testes: substitui o teto de registros afetados. */
+  /**
+   * Limite injetável: substitui o teto de registros afetados
+   * (padrão: `ERASURE_LIMITS.maxAffectedRows`). Não é um hook
+   * exclusivo de teste. O padrão corresponde aos limites D4;
+   * qualquer alteração fora de testes exige nova medição/benchmark.
+   */
   maxAffectedRowsOverride?: number;
-  /** Somente testes: fonte monotônica injetável (padrão: performance.now). */
+  /**
+   * Injeção de dependência: fonte monotônica de tempo
+   * (padrão: `performance.now`). Não é um hook exclusivo de teste.
+   */
   monotonicNow?: () => number;
-  /** Somente testes: substitui o prazo total de 25 s (watchdog real). */
+  /**
+   * Limite injetável: substitui o prazo total padrão de 25 s do
+   * watchdog. Não é um hook exclusivo de teste. O padrão corresponde
+   * aos limites D4; qualquer alteração fora de testes exige nova
+   * medição/benchmark.
+   */
   totalDeadlineMsOverride?: number;
   /**
    * Somente testes: chamado quando o watchdog solicita o cancelamento do
@@ -293,7 +306,13 @@ export interface ErasureHooks {
    * morte do processo — as intenções ficam `pending` para o reconciliador).
    */
   afterErasureCommit?: (attempt: number) => Promise<void>;
-  /** Somente testes: substitui os tetos da tentativa síncrona S1. */
+  /**
+   * Limites injetáveis: substituem os tetos da tentativa síncrona S1.
+   * Não é um hook exclusivo de teste. Os padrões
+   * (`FILE_PURGE_S1_LIMITS`) são valores iniciais (§6.1/§9.4), ainda
+   * pendentes de validação (M-2); qualquer alteração fora de testes
+   * exige nova medição.
+   */
   s1LimitsOverride?: FilePurgeS1Limits;
   /**
    * Somente testes (2.7c-5, T3): chamado imediatamente antes da transação
