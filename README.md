@@ -1,5 +1,17 @@
 # CactivIA
 
+## English summary
+
+**CactivIA is a Revenue Recovery Intelligence platform** for identifying, recovering and developing commercial opportunities that already exist in a company's customer base. Sales teams sit on stalled CRM opportunities that nobody works; CactivIA is designed to bring those leads back into play and hand the salesperson only the ones who show interest. It is not a CRM — it operates on top of existing CRM data as a specialized recovery layer.
+
+**How it works today:** the company imports its base (CSV in the MVP), CactivIA normalizes the data, reconstructs the context of each relationship, and deterministic Context and Policy engines check permissions, opt-out and eligibility before delivering a prioritized list of who can be approached. In the product vision, AI agents will later run WhatsApp cadences, interpret replies and hand qualified opportunities to the sales team.
+
+**Current status:** Stage 2 (operational core) is complete and demonstrable in a demo staging environment with synthetic data, end to end and with no message sending. WhatsApp outreach and handoff, CRM integrations and production provisioning are not built yet; no messages are sent from the current lists.
+
+**Stack:** TypeScript, Next.js (App Router), Node.js worker with pg-boss, PostgreSQL 17 (Supabase) with Drizzle and row-level security, Tailwind CSS, Vercel + Render.
+
+The rest of this README is in Portuguese.
+
 **Revenue Recovery Intelligence** — plataforma de inteligência comercial para identificar, recuperar e desenvolver oportunidades comerciais existentes na base das empresas. A visão do produto inclui agentes autônomos de abordagem (Etapas 3–7, ainda não construídos); o estado atual está em [Status](#status).
 
 > Renomeação (2026-12-06): o produto anteriormente identificado como RETORNA/ReativAI passa a se chamar **CactivIA**. Identificadores técnicos legados (pacotes `@retorna/*`, papéis de banco, variáveis de ambiente e códigos internos) foram preservados por compatibilidade — ver o relatório da tarefa de renomeação.
