@@ -113,3 +113,41 @@ export function failFirstS1CandidateRead(
     beforeFail,
   };
 }
+
+/**
+ * Regra da falha pós-locks da consolidação de importação (SLOP-04d-3,
+ * cenários 10/11 da Etapa 2.7c-2; substitui o hook test-only
+ * `failAfterLocks` do core): arma ao detectar a aquisição de advisory
+ * locks (`pg_advisory_xact_lock`), ignora aquisições posteriores —
+ * inclusive lotes adicionais da mesma aquisição — e intercepta a
+ * primeira consulta subsequente que não seja aquisição de advisory
+ * lock, uma única vez. Erro sem SQLSTATE: o catch de processImport
+ * mapeia 23505/40P01/40001 e um código aqui mudaria o desfecho; sem
+ * código, a falha propaga e a transação inteira aborta (rollback
+ * real), como fazia o hook removido. `beforeFail` permite comprovar,
+ * por conexão independente, que o backend detém os locks
+ * (granted=true) no instante da falha.
+ */
+export function failFirstQueryAfterAdvisoryLocks(
+  message: string,
+  beforeFail?: () => Promise<void>,
+): QueryFailureRule {
+  let armed = false;
+  let fired = false;
+  return {
+    match: (text) => {
+      if (text.includes('pg_advisory_xact_lock')) {
+        armed = true;
+        return false;
+      }
+      if (armed && !fired) {
+        fired = true;
+        return true;
+      }
+      return false;
+    },
+    error: () => new Error(message),
+    times: 1,
+    beforeFail,
+  };
+}

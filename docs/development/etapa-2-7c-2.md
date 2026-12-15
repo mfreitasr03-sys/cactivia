@@ -248,11 +248,14 @@ O gate é chamado dentro de `consolidateContactRow`/
 `processImport` — assim qualquer futuro chamador dessas funções herda
 a proteção, e o loop permanece apenas orquestração.
 
-Hook test-only `failAfterLocks` (`ProcessImportOptions`): lança a
-exceção injetada dentro da transação de consolidação, APÓS a aquisição
-dos locks e ANTES de qualquer linha — reproduz rollback transacional
-real para testes, sem depender de privilégios administrativos.
-`holdTransactionMs` apenas mantém a transação aberta; NÃO aborta.
+Falha pós-locks nos testes (cenários 10/11): proxy de banco
+(`failFirstQueryAfterAdvisoryLocks`, `packages/core/test/db-proxy.ts`)
+arma na aquisição dos advisory locks e falha a primeira consulta
+subsequente que não seja aquisição de lock — reproduz rollback
+transacional real, sem hook no core e sem depender de privilégios
+administrativos (SLOP-04d-3 removeu o hook test-only que existia em
+`ProcessImportOptions`). `holdTransactionMs` apenas mantém a
+transação aberta; NÃO aborta.
 
 ## Testes
 
@@ -288,7 +291,7 @@ absoluto para esses três.
 | 7 | Block `opt_out` sem block `erasure` | Linha `committed` |
 | 8 | Block `legal` sem block `erasure` | Linha `committed` |
 | 9 | Block `erasure` liberado | Linha `committed` (só vigente conta) |
-| 10 | Retry após abort (`failAfterLocks`) | Rollback real (job `queued`, linha `pending`, sem chave de idempotência) → reentrega bloqueia a linha |
+| 10 | Retry após abort (falha pós-locks via proxy de banco) | Rollback real (job `queued`, linha `pending`, sem chave de idempotência) → reentrega bloqueia a linha |
 | 11 | Job criado antes da exclusão, consolidado depois | Linhas staged apagadas por D12; consolidação não recria nada; variante com job staged DEPOIS de D12 → gate bloqueia |
 | 12 | Linha de atividade com `contactRef` suprimido | Linha `erasure_suppressed`; nenhum `timeline_events` (mesmo que outro identificador do `contactRef` resolva um contato vivo) |
 | 13 | Sem keyring | `processImport` lança `keys_unavailable` antes de qualquer persistência; última tentativa → `failed` (`failure_stage='consolidation'`) |
@@ -325,7 +328,7 @@ temporização). Conexões independentes para consolidação em background
 |---|---|
 | `packages/core/src/policy/suppression.ts` | Nova `isErasureSuppressed` |
 | `packages/core/src/policy/index.ts` | Exporta `isErasureSuppressed` e `requireKeyring` |
-| `packages/core/src/imports/consolidate.ts` | `ProcessImportOptions.keyring` + `failAfterLocks`; `requireKeyring` antes de `stageImport`; gate na 1ª linha das duas funções de linha; status `erasure_suppressed` em `RowOutcome`; `stats.erasureSuppressed`; metadado no audit `import.completed`; limpeza `raw`/`normalized` |
+| `packages/core/src/imports/consolidate.ts` | `ProcessImportOptions.keyring`; `requireKeyring` antes de `stageImport`; gate na 1ª linha das duas funções de linha; status `erasure_suppressed` em `RowOutcome`; `stats.erasureSuppressed`; metadado no audit `import.completed`; limpeza `raw`/`normalized` (o hook test-only pós-locks desta etapa foi removido no SLOP-04d-3, substituído pelo proxy de banco) |
 | `packages/core/src/imports/diagnostics.ts` | Reconstrução de stats inclui `erasureSuppressed` |
 | `packages/db/src/schema.ts` | `IMPORT_ROW_STATUSES` += `'erasure_suppressed'` |
 | `packages/db/migrations/0020_etapa2_import_row_erasure_suppressed.sql` (+ snapshot + `_journal.json`) | CHECK `import_rows_status` com os 7 estados |

@@ -978,9 +978,6 @@ export interface ProcessImportOptions {
   holdTransactionMs?: number;
   /** Keyring de supressão (Etapa 2.7c-2): obrigatório — sem ele, fail-closed. */
   keyring?: SuppressionKeyring | null;
-  /** Somente testes: lança a exceção informada após adquirir os locks e antes
-   * de qualquer linha (simula queda com rollback real, sem privilégios admin). */
-  failAfterLocks?: Error;
 }
 
 /**
@@ -1088,10 +1085,6 @@ export async function processImport(
       }
 
       if (opts.holdTransactionMs) await new Promise((r) => setTimeout(r, opts.holdTransactionMs));
-      // Somente testes (2.7c-2, cenário 10): abort após os locks, antes das
-      // linhas — o rollback desfaz a transação inteira (sem chave de
-      // idempotência, job segue queued) e a reentrega re-executa o gate.
-      if (opts.failAfterLocks) throw opts.failAfterLocks;
 
       // Estados finais das linhas gravados em lotes multi-row ao fim do
       // laço (mesma transação: ninguém fora dela enxerga estado parcial, e
