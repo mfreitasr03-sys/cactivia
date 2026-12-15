@@ -19,6 +19,7 @@ import {
   type MemberCtx,
 } from '../src/imports/service';
 import { processImport, type ProcessImportOptions } from '../src/imports/consolidate';
+import { dbFailingQueries, failFirstQueryAfterAdvisoryLocks } from './db-proxy';
 import { urls } from './env';
 
 /**
@@ -824,6 +825,26 @@ async function waitForLocks(
   }
 }
 
+/**
+ * SLOP-04d-3 (cenários 10/11): primeira tentativa aborta após adquirir
+ * os advisory locks, via proxy de banco — sem hook no core. O
+ * `beforeFail` comprova, por conexão independente (migrator), que o
+ * backend da consolidação (`test-consolidation-worker`) detém os
+ * locks da identidade (granted=true; e-mail + telefone, como no
+ * cenário A) no instante da falha. A reentrega usa o banco original.
+ */
+async function runImportFailingAfterLocks(jobId: string, organizationId: string): Promise<void> {
+  const failing = dbFailingQueries(workerDb, [
+    failFirstQueryAfterAdvisoryLocks('test_fail_after_locks', async () => {
+      expect(await advisoryLockCount('test-consolidation-worker', true)).toBeGreaterThanOrEqual(2);
+    }),
+  ]);
+  await expect(
+    processImport(failing.db, { importJobId: jobId, organizationId }, { keyring: TEST_RING }),
+  ).rejects.toThrow('test_fail_after_locks');
+  expect(failing.failures()).toBe(1);
+}
+
 describe('anti-ressurreição (Etapa 2.7c-2)', () => {
   it('1: reimportado com o mesmo telefone → erasure_suppressed, sem recriação', async () => {
     const org = await newOrg();
@@ -1081,10 +1102,7 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
     const seed = await seedAna(org);
     await eraseForTest(org.ctx, seed.contactId);
     const jobId = await queuedJob(org, contactsCsv([crow(ANA_ROW)]));
-    const boom = new Error('test_fail_after_locks');
-    await expect(
-      runImport({ importJobId: jobId, organizationId: org.orgId }, { failAfterLocks: boom }),
-    ).rejects.toThrow('test_fail_after_locks');
+    await runImportFailingAfterLocks(jobId, org.orgId);
     // Rollback real: job segue queued, linha pending, sem chave de idempotência.
     expect(await jobState(org.orgId, jobId)).toMatchObject({ status: 'queued' });
     expect(await countWhere(org.orgId, 'import_rows', `and status = 'pending'`)).toBe(1);
@@ -1109,10 +1127,7 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
     const seed = await seedAna(org);
     const jobId = await queuedJob(org, contactsCsv([crow(ANA_ROW)]));
     // Primeira tentativa aborta após os locks: linhas ficam staged (pending).
-    const boom = new Error('test_fail_after_locks');
-    await expect(
-      runImport({ importJobId: jobId, organizationId: org.orgId }, { failAfterLocks: boom }),
-    ).rejects.toThrow('test_fail_after_locks');
+    await runImportFailingAfterLocks(jobId, org.orgId);
     expect(await countWhere(org.orgId, 'import_rows', `and status = 'pending'`)).toBe(1);
     // D12 apaga as linhas staged da identidade.
     const erased = await eraseForTest(org.ctx, seed.contactId);
