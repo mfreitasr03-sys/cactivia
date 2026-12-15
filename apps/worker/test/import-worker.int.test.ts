@@ -105,6 +105,36 @@ async function contactCount(orgId: string): Promise<number> {
   });
 }
 
+/**
+ * SLOP-04d-1: prova via pg_locks que o backend do worker-filho
+ * (application_name test-worker-<pid>) está AGUARDANDO (granted=false) o
+ * mesmo advisory lock concedido ao detentor — sincronização determinística
+ * no lugar do sleep artificial, como no teste B2 de
+ * import-consolidation.int.test.ts. Retorna o backend aguardando, com a
+ * transação aberta (xact_start não nulo).
+ */
+async function waitingWorkerBackend(
+  appName: string,
+  holderPid: number,
+): Promise<{ pid: number; application_name: string; xact_start: string } | undefined> {
+  const { rows } = await verify.execute<{
+    pid: number;
+    application_name: string;
+    xact_start: string;
+  }>(sql`
+    select l.pid, a.application_name, a.xact_start::text as xact_start
+    from pg_locks l
+    join pg_stat_activity a on a.pid = l.pid
+    where l.locktype = 'advisory' and not l.granted
+      and a.application_name = ${appName} and a.xact_start is not null
+      and exists (
+        select 1 from pg_locks h
+        where h.locktype = 'advisory' and h.granted and h.pid = ${holderPid}
+          and h.classid = l.classid and h.objid = l.objid and h.objsubid = l.objsubid
+      )`);
+  return rows[0];
+}
+
 beforeAll(async () => {
   appBoss = await bossClient(urls.app);
   migratorBoss = await bossClient(urls.migrator);
@@ -187,20 +217,47 @@ describe('worker de importação (PR 2.5c)', () => {
       'id;nome;email\nc1;Ana;ana@exemplo.test\nc2;Beto;beto@exemplo.test\nc3;Cris;cris@exemplo.test\n',
     );
     const { orgId, jobId } = await queuedJob(csv);
-    const child = await spawnWorker({
-      TEST_IMPORT_HOLD_MS: '4000',
-      DATABASE_URL_WORKER: urls.worker,
-      SUPPRESSION_HMAC_KEYS: TEST_HMAC_KEYS,
-      SUPPRESSION_HMAC_CURRENT_VERSION: TEST_HMAC_CURRENT_VERSION,
-    });
-    children.push(child);
-    // Espera o worker pegar a mensagem e abrir a transação (hold de 4s).
-    await waitFor(
-      async () => (await appBoss.getJobById(QUEUES.import.name, jobId))?.state === 'active',
-      { what: 'mensagem ativa no worker', timeoutMs: 30_000 },
-    );
-    child.kill('SIGKILL');
-    await exited(child);
+    // SLOP-04d-1: em vez do sleep artificial, o teste segura o advisory
+    // lock de identidade da primeira chave (email:ana, a primeira na ordem
+    // fixa de aquisição) ANTES de subir o worker — a consolidação abre a
+    // transação, transiciona o job e bloqueia aguardando esse lock.
+    const holderDb = createDatabase(urls.migrator, 'test-import-hold-lock');
+    const holder = await holderDb.$client.connect();
+    let child: ChildProcess | undefined;
+    try {
+      await holder.query('begin');
+      await holder.query(`select pg_advisory_xact_lock(hashtext('import:email:ana@exemplo.test'))`);
+      const holderPid = (await holder.query('select pg_backend_pid() as pid')).rows[0]
+        .pid as number;
+      child = await spawnWorker({
+        DATABASE_URL_WORKER: urls.worker,
+        SUPPRESSION_HMAC_KEYS: TEST_HMAC_KEYS,
+        SUPPRESSION_HMAC_CURRENT_VERSION: TEST_HMAC_CURRENT_VERSION,
+      });
+      children.push(child);
+      // Prova determinística: o backend do worker aguarda o lock detido
+      // aqui, com a transação de consolidação aberta — só então SIGKILL.
+      const waiting = await waitFor(
+        () => waitingWorkerBackend(`test-worker-${child!.pid}`, holderPid),
+        { what: 'backend do worker aguardando o advisory lock', timeoutMs: 30_000 },
+      );
+      expect(waiting.pid).not.toBe(holderPid);
+      expect(waiting.application_name).toBe(`test-worker-${child.pid}`);
+      expect(waiting.xact_start).toBeTruthy();
+      expect((await appBoss.getJobById(QUEUES.import.name, jobId))?.state).toBe('active');
+      child.kill('SIGKILL');
+      await exited(child);
+    } finally {
+      // O lock só é liberado após o encerramento do worker, inclusive se
+      // alguma asserção acima falhar.
+      if (child && child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+        await exited(child);
+      }
+      await holder.query('rollback').catch(() => undefined);
+      holder.release();
+      await holderDb.$client.end();
+    }
 
     // A morte do processo desfaz a transação: nada foi confirmado.
     await waitFor(async () => (await importJobStatus(orgId, jobId)) === 'queued', {

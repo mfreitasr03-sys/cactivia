@@ -47,8 +47,6 @@ export interface WorkerOptions {
   /** Somente testes: fila alternativa e simulação de processamento longo. */
   testQueueName?: string;
   testHoldTransactionMs?: number;
-  /** Somente testes: segura a transação de consolidação da importação. */
-  importHoldTransactionMs?: number;
   /**
    * Configuração: expressão cron do sweep; o padrão é G-20
    * (`FILE_PURGE_SWEEP_CRON`). Não é um hook exclusivo de teste.
@@ -164,10 +162,7 @@ export function createWorker(opts: WorkerOptions) {
           // é dada como morta nem reentregue em paralelo.
           heartbeatRefreshSeconds: 30,
         },
-        importHandler(db, {
-          holdTransactionMs: opts.importHoldTransactionMs,
-          keyring: opts.suppressionKeyring,
-        }),
+        importHandler(db, { keyring: opts.suppressionKeyring }),
       );
       await boss.work(
         QUEUES.sweep.name,
