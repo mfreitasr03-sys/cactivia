@@ -24,6 +24,12 @@ export interface QueryFailureRule {
    * (ex.: comprovar que uma transação anterior já commitou).
    */
   beforeFail?: () => Promise<void>;
+  /**
+   * SLOP-04d-4: em vez de falhar, aguarda esta promise e depois deixa a
+   * consulta original prosseguir (barreira determinística, sem sleep).
+   * Não conta como falha. Erros da consulta original propagam normalmente.
+   */
+  wait?: () => Promise<void>;
 }
 
 export interface FailingDb {
@@ -40,6 +46,10 @@ export function dbFailingQueries(db: Database, rules: QueryFailureRule[]): Faili
     for (let i = 0; i < rules.length; i++) {
       if (remaining[i]! > 0 && rules[i]!.match(text)) {
         remaining[i]!--;
+        if (rules[i]!.wait) {
+          await rules[i]!.wait!();
+          return;
+        }
         failures++;
         await rules[i]!.beforeFail?.();
         throw rules[i]!.error();
@@ -149,5 +159,75 @@ export function failFirstQueryAfterAdvisoryLocks(
     error: () => new Error(message),
     times: 1,
     beforeFail,
+  };
+}
+
+/**
+ * Barreira pós-locks da consolidação de importação (SLOP-04d-4,
+ * cenário A da Etapa 2.7c-2; substitui o hook test-only
+ * `holdTransactionMs` do core): arma ao detectar a aquisição de
+ * advisory locks (`pg_advisory_xact_lock`), deixa passar todos os
+ * lotes consecutivos de aquisição e, na primeira consulta
+ * subsequente que não seja aquisição de lock, sinaliza `reached` e
+ * aguarda `release()` antes de deixar a consulta original
+ * prosseguir — a transação fica aberta, detendo os locks, sem sleep
+ * nem tempo fixo. Dispara uma única vez; `release()` é idempotente
+ * (cleanup em `finally` pode chamá-lo em qualquer caminho) e erros
+ * da consulta original propagam normalmente após a liberação.
+ */
+export interface AdvisoryLockBarrier {
+  /** Regra para `dbFailingQueries`. */
+  rule: QueryFailureRule;
+  /** Resolve quando a barreira é alcançada (primeira consulta não-lock). */
+  reached: Promise<void>;
+  /** Evidência síncrona de que a barreira já foi alcançada. */
+  isReached: () => boolean;
+  /** Libera a consulta pausada; chamável mais de uma vez. */
+  release: () => void;
+}
+
+export function pauseFirstQueryAfterAdvisoryLocks(): AdvisoryLockBarrier {
+  let armed = false;
+  let fired = false;
+  let reachedFlag = false;
+  let released = false;
+  let signalReached!: () => void;
+  let signalRelease!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    signalReached = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    signalRelease = resolve;
+  });
+  return {
+    rule: {
+      match: (text) => {
+        if (text.includes('pg_advisory_xact_lock')) {
+          armed = true;
+          return false;
+        }
+        if (armed && !fired) {
+          fired = true;
+          return true;
+        }
+        return false;
+      },
+      // Nunca lançado: a regra espera (`wait`) em vez de falhar.
+      error: () => new Error('pauseFirstQueryAfterAdvisoryLocks: regra de espera, sem falha'),
+      times: 1,
+      wait: async () => {
+        reachedFlag = true;
+        signalReached();
+        await gate;
+      },
+    },
+    reached,
+    isReached: () => reachedFlag,
+    release: () => {
+      if (!released) {
+        released = true;
+        signalRelease();
+      }
+    },
   };
 }

@@ -19,7 +19,11 @@ import {
   type MemberCtx,
 } from '../src/imports/service';
 import { processImport, type ProcessImportOptions } from '../src/imports/consolidate';
-import { dbFailingQueries, failFirstQueryAfterAdvisoryLocks } from './db-proxy';
+import {
+  dbFailingQueries,
+  failFirstQueryAfterAdvisoryLocks,
+  pauseFirstQueryAfterAdvisoryLocks,
+} from './db-proxy';
 import { urls } from './env';
 
 /**
@@ -1263,26 +1267,120 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
     const org = await newOrg();
     const seed = await seedAna(org);
     const jobId = await queuedJob(org, contactsCsv([crow(ANA_ROW)]));
-    // Consolidação em background, segurando a transação após os locks.
+    // SLOP-04d-4: consolidação em background pausada pela barreira do
+    // DB proxy na primeira consulta após os advisory locks — sem
+    // sleep, sem hook no core. A única causa do bloqueio de D12 é a
+    // consolidação detendo os locks com a transação aberta.
+    const barrier = pauseFirstQueryAfterAdvisoryLocks();
+    const paused = dbFailingQueries(workerDb2, [barrier.rule]);
     const bg = processImport(
-      workerDb2,
+      paused.db,
       { importJobId: jobId, organizationId: org.orgId },
-      { keyring: TEST_RING, holdTransactionMs: 12_000 },
+      { keyring: TEST_RING },
     );
-    // Prova via pg_locks: os locks consultivos da identidade estão concedidos
-    // ao backend da consolidação (e-mail + telefone = 2 chaves).
-    await waitForLocks('test-27c2-cons-bg', true, 2, 'locks da consolidação');
-    const busy = await eraseForTest(org.ctx, seed.contactId);
-    expect(busy.status).toBe('erasure_busy');
-    const outcome = await bg;
-    expect(outcome.status).toBe('completed');
-    if (outcome.status === 'completed') expect(outcome.stats.committed).toBe(1);
-    // Nova tentativa de D12 apaga o contato.
-    const erased = await eraseForTest(org.ctx, seed.contactId);
-    expect(erased.status).toBe('erased');
-    expect(await countWhere(org.orgId, 'contacts')).toBe(0);
-    expect(await countWhere(org.orgId, 'contact_channels')).toBe(0);
-    expect(await countWhere(org.orgId, 'audit_log', `and action = 'contact.erased'`)).toBe(1);
+    let d12: Promise<Awaited<ReturnType<typeof eraseForTest>>> | undefined;
+    try {
+      // Se a consolidação terminar/rejeitar antes da barreira, falha
+      // explícita em vez de aguardar o timeout do teste.
+      await Promise.race([
+        barrier.reached,
+        bg.then(() => {
+          throw new Error('consolidação terminou antes de alcançar a barreira');
+        }),
+      ]);
+      expect(barrier.isReached()).toBe(true);
+
+      // E1+E2: identidade completa dos locks esperados (overload
+      // bigint de pg_advisory_xact_lock(hashtext(...)): classid =
+      // 32 bits altos, objid = 32 bits baixos, objsubid = 1), ambos
+      // granted=true, detidos pelo backend correto com transação
+      // aberta e ociosa aguardando a barreira.
+      const cons = await migrator.query(
+        `select l.pid, l.classid, l.objid, l.objsubid, l.granted,
+                a.state, a.xact_start
+           from pg_locks l
+           join pg_stat_activity a on a.pid = l.pid
+          where l.locktype = 'advisory'
+            and a.application_name = 'test-27c2-cons-bg'
+            and (l.classid, l.objid, l.objsubid) in (
+              select ((hashtext('import:email:ana@exemplo.test')::bigint >> 32)
+                        & 4294967295)::oid,
+                     (hashtext('import:email:ana@exemplo.test')::bigint
+                        & 4294967295)::oid, 1
+              union all
+              select ((hashtext('import:phone:+5511999990001')::bigint >> 32)
+                        & 4294967295)::oid,
+                     (hashtext('import:phone:+5511999990001')::bigint
+                        & 4294967295)::oid, 1
+            )`,
+      );
+      expect(cons.rows).toHaveLength(2);
+      const consPid = (cons.rows[0] as { pid: number }).pid;
+      for (const row of cons.rows as Array<{
+        pid: number;
+        granted: boolean;
+        state: string;
+        xact_start: Date | null;
+      }>) {
+        expect(row.pid).toBe(consPid);
+        expect(row.granted).toBe(true);
+        expect(row.state).toBe('idle in transaction');
+        expect(row.xact_start).not.toBeNull();
+      }
+
+      // E3: D12 iniciado sem aguardar; o backend correto de D12
+      // (aguardando advisory lock) tem o PID exato da consolidação
+      // entre os bloqueadores. Polling com timeout apenas como
+      // limite de falha, nunca como temporização.
+      let d12Settled = false;
+      d12 = eraseForTest(org.ctx, seed.contactId).finally(() => {
+        d12Settled = true;
+      });
+      const until = Date.now() + 30_000;
+      let blockers: number[] | undefined;
+      for (;;) {
+        const waiting = await migrator.query(
+          `select a.pid, pg_blocking_pids(a.pid) as blockers
+             from pg_stat_activity a
+             join pg_locks l on l.pid = a.pid
+            where a.application_name = 'test-consolidation-web'
+              and l.locktype = 'advisory' and not l.granted`,
+        );
+        const row = (waiting.rows as Array<{ pid: number; blockers: number[] }>).find((r) =>
+          r.blockers.includes(consPid),
+        );
+        if (row) {
+          blockers = row.blockers;
+          break;
+        }
+        if (d12Settled) throw new Error('D12 terminou sem bloquear nos locks da consolidação');
+        if (Date.now() > until) throw new Error('Timeout esperando D12 bloquear na consolidação');
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(blockers).toContain(consPid);
+
+      // E4: com a barreira ainda segurada, D12 desiste por
+      // lock_timeout (erasure_busy); só então a consolidação é
+      // liberada e conclui; nova tentativa de D12 apaga.
+      const busy = await d12;
+      expect(busy.status).toBe('erasure_busy');
+      barrier.release();
+      const outcome = await bg;
+      expect(outcome.status).toBe('completed');
+      if (outcome.status === 'completed') expect(outcome.stats.committed).toBe(1);
+      const erased = await eraseForTest(org.ctx, seed.contactId);
+      expect(erased.status).toBe('erased');
+      expect(await countWhere(org.orgId, 'contacts')).toBe(0);
+      expect(await countWhere(org.orgId, 'contact_channels')).toBe(0);
+      expect(await countWhere(org.orgId, 'audit_log', `and action = 'contact.erased'`)).toBe(1);
+    } finally {
+      // Cleanup em qualquer caminho: libera a barreira (idempotente)
+      // e drena as promises com rejeições explicitamente tratadas —
+      // sem transação ou processo pendente, sem mascarar o erro
+      // original do corpo do teste.
+      barrier.release();
+      await Promise.allSettled([bg, ...(d12 ? [d12] : [])]);
+    }
   }, 60_000);
 
   it('B1: D12 primeiro → consolidação bloqueia as linhas', async () => {

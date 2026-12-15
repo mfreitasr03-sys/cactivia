@@ -974,8 +974,6 @@ class StaleJobStateError extends Error {
 export interface ProcessImportOptions {
   /** Última tentativa da fila: esgotadas as retentativas, falha vira definitiva. */
   isLastAttempt?: boolean;
-  /** Somente testes: segura a transação de consolidação aberta (simula queda). */
-  holdTransactionMs?: number;
   /** Keyring de supressão (Etapa 2.7c-2): obrigatório — sem ele, fail-closed. */
   keyring?: SuppressionKeyring | null;
 }
@@ -1083,8 +1081,6 @@ export async function processImport(
           )}]::text[]) with ordinality as t(k, ord)
           order by ord`);
       }
-
-      if (opts.holdTransactionMs) await new Promise((r) => setTimeout(r, opts.holdTransactionMs));
 
       // Estados finais das linhas gravados em lotes multi-row ao fim do
       // laço (mesma transação: ninguém fora dela enxerga estado parcial, e

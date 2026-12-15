@@ -96,8 +96,8 @@ de trabalhar). A consolidação trata `40P01` como
   inicialização; o keyring é passado a
   `createWorker({ ..., suppressionKeyring: keyring })`.
 - `WorkerOptions.suppressionKeyring: SuppressionKeyring` — obrigatório.
-- `importHandler(db, { keyring, holdTransactionMs })` →
-  `processImport(db, payload, { keyring, isLastAttempt, holdTransactionMs })`.
+- `importHandler(db, { keyring })` →
+  `processImport(db, payload, { keyring, isLastAttempt })`.
 - `ProcessImportOptions.keyring: SuppressionKeyring | null` (nulável no
   tipo para permitir testes que afirmam o fail-closed; em produção
   sempre não-nulo).
@@ -226,8 +226,8 @@ Ordem exata dentro de `processImport`:
    cobre staging.]
 3. `runIdempotent` abre a transação de consolidação: chave de
    idempotência → `queued → processing` → atestados → linhas `pending`
-   → advisory locks em lote (ordenados) → hook test-only
-   `holdTransactionMs` → por linha, em ordem de `row_number`: gate
+   → advisory locks em lote (ordenados) → por linha, em ordem de
+   `row_number`: gate
    (`isErasureSuppressed`) na primeira linha de
    `consolidateContactRow`/`consolidateActivityRow`; `true` → UPDATE
    para `erasure_suppressed` com limpeza, nenhuma outra escrita para a
@@ -254,8 +254,11 @@ arma na aquisição dos advisory locks e falha a primeira consulta
 subsequente que não seja aquisição de lock — reproduz rollback
 transacional real, sem hook no core e sem depender de privilégios
 administrativos (SLOP-04d-3 removeu o hook test-only que existia em
-`ProcessImportOptions`). `holdTransactionMs` apenas mantém a
-transação aberta; NÃO aborta.
+`ProcessImportOptions`). Para manter a transação aberta sem abortar
+(cenário A), a barreira do proxy de banco
+(`pauseFirstQueryAfterAdvisoryLocks`, SLOP-04d-4) pausa a primeira
+consulta após os locks até o teste liberar — também sem hook no
+core e sem sleep.
 
 ## Testes
 
@@ -300,13 +303,18 @@ absoluto para esses três.
 
 ### Concorrentes (determinísticos — `pg_locks`, sem `sleep` arbitrário)
 
-- **A — consolidação primeiro:** consolidação em background com
-  `holdTransactionMs: 12_000`; polling de `pg_locks` (junção com
-  `pg_stat_activity` por `application_name`) até os 2 locks da
-  identidade estarem concedidos; `eraseContact` → `erasure_busy`
-  (~5 s `lock_timeout`); consolidação conclui (`committed=1`); nova
-  tentativa de D12 → `erased`; estado final: contato excluído,
-  audit `contact.erased` presente.
+- **A — consolidação primeiro:** consolidação em background pausada
+  pela barreira do proxy de banco
+  (`pauseFirstQueryAfterAdvisoryLocks`, SLOP-04d-4) na primeira
+  consulta após os advisory locks; comprovação em `pg_locks` da
+  identidade completa dos 2 locks da identidade (classid/objid/
+  objsubid, `granted=true`) e da transação aberta
+  (`idle in transaction`); D12 iniciado sem aguardar e bloqueado
+  pelo PID exato da consolidação (`pg_blocking_pids`);
+  `eraseContact` → `erasure_busy` (~5 s `lock_timeout`); liberada a
+  barreira, a consolidação conclui (`committed=1`); nova tentativa
+  de D12 → `erased`; estado final: contato excluído, audit
+  `contact.erased` presente.
 - **B1 — D12 primeiro:** `eraseContact` → `erased`; consolidação
   bloqueia a linha (`erasureSuppressed=1`, `committed=0`); nenhum
   dado canônico recriado.
