@@ -17,7 +17,8 @@ const w = createWorker({
   name: `test-worker-${process.pid}`,
   pollingIntervalSeconds: 0.5,
   // TEST_SWEEP=1: o filho trabalha as filas normais (inclui o sweep B1),
-  // com cron curto e pausa entre jobs do sweep (testes L10/L11/L16).
+  // com cron curto; TEST_SWEEP_HOLD_MS pausa entre organizações no loop
+  // do tique do sweep (teste L15).
   testQueueName: process.env.TEST_SWEEP ? undefined : process.env.TEST_QUEUE,
   testHoldTransactionMs: Number(process.env.TEST_HOLD_MS ?? 0) || undefined,
   sweepCronOverride: process.env.TEST_SWEEP_CRON || undefined,
