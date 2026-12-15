@@ -1279,6 +1279,18 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
       { keyring: TEST_RING },
     );
     let d12: Promise<Awaited<ReturnType<typeof eraseForTest>>> | undefined;
+    // Observadores no MESMO papel dos backends observados:
+    // pg_stat_activity.state/xact_start só são visíveis para o
+    // próprio papel (ou pg_read_all_stats) — o migrator enxerga a
+    // linha, mas com state/xact_start nulos.
+    const consObserver = new pg.Pool({
+      connectionString: workerUrl,
+      application_name: 'test-27c2-cons-observer',
+    });
+    const d12Observer = new pg.Pool({
+      connectionString: urls.app,
+      application_name: 'test-27c2-d12-observer',
+    });
     try {
       // Se a consolidação terminar/rejeitar antes da barreira, falha
       // explícita em vez de aguardar o timeout do teste.
@@ -1295,7 +1307,7 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
       // 32 bits altos, objid = 32 bits baixos, objsubid = 1), ambos
       // granted=true, detidos pelo backend correto com transação
       // aberta e ociosa aguardando a barreira.
-      const cons = await migrator.query(
+      const cons = await consObserver.query(
         `select l.pid, l.classid, l.objid, l.objsubid, l.granted,
                 a.state, a.xact_start
            from pg_locks l
@@ -1339,7 +1351,7 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
       const until = Date.now() + 30_000;
       let blockers: number[] | undefined;
       for (;;) {
-        const waiting = await migrator.query(
+        const waiting = await d12Observer.query(
           `select a.pid, pg_blocking_pids(a.pid) as blockers
              from pg_stat_activity a
              join pg_locks l on l.pid = a.pid
@@ -1380,6 +1392,8 @@ describe('anti-ressurreição (Etapa 2.7c-2)', () => {
       // original do corpo do teste.
       barrier.release();
       await Promise.allSettled([bg, ...(d12 ? [d12] : [])]);
+      await consObserver.end();
+      await d12Observer.end();
     }
   }, 60_000);
 
