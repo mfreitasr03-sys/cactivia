@@ -25,7 +25,11 @@ import { pgErrorCode, type Database } from '@retorna/db';
 
 export interface FilePurgeSweepHandlerOptions {
   limits?: FilePurgeSweepLimits;
-  /** Somente testes: pausa entre jobs do sweep (simula tique longo). */
+  /**
+   * Somente testes: pausa entre organizações no loop do tique do sweep —
+   * aplicada após processar cada org, dentro do mesmo tique (simula tique
+   * longo). Não é pausa entre jobs da fila.
+   */
   holdBetweenJobsMs?: number;
   /**
    * Publicador da fila de importação (Pacote B): com ele, cada tique também
