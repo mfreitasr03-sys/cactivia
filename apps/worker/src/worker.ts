@@ -52,7 +52,11 @@ export interface WorkerOptions {
    * (`FILE_PURGE_SWEEP_CRON`). Não é um hook exclusivo de teste.
    */
   sweepCronOverride?: string;
-  /** Somente testes: pausa entre jobs do sweep (simula tique longo). */
+  /**
+   * Somente testes: pausa entre organizações no loop do tique do sweep —
+   * aplicada após processar cada org, dentro do mesmo tique (simula tique
+   * longo). Não é pausa entre jobs da fila.
+   */
   sweepHoldBetweenJobsMs?: number;
   /**
    * Retenção parametrizada (2.7c-4): prazos em dias definidos por env.
