@@ -6,7 +6,7 @@
 
 **How it works today:** the company imports its base (CSV in the MVP), CactivIA normalizes the data, reconstructs the context of each relationship, and deterministic Context and Policy engines check permissions, opt-out and eligibility before delivering a prioritized list of who can be approached. In the product vision, AI agents will later run WhatsApp cadences, interpret replies and hand qualified opportunities to the sales team.
 
-**Current status:** Stage 2 (operational core) is complete and demonstrable in a demo staging environment with synthetic data, end to end and with no message sending. WhatsApp outreach and handoff, CRM integrations and production provisioning are not built yet; no messages are sent from the current lists.
+**Current status:** Stage 2 (operational core) is complete and demonstrable in a demo staging environment with synthetic data, end to end and with no message sending. The WhatsApp approach screen, cadence and qualification flow, and a replaceable provider adapter are built, with real sending disabled by default and no number connected; CRM integrations and production provisioning are not in place yet, and no messages are sent from the current lists.
 
 **Stack:** TypeScript, Next.js (App Router), Node.js worker with pg-boss, PostgreSQL 17 (Supabase) with Drizzle and row-level security, Tailwind CSS, Vercel + Render.
 
