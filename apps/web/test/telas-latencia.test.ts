@@ -38,7 +38,7 @@ describe('navegação interna: SPA com prefetch e feedback', () => {
         const isRecovery = recoveryFiles.some((name) => file.endsWith(name));
         expect(isRecovery && anchor.includes('href="/"'), `${file}: ${anchor}`).toBe(true);
       }
-      expect(source, file).not.toContain("from 'next/link'");
+      // next/link fora das exceções é regra ESLint (SLOP-06a).
     }
   });
 
@@ -60,9 +60,11 @@ describe('navegação interna: SPA com prefetch e feedback', () => {
     expect(pending).toContain('prefetch={prefetch}');
     expect(pending).toContain('Carregando…');
     expect(pending).toContain('indicador-carregando');
-    // Nenhum chamador força prefetch completo de rota/lista/organização.
+    // Nenhum chamador força prefetch completo de rota/lista/organização:
+    // prefetch={true} em JSX é regra ESLint (SLOP-06a); resta a forma de
+    // atribuição/default, que a regra não cobre.
     for (const file of uiFiles) {
-      expect(readFileSync(file, 'utf8'), file).not.toMatch(/prefetch=\{true\}|prefetch\s*=\s*true/);
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(/prefetch\s*=\s*true/);
     }
   });
 
