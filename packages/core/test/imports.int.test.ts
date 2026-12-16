@@ -3,7 +3,7 @@ import pg from 'pg';
 import { PgBoss } from 'pg-boss';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDatabase, MembershipError, withMember } from '@retorna/db';
+import { createDatabase, MembershipError, withMember, type Tx } from '@retorna/db';
 import { PGBOSS_SCHEMA, QUEUES, TEST_DECLARATION_TEXT_VERSION } from '@retorna/config';
 import { createOrganization, type AuthenticatedUser } from '../src/tenancy';
 import {
@@ -52,6 +52,68 @@ const failingPublisher: ImportPublisher = {
   },
   getJobById: async () => undefined,
 };
+
+/**
+ * Publisher espião exclusivo dos testes de propagação de transação
+ * (SLOP-06b-2): registra, a cada `getJobById`, a transação recebida e a
+ * identidade observada NELA (organização do contexto, backend PID e xid).
+ * Sem `tx`, registra `null` nos três — é o que torna a mutação "não passar
+ * a transação" detectável pelas assertions feitas após o retorno.
+ */
+interface SpyGetJobCall {
+  id: string;
+  tx: Tx | undefined;
+  organizationId: string | null;
+  backendPid: number | null;
+  xid: string | null;
+  foundState: string | null;
+}
+function spyPublisher(sendImpl?: ImportPublisher['send']): {
+  publisher: ImportPublisher;
+  calls: SpyGetJobCall[];
+  sends: string[];
+} {
+  const calls: SpyGetJobCall[] = [];
+  const sends: string[] = [];
+  const publisher: ImportPublisher = {
+    send: async (name, data, options) => {
+      sends.push(`${name}:${options.id}:${data.organizationId}`);
+      return sendImpl ? sendImpl(name, data, options) : boss.send(name, data, options);
+    },
+    getJobById: async (id, tx) => {
+      const executor = tx ?? db;
+      let identity: { organization_id: string | null; backend_pid: number; xid: string } | null =
+        null;
+      if (tx) {
+        const { rows } = await tx.execute<{
+          organization_id: string | null;
+          backend_pid: number;
+          xid: string;
+        }>(sql`
+          select current_setting('app.organization_id', true) as organization_id,
+                 pg_backend_pid() as backend_pid,
+                 txid_current()::text as xid`);
+        identity = rows[0] ?? null;
+      }
+      const { rows } = await executor.execute<{
+        id: string;
+        name: string;
+        state: string;
+        data: unknown;
+      }>(sql`select id, name, state, data from pgboss.job where id = ${id}`);
+      calls.push({
+        id,
+        tx,
+        organizationId: identity?.organization_id ?? null,
+        backendPid: identity?.backend_pid ?? null,
+        xid: identity?.xid ?? null,
+        foundState: rows[0]?.state ?? null,
+      });
+      return rows[0];
+    },
+  };
+  return { publisher, calls, sends };
+}
 
 const newUser = (): AuthenticatedUser => {
   const id = randomUUID();
@@ -426,6 +488,85 @@ describe('ensureImportEnqueued: tabela de decisão das mensagens', () => {
     expect(r.outcome).toBe('message_id_conflict');
     const row = await bossRow(jobId);
     expect(row?.name).toBe(QUEUES.example.name);
+  });
+});
+
+describe('ensureImportEnqueued: propagação da transação ao getJobById (SLOP-06b-2)', () => {
+  async function declaredJob(pub: ImportPublisher): Promise<string> {
+    const jobId = await finalizedJob(orgA, ownerA);
+    await declareImport(
+      db,
+      pub,
+      ctx(orgA, ownerA),
+      jobId,
+      { declarationTextVersion: TEST_DECLARATION_TEXT_VERSION.version, columnMap: COLUMN_MAP },
+      VERSIONS,
+    );
+    return jobId;
+  }
+  const setState = (id: string, state: string) =>
+    migrator.query(`update pgboss.job set state = $2 where id = $1`, [id, state]);
+
+  function expectTxIdentity(calls: SpyGetJobCall[], jobId: string) {
+    for (const call of calls) {
+      expect(call.id).toBe(jobId);
+      expect(call.tx).toBeDefined();
+      expect(call.organizationId).toBe(orgA);
+      expect(call.backendPid).toBeGreaterThan(0);
+      expect(call.xid).not.toBeNull();
+    }
+  }
+
+  it('caminho A: mensagem completed e job processing lê na transação (already_advanced)', async () => {
+    const jobId = await declaredJob(publisher);
+    await setState(jobId, 'completed');
+    await withMember(db, ctx(orgA, ownerA), async (tx) => {
+      await tx.execute(sql`update app.import_jobs set status = 'processing' where id = ${jobId}`);
+    });
+    const spy = spyPublisher();
+    const r = await ensureImportEnqueued(db, spy.publisher, ctx(orgA, ownerA), jobId);
+    expect(r.outcome).toBe('already_advanced');
+    expect(r.messageState).toBe('completed');
+    expect(spy.calls).toHaveLength(1);
+    expect(spy.calls[0]!.foundState).toBe('completed');
+    expectTxIdentity(spy.calls, jobId);
+    expect(spy.sends).toHaveLength(0);
+  });
+
+  it('caminho B: mensagem existente com job queued lê na transação (already_published)', async () => {
+    const jobId = await declaredJob(publisher);
+    const spy = spyPublisher();
+    const r = await ensureImportEnqueued(db, spy.publisher, ctx(orgA, ownerA), jobId);
+    expect(r.outcome).toBe('already_published');
+    expect(r.messageState).toBe('created');
+    expect(spy.calls).toHaveLength(1);
+    expect(spy.calls[0]!.foundState).toBe('created');
+    expectTxIdentity(spy.calls, jobId);
+    expect(spy.sends).toHaveLength(0);
+  });
+
+  it('caminho C: send retorna null e a releitura usa a MESMA transação', async () => {
+    const jobId = await declaredJob(failingPublisher);
+    expect(await bossRow(jobId)).toBeUndefined();
+    // O send executa o boss.send real (a mensagem nasce) mas retorna null,
+    // forçando a releitura de confirmação dentro da mesma transação.
+    const spy = spyPublisher(async (name, data, options) => {
+      await boss.send(name, data, options);
+      return null;
+    });
+    const r = await ensureImportEnqueued(db, spy.publisher, ctx(orgA, ownerA), jobId);
+    expect(r.outcome).toBe('already_published');
+    expect(r.messageState).toBe('created');
+    expect(spy.sends).toEqual([`${QUEUES.import.name}:${jobId}:${orgA}`]);
+    expect(spy.calls).toHaveLength(2);
+    expect(spy.calls[0]!.foundState).toBeNull();
+    expect(spy.calls[1]!.foundState).toBe('created');
+    expectTxIdentity(spy.calls, jobId);
+    // Identidade da transação: mesmo objeto, mesmo backend e mesmo xid nas
+    // duas leituras (antes e depois do send).
+    expect(spy.calls[1]!.tx).toBe(spy.calls[0]!.tx);
+    expect(spy.calls[1]!.backendPid).toBe(spy.calls[0]!.backendPid);
+    expect(spy.calls[1]!.xid).toBe(spy.calls[0]!.xid);
   });
 });
 
