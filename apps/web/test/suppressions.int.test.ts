@@ -76,6 +76,7 @@ afterAll(async () => {
   await stopImportPublisher();
   const { getDb } = await import('../lib/db');
   await getDb().$client.end();
+  await migratorDb.$client.end();
 });
 
 function login(over: Partial<FakeSession> = {}) {
@@ -129,7 +130,25 @@ async function ownerWithOrg() {
   return { owner, org: r.body.organizationId as string };
 }
 
+import { sql } from 'drizzle-orm';
+import { createDatabase } from '@retorna/db';
 import { resetSuppressionKeyringForTests } from '../lib/suppression';
+
+// Leitura de verificação pelo migrador, com contexto de organização local à
+// transação (RLS FORCE) — padrão de titular.int.
+const migratorDb = createDatabase(
+  process.env['DATABASE_URL_MIGRATOR']!,
+  'test-web-suppressions-check',
+);
+
+async function countEntries(orgId: string): Promise<number> {
+  return migratorDb.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('app.organization_id', ${orgId}, true)`);
+    const { rows } = await tx.execute<{ n: number }>(sql`
+      select count(*)::int as n from app.suppression_entries where organization_id = ${orgId}`);
+    return rows[0]!.n;
+  });
+}
 
 describe('rotas de supressão (PR 2.7a)', () => {
   it('cria e libera block; resposta sem destino/HMAC; não-membro 404; anônimo 401', async () => {
@@ -172,6 +191,41 @@ describe('rotas de supressão (PR 2.7a)', () => {
     expect(cross.status).toBe(404);
     const anon = await call(create(req('POST', '/x', null, payload), params({ orgId: a.org })));
     expect(anon.status).toBe(401);
+  });
+
+  it('criação manual com reason erasure é 400 e não grava; opt_out cria (controle)', async () => {
+    useTestEnv({ ORG_CREATION_ALLOWED_EMAILS: allowed });
+    resetSuppressionKeyringForTests();
+    const a = await ownerWithOrg();
+    const { POST: create } = await routes.suppressions();
+    const payload = {
+      valueKind: 'phone',
+      value: '+5511912345678',
+      channel: 'whatsapp',
+      purpose: 'commercial_reactivation',
+    };
+
+    // 'erasure' é motivo exclusivo da exclusão do titular (D12), nunca manual.
+    const erasure = await call(
+      create(
+        req('POST', '/x', a.owner, { ...payload, reason: 'erasure' }),
+        params({ orgId: a.org }),
+      ),
+    );
+    expect(erasure.status).toBe(400);
+    expect(erasure.body.error).toBe('invalid_input');
+    expect(await countEntries(a.org)).toBe(0);
+
+    // Controle: o mesmo payload, só com outro motivo, é aceito — o 400 acima
+    // vem do motivo, não de payload, keyring ou autenticação inválidos.
+    const control = await call(
+      create(
+        req('POST', '/x', a.owner, { ...payload, reason: 'opt_out' }),
+        params({ orgId: a.org }),
+      ),
+    );
+    expect(control.status).toBe(201);
+    expect(await countEntries(a.org)).toBe(1);
   });
 
   it('sem keyring configurado, a criação falha fechada (503)', async () => {

@@ -39,9 +39,4 @@ describe('urgentes da auditoria minuciosa', () => {
       expect(src).toContain('readJson(request)');
     }
   });
-
-  it('criação manual de supressão não aceita reason erasure', () => {
-    const route = read('apps/web/app/api/organizations/[orgId]/suppressions/route.ts');
-    expect(route).not.toMatch(/z\.enum\(\[[^\]]*'erasure'/);
-  });
 });
