@@ -28,6 +28,68 @@ export const WITH_TENANT_ALLOWED = [
   'packages/core/src/context/service.ts', // Etapa 2.8: variante de sistema do Context Engine constrói snapshot por organização sem usuário (lote da demo/2.9 no worker); a variante de usuário usa withMember
 ];
 
+/**
+ * Arquivos autorizados a importar next/link (SLOP-06a): o PendingLink é a
+ * navegação interna com feedback; os demais são telas de recuperação para
+ * `/`. Qualquer outra tela usa PendingLink.
+ */
+export const NEXT_LINK_ALLOWED = [
+  'apps/web/components/app/pending-link.tsx',
+  'apps/web/components/app/page-error.tsx',
+  'apps/web/components/auth/invite-flow.tsx',
+  'apps/web/app/not-found.tsx',
+];
+
+const WITH_TENANT_PATH = {
+  name: '@retorna/db',
+  importNames: ['withTenant'],
+  message:
+    'withTenant é restrito ao worker e a fluxos de sistema aprovados. Em requisições de usuário use withMember (ou withUser). Novo uso de sistema: adicione o arquivo a WITH_TENANT_ALLOWED com justificativa.',
+};
+
+const WEB_WITH_TENANT_PATH = {
+  name: '@retorna/db',
+  importNames: ['withTenant'],
+  message:
+    'withTenant é restrito ao worker e a fluxos de sistema aprovados. Em requisições de usuário use withMember (ou withUser).',
+};
+
+// Restrições de import da web, sem next/link: base das exceções de
+// NEXT_LINK_ALLOWED, que continuam sujeitas a todas as demais restrições.
+const WEB_RESTRICTED_IMPORT_PATHS = [
+  WEB_WITH_TENANT_PATH,
+  {
+    name: '@supabase/ssr',
+    importNames: ['createBrowserClient'],
+    message: 'Autenticação só no servidor: não há cliente Supabase no navegador.',
+  },
+  {
+    name: '@supabase/supabase-js',
+    importNames: ['createClient'],
+    message: 'Use createAuthClient (lib/supabase/server.ts) com a chave publicável.',
+  },
+];
+
+const NEXT_LINK_PATH = {
+  name: 'next/link',
+  message:
+    'Navegação interna usa PendingLink (feedback de carregamento). next/link direto só nos arquivos de NEXT_LINK_ALLOWED.',
+};
+
+const WEB_RESTRICTED_SYNTAX = [
+  {
+    selector: "MemberExpression[property.name='getSession']",
+    message:
+      'getSession() não verifica o token. No servidor use requireUser() (getClaims/getUser).',
+  },
+  {
+    // Prefetch completo forçado baixa o RSC inteiro de rotas/listas que
+    // talvez nunca sejam abertas; o padrão automático do Next basta.
+    selector: "JSXAttribute[name.name='prefetch'] > JSXExpressionContainer > Literal[value=true]",
+    message: 'Não force prefetch={true}: use o prefetch automático do Next (sem a prop).',
+  },
+];
+
 export default tseslint.config(
   {
     ignores: ['**/node_modules/**', '**/dist/**', '**/.next/**', '**/next-env.d.ts', 'supabase/**'],
@@ -43,65 +105,57 @@ export default tseslint.config(
       'no-console': ['error', { allow: ['warn', 'error', 'info'] }],
       // Fronteira de contexto (docs/architecture/security.md §1.1): withTenant não
       // verifica membership. Requisições de usuário usam withMember/withUser.
-      'no-restricted-imports': [
-        'error',
-        {
-          paths: [
-            {
-              name: '@retorna/db',
-              importNames: ['withTenant'],
-              message:
-                'withTenant é restrito ao worker e a fluxos de sistema aprovados. Em requisições de usuário use withMember (ou withUser). Novo uso de sistema: adicione o arquivo a WITH_TENANT_ALLOWED com justificativa.',
-            },
-          ],
-        },
-      ],
-    },
-  },
-  {
-    // Web: autenticação só no servidor. Proíbe getSession() (lê o cookie sem
-    // revalidar), cliente Supabase de navegador e cliente genérico (que poderia
-    // receber a chave de serviço). Mantém a restrição de withTenant.
-    files: ['apps/web/**'],
-    rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: "MemberExpression[property.name='getSession']",
-          message:
-            'getSession() não verifica o token. No servidor use requireUser() (getClaims/getUser).',
-        },
-      ],
-      'no-restricted-imports': [
-        'error',
-        {
-          paths: [
-            {
-              name: '@retorna/db',
-              importNames: ['withTenant'],
-              message:
-                'withTenant é restrito ao worker e a fluxos de sistema aprovados. Em requisições de usuário use withMember (ou withUser).',
-            },
-            {
-              name: '@supabase/ssr',
-              importNames: ['createBrowserClient'],
-              message: 'Autenticação só no servidor: não há cliente Supabase no navegador.',
-            },
-            {
-              name: '@supabase/supabase-js',
-              importNames: ['createClient'],
-              message: 'Use createAuthClient (lib/supabase/server.ts) com a chave publicável.',
-            },
-          ],
-        },
-      ],
+      'no-restricted-imports': ['error', { paths: [WITH_TENANT_PATH] }],
     },
   },
   {
     // Usos aprovados de withTenant. Cada entrada precisa de justificativa; não use
     // padrões amplos (ex.: packages/**). Esta regra organiza o código, mas não
-    // substitui autenticação nem a verificação de membership.
+    // substitui autenticação nem a verificação de membership. Fica antes do
+    // bloco da web de propósito: um arquivo da web nunca escapa das restrições
+    // da web (incl. next/link) por estar nesta lista.
     files: WITH_TENANT_ALLOWED,
     rules: { 'no-restricted-imports': 'off' },
+  },
+  {
+    // Web: autenticação só no servidor. Proíbe getSession() (lê o cookie sem
+    // revalidar), cliente Supabase de navegador e cliente genérico (que poderia
+    // receber a chave de serviço). Mantém a restrição de withTenant e proíbe
+    // next/link fora de NEXT_LINK_ALLOWED e prefetch={true} (SLOP-06a).
+    files: ['apps/web/**'],
+    rules: {
+      'no-restricted-syntax': ['error', ...WEB_RESTRICTED_SYNTAX],
+      'no-restricted-imports': [
+        'error',
+        { paths: [...WEB_RESTRICTED_IMPORT_PATHS, NEXT_LINK_PATH] },
+      ],
+    },
+  },
+  {
+    // Exceções de next/link: só o next/link é liberado; withTenant e os
+    // clientes Supabase continuam proibidos nestes arquivos.
+    files: NEXT_LINK_ALLOWED,
+    rules: {
+      'no-restricted-imports': ['error', { paths: WEB_RESTRICTED_IMPORT_PATHS }],
+    },
+  },
+  {
+    // Rotas da API: corpo só via readJson (teto de tamanho + Content-Type);
+    // request.json()/req.json() leem sem limite. Repete as restrições de
+    // sintaxe da web porque este bloco substitui a configuração da regra
+    // para estes arquivos.
+    files: ['apps/web/app/api/**/route.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...WEB_RESTRICTED_SYNTAX,
+        {
+          selector:
+            "CallExpression[callee.type='MemberExpression'][callee.property.name='json'][callee.object.name=/^(request|req)$/]",
+          message:
+            'Não leia o corpo com request.json()/req.json() (sem limite). Use readJson(request).',
+        },
+      ],
+    },
   },
 );
