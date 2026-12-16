@@ -44,9 +44,8 @@ export interface WorkerOptions {
    * (padrão: 2). Não é um hook exclusivo de teste.
    */
   pollingIntervalSeconds?: number;
-  /** Somente testes: fila alternativa e simulação de processamento longo. */
+  /** Somente testes: fila alternativa para o handler de exemplo. */
   testQueueName?: string;
-  testHoldTransactionMs?: number;
   /**
    * Configuração: expressão cron do sweep; o padrão é G-20
    * (`FILE_PURGE_SWEEP_CRON`). Não é um hook exclusivo de teste.
@@ -153,7 +152,7 @@ export function createWorker(opts: WorkerOptions) {
     await boss.work(
       opts.testQueueName ?? QUEUES.example.name,
       { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
-      exampleHandler(db, { holdTransactionMs: opts.testHoldTransactionMs }),
+      exampleHandler(db),
     );
     if (!opts.testQueueName) {
       await boss.work(

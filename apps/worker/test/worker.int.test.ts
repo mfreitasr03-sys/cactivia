@@ -230,6 +230,103 @@ async function createTestQueue() {
   return name;
 }
 
+/**
+ * Barreira determinística dos cenários SIGKILL/SIGTERM (SLOP-05a): o teste
+ * segura `LOCK TABLE ops.example_effects IN SHARE MODE` numa transação do
+ * papel de migração (dono da tabela; o worker só tem SELECT/INSERT). O
+ * INSERT do handler pede RowExclusiveLock, que conflita com SHARE — o
+ * backend do worker bloqueia de verdade no PostgreSQL, sem pausa
+ * artificial nem tempo fixo. `release()` resolve a transação e aguarda o
+ * commit; é idempotente para o cleanup em `finally` poder chamá-lo em
+ * qualquer caminho.
+ */
+async function holdExampleEffectsLock() {
+  let releaseTx!: () => void;
+  const released = new Promise<void>((resolve) => {
+    releaseTx = resolve;
+  });
+  let acquired!: (pid: number) => void;
+  const acquiredPromise = new Promise<number>((resolve) => {
+    acquired = resolve;
+  });
+  const txPromise = migratorDb.transaction(async (tx) => {
+    await tx.execute(sql`lock table ops.example_effects in share mode`);
+    const { rows } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+    acquired(rows[0]!.pid);
+    await released;
+  });
+  // A rejeição é tratada em release(); sem este catch, uma falha da
+  // transação antes do release viraria unhandled rejection.
+  txPromise.catch(() => undefined);
+  const pid = await acquiredPromise;
+  let releasePromise: Promise<void> | null = null;
+  return {
+    pid,
+    release(): Promise<void> {
+      releasePromise ??= (async () => {
+        releaseTx();
+        await txPromise;
+      })();
+      return releasePromise;
+    },
+  };
+}
+
+interface BlockedWorkerEvidence {
+  pid: number;
+  relation: string;
+  mode: string;
+  granted: boolean;
+  xactOpen: boolean;
+  blockers: number[];
+}
+
+/**
+ * Evidência de que o backend do worker-filho está bloqueado no lock de
+ * ops.example_effects, tendo o PID do teste como bloqueador. Observado
+ * pelo papel retorna_worker (o mesmo do backend observado): state e
+ * xact_start só são visíveis ao próprio papel. O polling é só espera da
+ * condição; o timeout é limite de falha, não sincronização.
+ */
+async function waitWorkerBlockedOnExampleEffects(
+  childPid: number,
+  lockPid: number,
+): Promise<BlockedWorkerEvidence> {
+  return waitFor(
+    async () => {
+      const { rows } = await workerDb.execute<{
+        pid: number;
+        relation: string;
+        mode: string;
+        granted: boolean;
+        xactOpen: boolean;
+        blockers: number[];
+      }>(sql`
+        select a.pid as pid,
+               l.relation::regclass::text as relation,
+               l.mode as mode,
+               l.granted as granted,
+               (a.xact_start is not null) as "xactOpen",
+               pg_blocking_pids(a.pid) as blockers
+          from pg_locks l
+          join pg_stat_activity a on a.pid = l.pid
+         where l.relation = 'ops.example_effects'::regclass
+           and not l.granted
+           and a.application_name = ${`test-worker-${childPid}`}`);
+      const row = rows.find((r) => r.blockers.includes(lockPid));
+      return row ?? null;
+    },
+    { what: 'worker bloqueado no lock de ops.example_effects', timeoutMs: 30_000 },
+  );
+}
+
+async function idempotencyKeyCount(key: string) {
+  const { rows } = await verify.execute<{ n: string }>(
+    sql`select count(*) as n from ops.idempotency_keys where key = ${key}`,
+  );
+  return Number(rows[0]!.n);
+}
+
 describe('worker (pg-boss + idempotência de negócio)', () => {
   it('o papel app consegue enfileirar; o worker processa', async () => {
     const worker = createWorker({
@@ -284,43 +381,86 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
   it('recupera job após queda do worker (SIGKILL) sem duplicar efeito', async () => {
     const queue = await createTestQueue();
     const key = randomUUID();
-    const id = (await appBoss.send(queue, { key }))!;
-
-    const a = await spawnWorker({ TEST_QUEUE: queue, TEST_HOLD_MS: '60000' });
-    children.push(a);
-    await waitFor(async () => (await jobState(appBoss, queue, id)) === 'active', {
-      what: 'job ativo',
-    });
-    a.kill('SIGKILL');
-    await exited(a);
-    expect(await effectCount(verify, key)).toBe(0); // transação desfeita
+    // Lock retido ANTES do envio: o handler bloqueia no INSERT do efeito,
+    // dentro da transação de idempotência, sem pausa artificial.
+    const lock = await holdExampleEffectsLock();
+    let a: ChildProcess | undefined;
+    let id = '';
+    try {
+      id = (await appBoss.send(queue, { key }))!;
+      a = await spawnWorker({ TEST_QUEUE: queue });
+      children.push(a);
+      const evidence = await waitWorkerBlockedOnExampleEffects(a.pid!, lock.pid);
+      expect(evidence.relation).toBe('ops.example_effects');
+      expect(evidence.mode).toBe('RowExclusiveLock');
+      expect(evidence.granted).toBe(false);
+      expect(evidence.xactOpen).toBe(true);
+      expect(evidence.blockers).toContain(lock.pid);
+      // Só com o bloqueio comprovado o worker cai no meio da transação.
+      a.kill('SIGKILL');
+      await exited(a);
+    } finally {
+      if (a && a.exitCode === null && a.signalCode === null) {
+        a.kill('SIGKILL');
+        await exited(a);
+      }
+      await lock.release();
+    }
+    // Rollback total: nem o efeito nem a chave de idempotência sobrevivem.
+    expect(await effectCount(verify, key)).toBe(0);
+    expect(await idempotencyKeyCount(key)).toBe(0);
 
     const b = await spawnWorker({ TEST_QUEUE: queue });
     children.push(b);
-    await waitFor(async () => (await jobState(appBoss, queue, id)) === 'completed', {
-      what: 'job recuperado e concluído',
-      timeoutMs: 45_000,
-    });
-    const job = await appBoss.getJobById(queue, id);
-    expect(job?.retryCount).toBeGreaterThanOrEqual(1);
-    expect(await effectCount(verify, key)).toBe(1);
-    b.kill('SIGTERM');
-    expect(await exited(b)).toBe(0);
+    try {
+      await waitFor(async () => (await jobState(appBoss, queue, id)) === 'completed', {
+        what: 'job recuperado e concluído',
+        timeoutMs: 45_000,
+      });
+      const job = await appBoss.getJobById(queue, id);
+      expect(job?.retryCount).toBeGreaterThanOrEqual(1);
+      expect(await effectCount(verify, key)).toBe(1);
+    } finally {
+      expect(await stopChild(b)).toBe(0);
+    }
   });
 
   it('SIGTERM espera o job em andamento terminar antes de sair', async () => {
     const queue = await createTestQueue();
     const key = randomUUID();
-    const id = (await appBoss.send(queue, { key }))!;
-    const w = await spawnWorker({ TEST_QUEUE: queue, TEST_HOLD_MS: '1500' });
-    children.push(w);
-    await waitFor(async () => (await jobState(appBoss, queue, id)) === 'active', {
-      what: 'job ativo',
-    });
-    w.kill('SIGTERM');
-    expect(await exited(w)).toBe(0);
-    expect(await jobState(appBoss, queue, id)).toBe('completed');
-    expect(await effectCount(verify, key)).toBe(1);
+    const lock = await holdExampleEffectsLock();
+    let w: ChildProcess | undefined;
+    try {
+      const id = (await appBoss.send(queue, { key }))!;
+      w = await spawnWorker({ TEST_QUEUE: queue });
+      children.push(w);
+      const evidence = await waitWorkerBlockedOnExampleEffects(w.pid!, lock.pid);
+      expect(evidence.relation).toBe('ops.example_effects');
+      expect(evidence.mode).toBe('RowExclusiveLock');
+      expect(evidence.granted).toBe(false);
+      expect(evidence.xactOpen).toBe(true);
+      expect(evidence.blockers).toContain(lock.pid);
+      // Processo vivo enquanto o lock está retido; SIGTERM não o derruba
+      // nem desbloqueia o backend — o encerramento gracioso espera o job.
+      expect(w.exitCode).toBeNull();
+      expect(w.signalCode).toBeNull();
+      w.kill('SIGTERM');
+      const stillBlocked = await waitWorkerBlockedOnExampleEffects(w.pid!, lock.pid);
+      expect(stillBlocked.pid).toBe(evidence.pid);
+      expect(stillBlocked.blockers).toContain(lock.pid);
+      expect(w.exitCode).toBeNull();
+      expect(w.signalCode).toBeNull();
+      await lock.release();
+      expect(await exited(w)).toBe(0);
+      expect(await jobState(appBoss, queue, id)).toBe('completed');
+      expect(await effectCount(verify, key)).toBe(1);
+    } finally {
+      await lock.release();
+      if (w && w.exitCode === null && w.signalCode === null) {
+        w.kill('SIGKILL');
+        await exited(w);
+      }
+    }
   });
 });
 

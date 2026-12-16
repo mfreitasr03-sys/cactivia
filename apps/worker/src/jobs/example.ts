@@ -14,20 +14,12 @@ export const exampleJobData = z.object({
 });
 export type ExampleJobData = z.infer<typeof exampleJobData>;
 
-export interface ExampleHandlerOptions {
-  /** Somente testes: segura a transação aberta para simular queda no meio do processamento. */
-  holdTransactionMs?: number;
-}
-
-export function exampleHandler(db: Database, opts: ExampleHandlerOptions = {}) {
+export function exampleHandler(db: Database) {
   return async (jobs: Job<unknown>[]) => {
     for (const job of jobs) {
       const data = exampleJobData.parse(job.data);
       await runIdempotent(db, QUEUES.example.name, data.key, async (tx) => {
         await tx.execute(sql`insert into ops.example_effects (key) values (${data.key})`);
-        if (opts.holdTransactionMs) {
-          await new Promise((r) => setTimeout(r, opts.holdTransactionMs));
-        }
         return { jobId: job.id };
       });
     }

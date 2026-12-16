@@ -1,5 +1,5 @@
 // Processo filho dos testes de recuperação: mesmo createWorker do main.ts, com
-// intervalos de supervisão curtos, fila de teste e simulação de processamento longo.
+// intervalos de supervisão curtos e fila de teste.
 import { parseSuppressionKeyring } from '@retorna/core/config';
 import { createWorker } from '../../src/worker';
 
@@ -20,7 +20,6 @@ const w = createWorker({
   // com cron curto; TEST_SWEEP_HOLD_MS pausa entre organizações no loop
   // do tique do sweep (teste L15).
   testQueueName: process.env.TEST_SWEEP ? undefined : process.env.TEST_QUEUE,
-  testHoldTransactionMs: Number(process.env.TEST_HOLD_MS ?? 0) || undefined,
   sweepCronOverride: process.env.TEST_SWEEP_CRON || undefined,
   sweepHoldBetweenJobsMs: Number(process.env.TEST_SWEEP_HOLD_MS ?? 0) || undefined,
   bossOverrides: {
