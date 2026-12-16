@@ -223,13 +223,6 @@ async function stopChild(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM'
 const jobState = (boss: PgBoss, queue: string, id: string) =>
   boss.getJobById(queue, id).then((j) => j?.state);
 
-/** Fila curta, criada pelo papel de migração (o worker não cria filas). */
-async function createTestQueue() {
-  const name = `ops-test-${randomUUID().slice(0, 8)}`;
-  await migratorBoss.createQueue(name, { expireInSeconds: 3, retryLimit: 3, retryDelay: 0 });
-  return name;
-}
-
 /**
  * Barreira determinística dos cenários SIGKILL/SIGTERM (SLOP-05a): o teste
  * segura `LOCK TABLE ops.example_effects IN SHARE MODE` numa transação do
@@ -393,7 +386,6 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
   });
 
   it('recupera job após queda do worker (SIGKILL) sem duplicar efeito', async () => {
-    const queue = await createTestQueue();
     const key = randomUUID();
     // Lock retido ANTES do envio: o handler bloqueia no INSERT do efeito,
     // dentro da transação de idempotência, sem pausa artificial.
@@ -401,8 +393,12 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
     let a: ChildProcess | undefined;
     let id = '';
     try {
-      id = (await appBoss.send(queue, { key }))!;
-      a = await spawnWorker({ TEST_QUEUE: queue });
+      id = (await appBoss.send(
+        QUEUES.example.name,
+        { key },
+        { expireInSeconds: 3, retryLimit: 3, retryDelay: 0, retryBackoff: false },
+      ))!;
+      a = await spawnWorker({});
       children.push(a);
       const evidence = await waitWorkerBlockedOnExampleEffects(a.pid!, lock.pid);
       expect(evidence.relation).toBe('ops.example_effects');
@@ -424,14 +420,17 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
     expect(await effectCount(verify, key)).toBe(0);
     expect(await idempotencyKeyCount(key)).toBe(0);
 
-    const b = await spawnWorker({ TEST_QUEUE: queue });
+    const b = await spawnWorker({});
     children.push(b);
     try {
-      await waitFor(async () => (await jobState(appBoss, queue, id)) === 'completed', {
-        what: 'job recuperado e concluído',
-        timeoutMs: 45_000,
-      });
-      const job = await appBoss.getJobById(queue, id);
+      await waitFor(
+        async () => (await jobState(appBoss, QUEUES.example.name, id)) === 'completed',
+        {
+          what: 'job recuperado e concluído',
+          timeoutMs: 45_000,
+        },
+      );
+      const job = await appBoss.getJobById(QUEUES.example.name, id);
       expect(job?.retryCount).toBeGreaterThanOrEqual(1);
       expect(await effectCount(verify, key)).toBe(1);
       // B-3: validação no corpo do try; o finally é só limpeza e nunca
@@ -446,13 +445,16 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
   });
 
   it('SIGTERM espera o job em andamento terminar antes de sair', async () => {
-    const queue = await createTestQueue();
     const key = randomUUID();
     const lock = await holdExampleEffectsLock();
     let w: ChildProcess | undefined;
     try {
-      const id = (await appBoss.send(queue, { key }))!;
-      w = await spawnWorker({ TEST_QUEUE: queue });
+      const id = (await appBoss.send(
+        QUEUES.example.name,
+        { key },
+        { expireInSeconds: 3, retryLimit: 3, retryDelay: 0, retryBackoff: false },
+      ))!;
+      w = await spawnWorker({});
       children.push(w);
       const evidence = await waitWorkerBlockedOnExampleEffects(w.pid!, lock.pid);
       expect(evidence.relation).toBe('ops.example_effects');
@@ -472,7 +474,7 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
       expect(w.signalCode).toBeNull();
       await lock.release();
       expect(await exited(w)).toBe(0);
-      expect(await jobState(appBoss, queue, id)).toBe('completed');
+      expect(await jobState(appBoss, QUEUES.example.name, id)).toBe('completed');
       expect(await effectCount(verify, key)).toBe(1);
     } finally {
       await lock.release();
@@ -487,7 +489,7 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
 describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () => {
   it('B1-F7: com schedule:true o worker emite tiques; parado, nenhum tique', async () => {
     const since = new Date();
-    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    const w = await spawnWorker({ TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w);
     try {
       await waitFor(async () => (await sweepJobCountSince(since)) >= 1, {
@@ -601,8 +603,8 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     // nela — duplicata de timekeeper daria 2, ausência daria 0 (timeout
     // do waitFor). A janela fecha antes da fronteira seguinte, então
     // nenhuma segunda ocorrência legítima entra na conta.
-    const a = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '* * * * *' });
-    const b = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '* * * * *' });
+    const a = await spawnWorker({ TEST_SWEEP_CRON: '* * * * *' });
+    const b = await spawnWorker({ TEST_SWEEP_CRON: '* * * * *' });
     children.push(a, b);
     try {
       await waitFor(async () => (await sweepScheduleRow())?.cron === '* * * * *', {
@@ -651,14 +653,14 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
       {},
       { tz: 'UTC', missed: 'once' },
     );
-    const w1 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/60 * * * * *' });
+    const w1 = await spawnWorker({ TEST_SWEEP_CRON: '*/60 * * * * *' });
     children.push(w1);
     await new Promise((r) => setTimeout(r, 3000));
     await stopChild(w1);
     const mid = await sweepScheduleRow();
     expect(mid).toBeTruthy();
     expect(sentOnMs(mid)).not.toBeNull();
-    const w2 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/60 * * * * *' });
+    const w2 = await spawnWorker({ TEST_SWEEP_CRON: '*/60 * * * * *' });
     children.push(w2);
     await new Promise((r) => setTimeout(r, 3000));
     await stopChild(w2);
@@ -673,7 +675,7 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     expect(afterMs).toBeGreaterThanOrEqual(midMs);
     expect(afterMs === midMs || afterMs % 60_000 === 0).toBe(true);
     // L6: após o reinício, o tique volta a disparar (cron curto de teste).
-    const w3 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    const w3 = await spawnWorker({ TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w3);
     try {
       const since = new Date();
@@ -741,7 +743,7 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     // L11 (once, o comportamento G-20 do varredor): intenções criadas com
     // o worker parado; ao voltar, o primeiro tique dispara de imediato.
     const s = await seedPendingIntent({});
-    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/10 * * * * *' });
+    const w = await spawnWorker({ TEST_SWEEP_CRON: '*/10 * * * * *' });
     children.push(w);
     try {
       await waitFor(
@@ -798,7 +800,7 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     const s = await seedPendingIntent({});
     // Um worker precisa estar rodando para consumir o job enviado — sem
     // ele, o job ficaria em `created` para sempre.
-    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    const w = await spawnWorker({ TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w);
     try {
       await migratorDb.execute(
@@ -834,7 +836,7 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
 
   it('L14: encerramento gracioso — handler dentro de 30 s conclui; stop() retorna 0', async () => {
     const s = await seedPendingIntent({});
-    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    const w = await spawnWorker({ TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w);
     await waitFor(async () => (await intentStatus(s.ctx.organizationId, s.jobId)) === 'completed', {
       what: 'tique concluído antes do SIGTERM',
@@ -869,7 +871,6 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
       );
     }
     const w1 = await spawnWorker({
-      TEST_SWEEP: '1',
       TEST_SWEEP_CRON: '*/5 * * * * *',
       TEST_SWEEP_HOLD_MS: '35000',
     });
@@ -884,7 +885,7 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     // parcial: F1 é atômica por job).
     expect(await intentStatus(b.ctx.organizationId, b.jobId)).toBe('pending');
     // Segundo worker: o próximo tique expurga o restante; evento único.
-    const w2 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    const w2 = await spawnWorker({ TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w2);
     try {
       await waitFor(
@@ -932,7 +933,7 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
          where import_job_id = ${jobId}`);
     });
     expect(await jobDataCount(ctx.organizationId, jobId)).toEqual({ files: 5, rows: 100000 });
-    const w = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    const w = await spawnWorker({ TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w);
     await waitFor(
       async () => {
@@ -953,7 +954,7 @@ describe('B1 — ciclo de vida do schedule do varredor (§11.6, L1–L19)', () =
     expect(await jobDataCount(ctx.organizationId, jobId)).toEqual({ files: 5, rows: 100000 });
     expect(await auditCount(ctx.organizationId, jobId, 'import.erasure_purged')).toBe(0);
     // Próximo tique (novo worker) expurga.
-    const w2 = await spawnWorker({ TEST_SWEEP: '1', TEST_SWEEP_CRON: '*/5 * * * * *' });
+    const w2 = await spawnWorker({ TEST_SWEEP_CRON: '*/5 * * * * *' });
     children.push(w2);
     try {
       await waitFor(async () => (await intentStatus(ctx.organizationId, jobId)) === 'completed', {
