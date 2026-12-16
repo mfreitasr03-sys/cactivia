@@ -84,6 +84,16 @@ describe('regras de autenticação na web', () => {
     expect(
       await rules(file, 'declare const Link: any;\nexport const L = <Link prefetch={true} />;\n'),
     ).toContain('no-restricted-syntax');
+    // Forma abreviada sem valor equivale a prefetch={true} em JSX.
+    expect(
+      await rules(
+        file,
+        'declare const PendingLink: any;\nexport const L = <PendingLink prefetch />;\n',
+      ),
+    ).toContain('no-restricted-syntax');
+    expect(
+      await rules(file, 'declare const Link: any;\nexport const L = <Link prefetch={false} />;\n'),
+    ).not.toContain('no-restricted-syntax');
     expect(
       await rules(file, 'declare const Link: any;\nexport const L = <Link href="/" />;\n'),
     ).not.toContain('no-restricted-syntax');

@@ -88,6 +88,13 @@ const WEB_RESTRICTED_SYNTAX = [
     selector: "JSXAttribute[name.name='prefetch'] > JSXExpressionContainer > Literal[value=true]",
     message: 'Não force prefetch={true}: use o prefetch automático do Next (sem a prop).',
   },
+  {
+    // A forma abreviada sem valor (`<PendingLink prefetch />`) equivale a
+    // prefetch={true} em JSX e força o mesmo prefetch completo.
+    selector: "JSXAttribute[name.name='prefetch']:not([value])",
+    message:
+      'Não force prefetch sem valor (= true): use o prefetch automático do Next (sem a prop).',
+  },
 ];
 
 export default tseslint.config(
