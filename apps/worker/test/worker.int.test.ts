@@ -258,7 +258,21 @@ async function holdExampleEffectsLock() {
   // A rejeição é tratada em release(); sem este catch, uma falha da
   // transação antes do release viraria unhandled rejection.
   txPromise.catch(() => undefined);
-  const pid = await acquiredPromise;
+  // B-1: se a transação falhar ou encerrar antes de adquirir o lock, a
+  // espera rejeita de imediato (erro original, ou 'lock não adquirido'
+  // no encerramento limpo) em vez de pendurar para sempre. No caminho
+  // normal, acquiredPromise vence a corrida e a rejeição tardia do
+  // ramo perdedor — quando txPromise resolve no release — é consumida
+  // pelo próprio race, sem unhandled rejection; uma falha posterior à
+  // aquisição continua emergindo em release(), que aguarda txPromise.
+  // Se esta espera rejeita, nenhum lock ficou retido (a transação já
+  // terminou), então o chamador não tem cleanup a fazer.
+  const pid = await Promise.race([
+    acquiredPromise,
+    txPromise.then(() => {
+      throw new Error('lock não adquirido');
+    }),
+  ]);
   let releasePromise: Promise<void> | null = null;
   return {
     pid,
@@ -420,8 +434,14 @@ describe('worker (pg-boss + idempotência de negócio)', () => {
       const job = await appBoss.getJobById(queue, id);
       expect(job?.retryCount).toBeGreaterThanOrEqual(1);
       expect(await effectCount(verify, key)).toBe(1);
-    } finally {
+      // B-3: validação no corpo do try; o finally é só limpeza e nunca
+      // substitui o erro original com uma asserção própria.
       expect(await stopChild(b)).toBe(0);
+    } finally {
+      if (b.exitCode === null && b.signalCode === null) {
+        b.kill('SIGKILL');
+        await exited(b);
+      }
     }
   });
 
