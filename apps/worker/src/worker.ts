@@ -44,8 +44,6 @@ export interface WorkerOptions {
    * (padrão: 2). Não é um hook exclusivo de teste.
    */
   pollingIntervalSeconds?: number;
-  /** Somente testes: fila alternativa para o handler de exemplo. */
-  testQueueName?: string;
   /**
    * Configuração: expressão cron do sweep; o padrão é G-20
    * (`FILE_PURGE_SWEEP_CRON`). Não é um hook exclusivo de teste.
@@ -150,42 +148,40 @@ export function createWorker(opts: WorkerOptions) {
       }
     }
     await boss.work(
-      opts.testQueueName ?? QUEUES.example.name,
+      QUEUES.example.name,
       { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
       exampleHandler(db),
     );
-    if (!opts.testQueueName) {
-      await boss.work(
-        QUEUES.import.name,
-        {
-          batchSize: 1,
-          pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2,
-          // Heartbeat do lease (Pacote B): renova a cada 30 s; a fila espera
-          // batimento a cada 120 s e expira em 900 s — importação longa não
-          // é dada como morta nem reentregue em paralelo.
-          heartbeatRefreshSeconds: 30,
-        },
-        importHandler(db, { keyring: opts.suppressionKeyring }),
-      );
-      await boss.work(
-        QUEUES.sweep.name,
-        { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
-        filePurgeSweepHandler(db, {
-          holdBetweenJobsMs: opts.sweepHoldBetweenJobsMs,
-          importPublisher,
-        }),
-      );
-      await boss.work(
-        QUEUES.whatsappInbound.name,
-        { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
-        whatsappInboundHandler(db, { keyring: opts.suppressionKeyring }),
-      );
-      await boss.work(
-        QUEUES.erasureAsync.name,
-        { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
-        erasureAsyncHandler(db, { keyring: opts.suppressionKeyring, retention: opts.retention }),
-      );
-    }
+    await boss.work(
+      QUEUES.import.name,
+      {
+        batchSize: 1,
+        pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2,
+        // Heartbeat do lease (Pacote B): renova a cada 30 s; a fila espera
+        // batimento a cada 120 s e expira em 900 s — importação longa não
+        // é dada como morta nem reentregue em paralelo.
+        heartbeatRefreshSeconds: 30,
+      },
+      importHandler(db, { keyring: opts.suppressionKeyring }),
+    );
+    await boss.work(
+      QUEUES.sweep.name,
+      { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
+      filePurgeSweepHandler(db, {
+        holdBetweenJobsMs: opts.sweepHoldBetweenJobsMs,
+        importPublisher,
+      }),
+    );
+    await boss.work(
+      QUEUES.whatsappInbound.name,
+      { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
+      whatsappInboundHandler(db, { keyring: opts.suppressionKeyring }),
+    );
+    await boss.work(
+      QUEUES.erasureAsync.name,
+      { batchSize: 1, pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 },
+      erasureAsyncHandler(db, { keyring: opts.suppressionKeyring, retention: opts.retention }),
+    );
   }
 
   /** Encerramento limpo: para de buscar jobs, espera os ativos e fecha conexões. */
