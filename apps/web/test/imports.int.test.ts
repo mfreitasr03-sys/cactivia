@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest, type NextResponse } from 'next/server';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTestEnv } from './setup-env';
 
@@ -326,5 +327,35 @@ describe('diagnóstico A10 (PR 2.6b)', () => {
     expect(ownRows.body.total).toBe(0);
     const crossRows = await call(rows(req('GET', `/x`, b.owner), params({ orgId: b.org, jobId })));
     expect(crossRows.status).toBe(404);
+  });
+});
+
+describe('getJobById da web: executor transacional (SLOP-06b-2)', () => {
+  it('com tx enxerga a linha não confirmada; sem tx não enxerga; rollback apaga', async () => {
+    const { getDb } = await import('../lib/db');
+    const { getImportPublisher, QUEUES } = await import('../lib/queue');
+    const publisher = getImportPublisher();
+    const id = randomUUID();
+    const sentinel = new Error('rollback controlado (sentinela SLOP-06b-2)');
+    const observed: { inside?: unknown; outside?: unknown } = {};
+
+    const failure = await getDb()
+      .transaction(async (tx) => {
+        await tx.execute(sql`
+          insert into pgboss.job (id, name, data, state)
+          values (${id}, ${QUEUES.import.name}, ${JSON.stringify({ sentinel: true })}::jsonb, 'created')`);
+        observed.inside = await publisher.getJobById(id, tx);
+        observed.outside = await publisher.getJobById(id);
+        throw sentinel;
+      })
+      .then(
+        () => null,
+        (err: unknown) => err,
+      );
+
+    expect(failure).toBe(sentinel);
+    expect(observed.inside).toMatchObject({ id, name: QUEUES.import.name, state: 'created' });
+    expect(observed.outside).toBeUndefined();
+    expect(await publisher.getJobById(id)).toBeUndefined();
   });
 });
